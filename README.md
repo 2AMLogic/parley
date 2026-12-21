@@ -1,0 +1,32 @@
+# Parley
+
+An open English–Spanish dataset of everyday spoken conversation, and small speech-recognition and translation models
+trained on it.
+
+Most open speech and translation data is read speech or formal text: audiobooks, parliamentary debates, official
+documents. People don't talk that way. They interrupt, restart, correct themselves and mix in names and numbers.
+Parley collects ordinary conversation, with transcripts and translations made by people, and publishes all of it
+under an open licence that allows commercial use.
+
+**Status:** just started. Nothing is collected or released yet.
+
+## What will be here
+
+- **Contribution site:** record short role-play conversations with a partner, or check others' transcripts and
+  translations.
+- **Dataset:** audio, transcripts and English–Spanish translations, with a fixed test set whose speakers never appear
+  in training.
+- **Models:** small recognition and translation models trained only on data whose licences allow commercial use.
+- **Training and evaluation code.**
+
+## Licences
+
+| What | Licence |
+|---|---|
+| Code | [Apache-2.0](LICENSE) |
+| Dataset and model weights | [CC-BY 4.0](LICENSES/CC-BY-4.0.txt) |
+
+Every training source must allow commercial use with no share-alike or non-commercial terms. See
+[`CLAUDE.md`](CLAUDE.md) for the rule.
+
+Copyright 2026 Two AM Logic, Inc.
