@@ -99,3 +99,6 @@ __pycache__/
 *.egg-info/
 /build/
 /dist/
+
+# Machine-translation runs: downloaded corpora, checkpoints and metrics (training/mt/README.md)
+/training/mt/.work/

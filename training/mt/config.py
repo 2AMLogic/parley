@@ -1,0 +1,282 @@
+"""Training configurations: strict YAML, refused unless the source register accepts every input.
+
+A config names each external input it uses under ``sources``. The licence gate (``sources.check``)
+reads that key in CI; ``load`` runs the same gate before any stage of the pipeline runs.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from sources.check import check_file
+from sources.datafiles import DataFileError, read_documents
+from sources.register import ACCEPTED, REGISTER_FILE, Register, RegisterError, load_register
+from training.mt.common import MtError, register_root
+
+DIRECTIONS = ("en-es", "es-en")
+TEST_SETS = ("heldout", "un-test")
+NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+MAX_LENGTH = 512
+
+RULES: dict[str, dict[str, tuple]] = {
+    "data": {
+        "max_train_pairs": ("int", 2_000_000, 1, None),
+        "min_chars": ("int", 3, 0, None),
+        "max_chars": ("int", 1000, 1, None),
+        "max_ratio": ("float", 2.5, 1.0, None),
+        "dev_fraction": ("float", 0.0015, 0.0, 0.5),
+        "test_fraction": ("float", 0.0015, 0.0, 0.5),
+    },
+    "vocab": {
+        "size": ("int", 32_000, 260, None),
+        "max_tokens": ("int", 120, 8, MAX_LENGTH - 2),
+        "sample_pairs": ("int", 1_000_000, 1, None),
+    },
+    "model": {
+        "d_model": ("int", 256, 16, 1024),
+        "layers": ("int", 6, 1, 24),
+        "heads": ("int", 8, 1, 64),
+        "d_ff": ("int", 1024, 16, 8192),
+        "dropout": ("float", 0.1, 0.0, 0.9),
+    },
+    "train": {
+        "batch_tokens": ("int", 8192, 16, None),
+        "max_steps": ("int", 60_000, 1, None),
+        "warmup_steps": ("int", 4000, 0, None),
+        "lr": ("float", 0.0005, 0.0, None),
+        "weight_decay": ("float", 0.0001, 0.0, None),
+        "label_smoothing": ("float", 0.1, 0.0, 0.9),
+        "grad_clip": ("float", 1.0, 0.0, None),
+        "validate_every": ("int", 1000, 1, None),
+        "log_every": ("int", 100, 1, None),
+        "init_from": ("path-or-null", None, None, None),
+    },
+    "eval": {
+        "test_set": ("test-set", "heldout", None, None),
+        "batch_sentences": ("int", 32, 1, None),
+        "latency_sentences": ("int", 200, 0, None),
+        "latency_threads": ("int", 4, 1, None),
+    },
+}
+TOP_RULES: dict[str, tuple] = {
+    "name": ("name", None, None, None),
+    "direction": ("direction", None, None, None),
+    "seed": ("int", 1234, 0, 2**32 - 1),
+    "sources": ("sources", None, None, None),
+    "known_limits": ("text-list", [], None, None),
+    "eval": ("section", None, None, None),
+}
+
+
+@dataclass(frozen=True)
+class Config:
+    """A validated configuration. ``raw`` holds every value, defaults filled in."""
+
+    path: Path | None
+    raw: dict[str, Any]
+
+    @property
+    def name(self) -> str:
+        return self.raw["name"]
+
+    @property
+    def src(self) -> str:
+        return self.raw["direction"].split("-")[0]
+
+    @property
+    def tgt(self) -> str:
+        return self.raw["direction"].split("-")[1]
+
+    @property
+    def seed(self) -> int:
+        return self.raw["seed"]
+
+    @property
+    def sources(self) -> list[str]:
+        return list(self.raw["sources"])
+
+    @property
+    def known_limits(self) -> list[str]:
+        return list(self.raw["known_limits"])
+
+    @property
+    def evaluation(self) -> dict[str, Any]:
+        return self.raw["eval"]
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, path: Path | None = None) -> Config:
+        """Validate an already-loaded configuration; ``MtError`` lists what is wrong with it."""
+        return _from_dict(raw, path=path)
+
+    def __getattr__(self, section: str) -> dict[str, Any]:
+        rules = object.__getattribute__(self, "raw")
+        try:
+            return rules[section]
+        except KeyError:
+            raise AttributeError(section) from None
+
+
+def _check(where: str, value: Any, rule: tuple) -> None:
+    kind, _, low, high = rule
+    if kind == "int":
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif kind == "float":
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif kind == "path-or-null":
+        ok = value is None or (isinstance(value, str) and value.strip() != "")
+    else:
+        return
+    if not ok:
+        raise MtError(f"{where} must be {kind.replace('-', ' ')}, not {value!r}")
+    if kind in ("int", "float") and (
+        (low is not None and value < low) or (high is not None and value > high)
+    ):
+        if low is not None and high is not None:
+            span = f"between {low} and {high}"
+        else:
+            span = f"at least {low}" if low is not None else f"at most {high}"
+        raise MtError(f"{where} must be {span}, not {value!r}")
+
+
+def _section(raw: dict, name: str) -> dict[str, Any]:
+    value = raw.get(name, {})
+    if not isinstance(value, dict):
+        raise MtError(f"'{name}' must be a mapping of settings, not {value!r}")
+    unknown = sorted(str(key) for key in value if key not in RULES[name])
+    if unknown:
+        raise MtError(
+            f"unknown setting{'s' if len(unknown) > 1 else ''} in '{name}': {', '.join(unknown)}"
+        )
+    filled = dict(value)
+    for key, rule in RULES[name].items():
+        if key in filled:
+            _check(f"{name}.{key}", filled[key], rule)
+        else:
+            filled[key] = rule[1]
+    return filled
+
+
+def _test_set(value: Any) -> Any:
+    if value in TEST_SETS or (
+        isinstance(value, dict)
+        and set(value) == {"manifest"}
+        and isinstance(value["manifest"], str)
+        and value["manifest"].strip() != ""
+    ):
+        return value
+    raise MtError("eval.test_set must be 'heldout', 'un-test' or {'manifest': <path>}")
+
+
+def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
+    """Validate an already-loaded configuration, raising ``MtError`` that lists every problem."""
+    where = str(path) if path is not None else "the configuration"
+    if not isinstance(raw, dict):
+        raise MtError(f"{where} must be a mapping")
+    problems = []
+    unknown = sorted(str(key) for key in raw if key not in TOP_RULES and key not in RULES)
+    if unknown:
+        problems.append(
+            f"unknown top-level key{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}"
+        )
+    for key in ("name", "direction", "sources"):
+        if key not in raw:
+            problems.append(f"'{key}' is missing")
+    if problems:
+        raise MtError(f"{where}: " + "; ".join(problems))
+
+    filled: dict[str, Any] = {}
+    filled["name"] = raw["name"]
+    if not isinstance(filled["name"], str) or not NAME.fullmatch(filled["name"]):
+        raise MtError(
+            f"{where}: 'name' must be lower-case letters and digits separated by single hyphens"
+        )
+    if raw["direction"] not in DIRECTIONS:
+        raise MtError(
+            f"{where}: 'direction' must be one of {', '.join(DIRECTIONS)}, not {raw['direction']!r}"
+        )
+    filled["direction"] = raw["direction"]
+    _check(f"{where}: seed", raw.get("seed", TOP_RULES["seed"][1]), TOP_RULES["seed"])
+    filled["seed"] = raw.get("seed", TOP_RULES["seed"][1])
+    sources = raw["sources"]
+    if not isinstance(sources, list) or not sources:
+        raise MtError(f"{where}: 'sources' must be a list of source ids, not {sources!r}")
+    for ref in sources:
+        if not isinstance(ref, str) or not ref.strip():
+            raise MtError(f"{where}: 'sources' must list source ids as text, not {ref!r}")
+    filled["sources"] = list(dict.fromkeys(sources))
+    limits = raw.get("known_limits", [])
+    if not isinstance(limits, list) or not all(
+        isinstance(item, str) and item.strip() for item in limits
+    ):
+        raise MtError(f"{where}: 'known_limits' must be a list of sentences")
+    filled["known_limits"] = list(limits)
+
+    for section in RULES:
+        try:
+            filled[section] = _section(raw, section)
+        except MtError as error:
+            raise MtError(f"{where}: {error}") from None
+    evaluation = filled["eval"]
+    try:
+        evaluation["test_set"] = _test_set(evaluation["test_set"])
+    except MtError as error:
+        raise MtError(f"{where}: {error}") from None
+    if filled["train"]["lr"] <= 0:
+        raise MtError(f"{where}: train.lr must be above zero")
+    if filled["model"]["d_model"] % filled["model"]["heads"]:
+        raise MtError(f"{where}: model.d_model must be divisible by model.heads")
+    if filled["data"]["min_chars"] >= filled["data"]["max_chars"]:
+        raise MtError(f"{where}: data.min_chars must be below data.max_chars")
+    if filled["data"]["dev_fraction"] + filled["data"]["test_fraction"] > 0.5:
+        raise MtError(
+            f"{where}: data.dev_fraction and data.test_fraction must add up to at most 0.5"
+        )
+    if filled["data"]["max_train_pairs"] < 2:
+        raise MtError(f"{where}: data.max_train_pairs must be at least 2")
+    return Config(path=path, raw=filled)
+
+
+def load(path: Path, *, root: Path | None = None) -> Config:
+    """Read, validate and gate the configuration at ``path``."""
+    path = Path(path)
+    try:
+        documents = [document for _, document in read_documents(path)]
+    except DataFileError as error:
+        raise MtError(f"{path}: {error}") from error
+    if len(documents) != 1:
+        raise MtError(f"{path} must hold exactly one YAML document")
+    config = _from_dict(documents[0], path=path)
+    gate(path, config.sources, root if root is not None else register_root(path.parent))
+    return config
+
+
+def load_register_at(root: Path) -> Register:
+    try:
+        return load_register(root / REGISTER_FILE)
+    except RegisterError as error:
+        raise MtError(f"{REGISTER_FILE}: " + "; ".join(error.errors)) from None
+
+
+def gate(path: Path, sources: list[str], root: Path) -> None:
+    """Refuse ``path`` unless the register in ``root`` accepts every id under ``sources``."""
+    register = load_register_at(root)
+    problems = check_file(path, register)
+    problems += accepted(sources, register)
+    if problems:
+        raise MtError(f"{path} is refused by the licence gate:\n" + "\n".join(problems))
+
+
+def accepted(sources: list[str], register: Register) -> list[str]:
+    """Problems in ``sources``, for a configuration held in memory rather than in a file."""
+    problems = []
+    for ref in sources:
+        source = register.get(ref)
+        if source is None:
+            problems.append(f"{ref!r} is not listed in {REGISTER_FILE}")
+        elif source.status != ACCEPTED:
+            reason = source.rejected_reason or "it needs an operator ruling"
+            problems.append(f"{ref!r} is {source.status} in {REGISTER_FILE}: {reason}")
+    return problems

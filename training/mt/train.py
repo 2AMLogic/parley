@@ -1,0 +1,369 @@
+"""Encode the prepared pairs, train a model, and save checkpoints that carry their own provenance.
+
+A checkpoint records the configuration, the sources, the digests of the data and vocabulary it
+saw, the environment and the time spent, so a model card can be written from it and nothing else.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import os
+import random
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from tokenizers import Tokenizer
+
+from training.mt import vocabulary
+from training.mt.common import (
+    CHECKPOINT_FORMAT,
+    PAD,
+    MtError,
+    environment,
+    git_commit,
+    read_json,
+    register_root,
+    sha256_file,
+    write_json,
+)
+from training.mt.config import Config
+from training.mt.model import TinyTransformer
+
+CHECKPOINT_VERSION = 1
+LINES_AT_A_TIME = 50_000
+SIDES = ("src", "tgt")
+
+
+def encode_pairs(
+    pairs: Path, tokenizer: Tokenizer, max_tokens: int, *, drop_truncated: bool
+) -> dict[str, Any]:
+    """Each side as a flat id array and offsets: example ``i`` spans ``offsets[i]:offsets[i+1]``."""
+    chunks: dict[str, list[torch.Tensor]] = {side: [] for side in SIDES}
+    offsets: dict[str, list[int]] = {side: [0] for side in SIDES}
+    dropped = 0
+    kept = 0
+    with pairs.open(encoding="utf-8") as handle:
+        while lines := list(itertools.islice(handle, LINES_AT_A_TIME)):
+            texts = [line.rstrip("\n").split("\t") for line in lines]
+            if any(len(parts) != 2 for parts in texts):
+                raise MtError(
+                    f"{pairs} must hold a source and a target on each line, separated by a tab"
+                )
+            encoded = [
+                vocabulary.encode(tokenizer, [parts[index] for parts in texts], max_tokens)
+                for index in (0, 1)
+            ]
+            keep = []
+            for number, (src_ids, tgt_ids) in enumerate(zip(*encoded, strict=True)):
+                if drop_truncated and (len(src_ids) == max_tokens or len(tgt_ids) == max_tokens):
+                    dropped += 1
+                else:
+                    keep.append(number)
+            for side, ids_per_pair in zip(SIDES, encoded, strict=True):
+                flat: list[int] = []
+                for number in keep:
+                    flat.extend(ids_per_pair[number])
+                    offsets[side].append(offsets[side][-1] + len(ids_per_pair[number]))
+                if flat:
+                    chunks[side].append(torch.tensor(flat, dtype=torch.int32))
+            kept += len(keep)
+    return {
+        **{
+            side: {
+                "ids": torch.cat(chunks[side])
+                if chunks[side]
+                else torch.zeros(0, dtype=torch.int32),
+                "offsets": torch.tensor(offsets[side], dtype=torch.int64),
+            }
+            for side in SIDES
+        },
+        "pairs": kept,
+        "dropped_truncated": dropped,
+    }
+
+
+def encode(config: Config, work_dir: Path) -> dict[str, Any]:
+    """Tokenize the three splits; training pairs that would be truncated are dropped, not cut."""
+    tokenizer = vocabulary.load(work_dir / vocabulary.VOCABULARY_FILE)
+    data_dir = work_dir / "data"
+    summary = {}
+    for split in ("train", "dev", "test"):
+        encoded = encode_pairs(
+            data_dir / f"{split}.tsv",
+            tokenizer,
+            config.vocab["max_tokens"],
+            drop_truncated=split == "train",
+        )
+        torch.save(encoded, data_dir / f"{split}.pt")
+        summary[split] = {
+            "pairs": encoded["pairs"],
+            "dropped_truncated": encoded["dropped_truncated"],
+        }
+    write_json(data_dir / "encode.json", summary)
+    return summary
+
+
+def load_encoded(path: Path) -> dict[str, Any]:
+    return torch.load(path, weights_only=True)
+
+
+def example_lengths(encoded: dict[str, Any]) -> torch.Tensor:
+    return torch.maximum(
+        torch.diff(encoded["src"]["offsets"]), torch.diff(encoded["tgt"]["offsets"])
+    )
+
+
+def pad_batch(encoded: dict[str, Any], side: str, indices: list[int]) -> torch.Tensor:
+    """A [batch, time] tensor of the chosen examples, padded to the longest."""
+    ids, offsets = encoded[side]["ids"], encoded[side]["offsets"]
+    lengths = [int(offsets[index + 1] - offsets[index]) for index in indices]
+    batch = torch.full((len(indices), max(lengths, default=0)), PAD, dtype=torch.int64)
+    for row, (index, length) in enumerate(zip(indices, lengths, strict=True)):
+        start = int(offsets[index])
+        batch[row, :length] = ids[start : start + length].to(torch.int64)
+    return batch
+
+
+def batches(
+    lengths: torch.Tensor, batch_tokens: int, generator: torch.Generator
+) -> list[list[int]]:
+    """Examples grouped so a padded batch holds about ``batch_tokens`` positions, shuffled."""
+    order = torch.argsort(lengths.double() + torch.rand(len(lengths), generator=generator) * 8)
+    groups: list[list[int]] = []
+    current: list[int] = []
+    longest = 0
+    for index in order.tolist():
+        longest = max(longest, int(lengths[index]))
+        if current and longest * (len(current) + 1) > batch_tokens:
+            groups.append(current)
+            current, longest = [], int(lengths[index])
+        current.append(index)
+    if current:
+        groups.append(current)
+    order = torch.randperm(len(groups), generator=generator).tolist()
+    return [groups[position] for position in order]
+
+
+def learning_rate(step: int, base: float, warmup: int) -> float:
+    """Linear warmup, then the inverse square root of the step."""
+    warmup = max(warmup, 1)
+    if step < warmup:
+        return base * (step + 1) / warmup
+    return base * math.sqrt(warmup / step)
+
+
+@torch.no_grad()
+def cross_entropy(
+    model: TinyTransformer, encoded: dict[str, Any], batch_tokens: int, device: torch.device
+) -> float:
+    """Mean cross-entropy per target token of ``encoded`` on ``device``."""
+    was_training = model.training
+    model.eval()
+    total = torch.zeros((), device=device)
+    count = 0
+    generator = torch.Generator().manual_seed(0)
+    for indices in batches(example_lengths(encoded), batch_tokens, generator):
+        src = pad_batch(encoded, "src", indices).to(device)
+        tgt = pad_batch(encoded, "tgt", indices).to(device)
+        logits = model(src, tgt[:, :-1])
+        loss = F.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]),
+            tgt[:, 1:].reshape(-1),
+            ignore_index=PAD,
+            reduction="sum",
+        )
+        total += loss
+        count += int((tgt[:, 1:] != PAD).sum())
+    model.train(was_training)
+    return float(total) / max(count, 1)
+
+
+def save_checkpoint(
+    path: Path, weights: dict[str, torch.Tensor], config: Config, run: dict[str, Any], step: int
+) -> dict[str, Any]:
+    """Write ``path`` and return the provenance stored in it."""
+    settings = config.model
+    state = {
+        "format": CHECKPOINT_FORMAT,
+        "version": CHECKPOINT_VERSION,
+        "step": step,
+        "model_args": {
+            "vocab_size": run["vocabulary_size"],
+            "d_model": settings["d_model"],
+            "layers": settings["layers"],
+            "heads": settings["heads"],
+            "d_ff": settings["d_ff"],
+            "dropout": settings["dropout"],
+        },
+        "model": {name: tensor.detach().cpu().clone() for name, tensor in weights.items()},
+        "vocabulary_sha256": run["vocabulary_sha256"],
+        "config": config.raw,
+        "sources": config.sources,
+        "run": run,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(state, path)
+    return {"file": path.name, "sha256": sha256_file(path), "step": step}
+
+
+def load_checkpoint(
+    path: Path, device: torch.device | None = None
+) -> tuple[TinyTransformer, dict[str, Any]]:
+    """The model and provenance in ``path``. A file this pipeline did not train is refused."""
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=True)
+    except OSError as error:
+        raise MtError(f"cannot read checkpoint {path}: {error}") from None
+    if not isinstance(state, dict) or state.get("format") != CHECKPOINT_FORMAT:
+        raise MtError(
+            f"{path} was not trained by this pipeline, so its output may not enter the data "
+            "(CLAUDE.md rule 3: only Parley's own models translate or label)"
+        )
+    model = TinyTransformer(**state["model_args"])
+    model.load_state_dict(state["model"])
+    model.to(device if device is not None else torch.device("cpu"))
+    model.eval()
+    return model, state
+
+
+def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[str, Any]:
+    """Train from ``config`` into ``work_dir``, saving ``best.pt``, ``last.pt`` and ``run.json``."""
+    device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise MtError("CUDA was asked for but no GPU is visible")
+    torch.manual_seed(config.seed)
+    random.seed(config.seed)
+    data_dir = work_dir / "data"
+    tokenizer_path = work_dir / vocabulary.VOCABULARY_FILE
+    tokenizer = vocabulary.load(tokenizer_path)
+    encoded = {split: load_encoded(data_dir / f"{split}.pt") for split in ("train", "dev")}
+    settings = config.model
+    settings_train = config.train
+    model = TinyTransformer(
+        vocab_size=tokenizer.get_vocab_size(),
+        d_model=settings["d_model"],
+        layers=settings["layers"],
+        heads=settings["heads"],
+        d_ff=settings["d_ff"],
+        dropout=settings["dropout"],
+    ).to(device)
+    run_record: dict[str, Any] = {
+        "config": config.raw,
+        "sources": config.sources,
+        "vocabulary_sha256": sha256_file(tokenizer_path),
+        "vocabulary_size": tokenizer.get_vocab_size(),
+        "parameters": model.parameter_count(),
+        "init_from": None,
+    }
+    if config.path is not None:
+        try:
+            root = register_root(config.path)
+            run_record["config_file"] = Path(os.path.relpath(config.path, root)).as_posix()
+        except MtError:
+            run_record["config_file"] = str(config.path)
+    if settings_train["init_from"] is not None:
+        name = settings_train["init_from"]
+        init_path = work_dir.parent / name / "best.pt"
+        _, previous = load_checkpoint(init_path)
+        if previous["vocabulary_sha256"] != run_record["vocabulary_sha256"]:
+            raise MtError(f"the {name} checkpoint was trained with a different vocabulary")
+        model.load_state_dict(previous["model"])
+        run_record["init_from"] = {"run": name, "checkpoint_sha256": sha256_file(init_path)}
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=settings_train["lr"],
+        betas=(0.9, 0.98),
+        eps=1e-9,
+        weight_decay=settings_train["weight_decay"],
+    )
+    amp = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    autocast = torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp)
+    lengths = example_lengths(encoded["train"])
+    generator = torch.Generator().manual_seed(config.seed)
+    log: list[dict[str, Any]] = []
+    best = math.inf
+    best_weights: dict[str, torch.Tensor] | None = None
+    best_step = 0
+    step = 0
+    tokens = 0
+    started = time.perf_counter()
+    model.train()
+    while step < settings_train["max_steps"]:
+        for indices in batches(lengths, settings_train["batch_tokens"], generator):
+            step += 1
+            rate = learning_rate(step, settings_train["lr"], settings_train["warmup_steps"])
+            for group in optimizer.param_groups:
+                group["lr"] = rate
+            src = pad_batch(encoded["train"], "src", indices).to(device)
+            tgt = pad_batch(encoded["train"], "tgt", indices).to(device)
+            optimizer.zero_grad(set_to_none=True)
+            with autocast:
+                logits = model(src, tgt[:, :-1])
+                loss = F.cross_entropy(
+                    logits.reshape(-1, logits.shape[-1]),
+                    tgt[:, 1:].reshape(-1),
+                    ignore_index=PAD,
+                    label_smoothing=settings_train["label_smoothing"],
+                )
+            loss.backward()
+            if settings_train["grad_clip"] > 0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), settings_train["grad_clip"])
+            optimizer.step()
+            tokens += int((tgt[:, 1:] != PAD).sum())
+            last = step == settings_train["max_steps"]
+            if step % settings_train["log_every"] == 0 or last:
+                elapsed = time.perf_counter() - started
+                log.append(
+                    {
+                        "step": step,
+                        "loss": round(float(loss.detach()), 4),
+                        "learning_rate": rate,
+                        "tokens_per_second": round(tokens / elapsed, 1),
+                    }
+                )
+            if step % settings_train["validate_every"] == 0 or last:
+                dev = cross_entropy(model, encoded["dev"], settings_train["batch_tokens"], device)
+                log.append({"step": step, "dev_loss": round(dev, 4)})
+                if dev < best:
+                    best, best_step = dev, step
+                    best_weights = {
+                        name: tensor.detach().cpu().clone()
+                        for name, tensor in model.state_dict().items()
+                    }
+            if last:
+                break
+
+    wall = time.perf_counter() - started
+    run_record.update(
+        {
+            "format": CHECKPOINT_FORMAT,
+            "steps": step,
+            "target_tokens": tokens,
+            "best_dev_loss": None if best_weights is None else round(best, 4),
+            "precision": "bf16" if amp else "fp32",
+            "device": str(device),
+            "accelerator": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
+            "train_seconds": round(wall, 1),
+            "gpu_hours": round(wall / 3600, 4) if device.type == "cuda" else 0.0,
+            "environment": environment(),
+            "git_commit": git_commit(work_dir),
+            "log": log,
+        }
+    )
+    for name in ("prepare", "encode"):
+        if (data_dir / f"{name}.json").is_file():
+            run_record[name] = read_json(data_dir / f"{name}.json")
+    run_record["last"] = save_checkpoint(
+        work_dir / "last.pt", model.state_dict(), config, run_record, step
+    )
+    if best_weights is not None:
+        run_record["best"] = save_checkpoint(
+            work_dir / "best.pt", best_weights, config, run_record, best_step
+        )
+    write_json(work_dir / "run.json", run_record)
+    return run_record

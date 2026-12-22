@@ -1,0 +1,127 @@
+"""Back-translation: our own model turns accepted monolingual text into synthetic pairs.
+
+The manifest naming the monolingual text has to pass the licence gate, and only a checkpoint this
+pipeline trained may be used (CLAUDE.md rule 3: no outside model's output enters the data). The
+pairs come with a provenance record and a manifest that names the source for the gate to read.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import torch
+import yaml
+
+from sources.datafiles import DataFileError, read_documents
+from training.mt import data
+from training.mt.common import MtError, register_root, sha256_file, write_json
+from training.mt.config import gate
+from training.mt.translate import Translator
+
+LANGUAGES = ("en", "es")
+PAIRS_FILE = "pairs.tsv"
+
+
+def read_manifest(path: Path) -> dict[str, Any]:
+    """The monolingual text a manifest describes: its source id, language and files."""
+    gate(path, [], register_root(path.parent))
+    try:
+        documents = [document for _, document in read_documents(path)]
+    except DataFileError as error:
+        raise MtError(f"{path}: {error}") from None
+    if len(documents) != 1 or not isinstance(documents[0], dict):
+        raise MtError(f"{path} must hold exactly one YAML document")
+    manifest = documents[0]
+    source, language, files = (
+        manifest.get("source"),
+        manifest.get("language"),
+        manifest.get("files"),
+    )
+    if not isinstance(source, str) or not source.strip():
+        raise MtError(f"{path} must name the text's source id under 'source'")
+    if language not in LANGUAGES:
+        raise MtError(f"{path}: 'language' must be one of {', '.join(LANGUAGES)}, not {language!r}")
+    if (
+        not isinstance(files, list)
+        or not files
+        or not all(isinstance(f, str) and f.strip() for f in files)
+    ):
+        raise MtError(f"{path}: 'files' must list at least one text file, one sentence per line")
+    return {
+        "source": source,
+        "language": language,
+        "files": [path.parent / name for name in files],
+    }
+
+
+def backtranslate(
+    checkpoint: Path,
+    manifest_path: Path,
+    out_dir: Path,
+    *,
+    device_name: str | None = None,
+    batch_sentences: int = 32,
+) -> dict[str, Any]:
+    """Write ``pairs.tsv`` (synthetic, then original), its provenance and manifest."""
+    manifest = read_manifest(manifest_path)
+    device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
+    translator = Translator.from_checkpoint(checkpoint, device)
+    config = translator.config
+    language = manifest["language"]
+    if language != config.tgt:
+        raise MtError(
+            f"{checkpoint.name} translates {config.src} into {config.tgt}; back-translating "
+            f"{language} text needs a model whose target language is {language}"
+        )
+    lines: list[str] = []
+    inputs = []
+    for file in manifest["files"]:
+        text = [data.normalize(line) for line in file.read_text(encoding="utf-8").splitlines()]
+        kept = [sentence for sentence in text if sentence]
+        inputs.append(
+            {"file": file.name, "sha256": sha256_file(file), "lines": len(text), "used": len(kept)}
+        )
+        lines.extend(kept)
+    synthetic = translator(lines, batch_sentences)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pairs = out_dir / PAIRS_FILE
+    pairs.write_text(
+        "".join(
+            f"{translation}\t{sentence}\n"
+            for translation, sentence in zip(synthetic, lines, strict=True)
+        ),
+        encoding="utf-8",
+    )
+    provenance: dict[str, Any] = {
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "source": manifest["source"],
+        "language": language,
+        "synthetic_side": config.src,
+        "inputs": inputs,
+        "pairs": len(lines),
+        "model": {
+            "run": config.name,
+            "checkpoint": checkpoint.name,
+            "checkpoint_sha256": sha256_file(checkpoint),
+            "trained_on": translator.sources,
+        },
+        "decoding": "greedy",
+        "sha256": {PAIRS_FILE: sha256_file(pairs)},
+    }
+    write_json(out_dir / "provenance.json", provenance)
+    described = {
+        "name": out_dir.name,
+        "direction": config.raw["direction"],
+        "sources": [manifest["source"]],
+        "model": {
+            "run": config.name,
+            "checkpoint_sha256": provenance["model"]["checkpoint_sha256"],
+        },
+        "files": {"pairs": PAIRS_FILE, "provenance": "provenance.json"},
+    }
+    (out_dir / "manifest.yml").write_text(
+        yaml.safe_dump(described, sort_keys=False), encoding="utf-8"
+    )
+    return provenance
