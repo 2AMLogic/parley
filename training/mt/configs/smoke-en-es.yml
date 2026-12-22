@@ -1,0 +1,40 @@
+name: smoke-en-es
+direction: en-es
+seed: 7
+
+sources:
+  - europarl
+
+data:
+  max_train_pairs: 20000
+  dev_fraction: 0.001
+  test_fraction: 0.0005
+
+vocab:
+  size: 2000
+  max_tokens: 64
+  sample_pairs: 20000
+
+model:
+  d_model: 64
+  layers: 2
+  heads: 4
+  d_ff: 128
+  dropout: 0.1
+
+train:
+  batch_tokens: 1024
+  max_steps: 30
+  warmup_steps: 10
+  lr: 0.001
+  validate_every: 10
+  log_every: 10
+
+eval:
+  test_set: heldout
+  batch_sentences: 16
+  latency_sentences: 5
+  latency_threads: 2
+
+known_limits:
+  - A smoke test of the pipeline on a small sample, not a model to use.
