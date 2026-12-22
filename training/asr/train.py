@@ -23,16 +23,19 @@ from torch.utils.data import DataLoader
 
 from training.asr import model as models
 from training.asr.batches import select, training_batches
-from training.asr.checkpoint import CONFIG_FILE, save_trained, weights_match
+from training.asr.checkpoint import CONFIG_FILE, VOCAB_FILE, save_trained, weights_match
 from training.asr.config import Config, load_config
 from training.asr.corpus import SAMPLE_RATE, Utterance, list_stats, read_list
 from training.asr.data import UtteranceDataset, collate
 from training.asr.evaluate import autocast, default_device, score, transcribe
 from training.asr.normalise import Normaliser
+from training.asr.vocabulary import Vocabulary
 
 LAST_FILE = "last.pt"
 REPORT_FILE = "run.json"
 CONFIG_COPY = "train-config.yml"
+# What a training state records of itself, by its key in last.pt.
+RECORDS = {"init": "starting weights", "vocab": "vocabulary"}
 LOG_EVERY = 20
 CLIP = 1.0
 
@@ -93,23 +96,22 @@ def starting_weights(config: Config) -> dict:
     }
 
 
-def _recorded_start(out: Path, saved: dict) -> dict | None:
-    """The starting weights of a saved training state, or None when nothing records them.
+def _checkpoint_records(out: Path, saved: dict) -> dict:
+    """What the checkpoint beside a saved training state records of it, or nothing.
 
-    For a legacy state, the checkpoint's config is evidence only if its model matches the state.
-    A fresh run can replace the checkpoint and stop before it replaces last.pt.
+    Its config and vocabulary are evidence only if its model matches the state. A fresh run can
+    replace the checkpoint and stop before it replaces last.pt.
     """
-    if "init" in saved:
-        return saved["init"]
     try:
         directory = out / "checkpoint"
-        text = (directory / CONFIG_FILE).read_text(encoding="utf-8")
-        init = yaml.safe_load(text)["init"]
-        if not weights_match(directory, saved["model"]):
-            return None
-        return {key: init[key] for key in ("mode", "checkpoint", "revision")}
+        init = yaml.safe_load((directory / CONFIG_FILE).read_text(encoding="utf-8"))["init"]
+        records = {
+            "init": {key: init[key] for key in ("mode", "checkpoint", "revision")},
+            "vocab": Vocabulary.load(directory / VOCAB_FILE).symbols,
+        }
+        return records if weights_match(directory, saved["model"]) else {}
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError, SafetensorError):
-        return None
+        return {}
 
 
 def _described(start: dict) -> str:
@@ -121,28 +123,55 @@ def _described(start: dict) -> str:
 def resumable_state(out: Path, config: Config, device: torch.device) -> dict | None:
     """The training state in ``out``, if there is one, to continue ``config`` from.
 
-    A state trained from other starting weights is refused: restoring it would continue those
-    weights while the run's files name the ones ``config`` starts from.
+    The state returned names its starting weights and its vocabulary. A state trained from other
+    starting weights is refused: restoring it would continue those weights while the run's files
+    name the ones ``config`` starts from.
     """
     path = out / LAST_FILE
     if not path.is_file():
         return None
     saved = torch.load(path, map_location=device, weights_only=False)
-    recorded, wanted = _recorded_start(out, saved), starting_weights(config)
-    if recorded == wanted:
-        return saved
-    if recorded is None:
+    if not RECORDS.keys() <= saved.keys():
+        # Older states do not carry their records. The checkpoint saved beside them does.
+        saved = {**_checkpoint_records(out, saved), **saved}
+    missing = [what for record, what in RECORDS.items() if record not in saved]
+    wanted = starting_weights(config)
+    if missing:
         problem = (
-            f"{path} has no record of its starting weights that can be verified against the "
-            f"saved checkpoint, so --resume cannot confirm they are {_described(wanted)}"
+            f"{path} has no record of its {' and '.join(missing)} that can be verified against "
+            f"the saved checkpoint, so --resume cannot confirm that {config.name} continues it"
         )
-    else:
+    elif saved["init"] != wanted:
         problem = (
-            f"{path} was trained from {_described(recorded)}, but {config.name} starts from "
+            f"{path} was trained from {_described(saved['init'])}, but {config.name} starts from "
             f"{_described(wanted)}; --resume would continue the old weights under the new record"
         )
+    else:
+        return saved
     raise ValueError(
         f"{problem}. Nothing in {out} was changed. Start a fresh run with another --out."
+    )
+
+
+def require_saved_vocabulary(out: Path, saved: dict, vocab: Vocabulary) -> None:
+    """Refuse to continue ``saved`` unless ``vocab`` holds its symbols, each at its saved id.
+
+    The output layer is restored by position. With another symbol at an id, the row trained
+    for the saved symbol would write that one instead.
+    """
+    if saved["vocab"] == vocab.symbols:
+        return
+    was, now = set(saved["vocab"]), set(vocab.symbols)
+    changes = [
+        f"{change} {' '.join(sorted(symbols))}"
+        for change, symbols in (("no longer in it:", was - now), ("new in it:", now - was))
+        if symbols
+    ]
+    raise ValueError(
+        f"{out / LAST_FILE} was trained to write another vocabulary than this run's "
+        f"({'; '.join(changes) or 'the same symbols at other ids'}); --resume would restore "
+        f"each trained output row under whatever symbol now has its id. Nothing in {out} was "
+        f"changed. Start a fresh run with another --out."
     )
 
 
@@ -170,9 +199,7 @@ def train(
     precision = precision_for(settings.precision, device)
     normaliser = Normaliser(config.language)
     out.mkdir(parents=True, exist_ok=True)
-    # Checked before the first write, so a refused resume leaves the earlier run as it was.
     saved = resumable_state(out, config, device) if resume else None
-    (out / CONFIG_COPY).write_text(yaml.safe_dump(config.to_dict(), allow_unicode=True))
 
     kept, dropped = select(
         read_lists(root, config.data.train),
@@ -188,6 +215,11 @@ def train(
     }
     _require_training_rows(kept, dropped_counts)
     model, vocab = models.build(config, (normaliser(row.text) for row in kept))
+    if saved is not None:
+        require_saved_vocabulary(out, saved, vocab)
+    # The first write comes after both resume checks, so a refused resume leaves the earlier run
+    # as it was.
+    (out / CONFIG_COPY).write_text(yaml.safe_dump(config.to_dict(), allow_unicode=True))
     models.configure_training(model, settings)
     model.to(device)
     dataset = UtteranceDataset(kept, root, normaliser, vocab)
@@ -348,6 +380,7 @@ def train(
                 "train_seconds": train_seconds,
                 "dev_seconds": dev_seconds,
                 "init": starting_weights(config),
+                "vocab": vocab.symbols,
             },
             out / LAST_FILE,
         )

@@ -126,7 +126,8 @@ A run goes to `runs/<config name>/` (`--out` to change it):
   `vocab.json`, and the config it was trained from, `config.yml`). `best/` has the lowest
   development-set error rate of the evaluated checkpoints; `checkpoint/` is the latest one.
 - `last.pt`: the training state at the latest evaluated checkpoint, including the next epoch
-  and batch to process with `--resume`, and the starting weights the run was trained from.
+  and batch to process with `--resume`, the starting weights the run was trained from, and the
+  vocabulary its output layer writes, in ID order.
 - `run.json`: what the run used and what it cost: device, precision, versions, seconds spent
   training and evaluating, and **`gpu_hours`**, the figure to report.
 - `train-config.yml`: the config the run was started with.
@@ -142,10 +143,17 @@ checkpoint or revision differs from what `last.pt` was trained from, the command
 changes anything in the run directory. That is the case for a run of `es-base.yml` made while the
 config still started from random weights: start a fresh run with another `--out`.
 
-Older `last.pt` files lack an initialization record. For these files, `--resume` uses the
-record in `checkpoint/config.yml` only after it verifies that every saved model tensor matches
-across the two checkpoints. If a fresh run replaced `checkpoint/` and stopped before replacing
-`last.pt`, use a different `--out` to start again.
+`--resume` also keeps each output row on the symbol it was trained for. A model with a new output
+layer takes its vocabulary from the training transcripts, so correcting a transcript can add or
+remove a character and move the others to different IDs. If the vocabulary differs from the one
+in `last.pt`, in its symbols or in their order, the command names the difference and stops before
+it changes anything in the run directory. Continue with transcripts that give the saved
+vocabulary, or start a fresh run with another `--out`.
+
+Older `last.pt` files lack these two records. For these files, `--resume` uses
+`checkpoint/config.yml` and `checkpoint/vocab.json` only after it verifies that every saved model
+tensor matches across the two checkpoints. If a fresh run replaced `checkpoint/` and stopped
+before replacing `last.pt`, use a different `--out` to start again.
 
 On a GPU the run uses bf16 where the card supports it and fp32 otherwise (`train.precision`).
 `--workers` sets how many processes load audio (default 2). On a CPU, `--cpu-threads` bounds the

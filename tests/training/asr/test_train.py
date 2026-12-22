@@ -19,7 +19,7 @@ from tests.training.asr.support import (
 )
 from tests.training.asr.test_config import register_data
 from training.asr import train
-from training.asr.checkpoint import CONFIG_FILE
+from training.asr.checkpoint import CONFIG_FILE, VOCAB_FILE
 from training.asr.config import InitConfig, ModelConfig, load_config
 from training.asr.corpus import Utterance, write_list
 
@@ -101,6 +101,11 @@ class TestMain:
                     Utterance(f"{split}-{number}", f"en/{split}-{number}.wav", text, 0.5, "S1")
                 )
             write_list(root / f"en/{split}.jsonl", rows)
+
+    def retranscribe(self, root, text):
+        """Correct every training transcript to ``text``; the audio stays as it is."""
+        rows = train.read_lists(root, ("en/train.jsonl",))
+        write_list(root / "en/train.jsonl", [replace(row, text=text) for row in rows])
 
     def scratch_config(self, directory):
         data = config_data(
@@ -241,8 +246,10 @@ class TestMain:
         assert saved["optimizer"]["param_groups"][0]["lr"] > 0
         if legacy:
             # Older capped checkpoints claimed the epoch was complete and ended at zero LR. They
-            # did not name their starting weights either: the checkpoint saved beside them does.
+            # named neither their starting weights nor their vocabulary: the checkpoint saved
+            # beside them does.
             saved.pop("init")
+            saved.pop("vocab")
             saved.pop("next_batch")
             saved["epoch"] += 1
             saved["optimizer"]["param_groups"][0]["lr"] = 0.0
@@ -297,9 +304,9 @@ class TestMain:
         settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
         train.train(scratch, max_steps=1, **settings)
         if recorded_in != train.LAST_FILE:
-            # A run made before last.pt named its starting weights.
+            # A run made before last.pt named its starting weights and its vocabulary.
             saved = torch.load(out / train.LAST_FILE, weights_only=False)
-            del saved["init"]
+            del saved["init"], saved["vocab"]
             torch.save(saved, out / train.LAST_FILE)
         before = files(out)
 
@@ -335,7 +342,7 @@ class TestMain:
         train.train(scratch, max_steps=1, **settings)
         last = out / train.LAST_FILE
         legacy = torch.load(last, weights_only=False)
-        del legacy["init"]
+        del legacy["init"], legacy["vocab"]
         torch.save(legacy, last)
         old_state = last.read_bytes()
         upgraded = replace(scratch, init=pretrained_start, model=ModelConfig())
@@ -393,7 +400,63 @@ class TestMain:
         assert torch.load(out / train.LAST_FILE, weights_only=False)["init"] == recorded
         assert (first["optimizer_steps"], final["optimizer_steps"]) == (1, 3)
 
-    def test_a_state_with_no_record_of_its_starting_weights_does_not_resume(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("start", "unrecorded"),
+        [
+            pytest.param("scratch", (), id="scratch"),
+            pytest.param("pretrained", (), id="pretrained"),
+            pytest.param("scratch", ("init", "vocab"), id="scratch-older-state"),
+            pytest.param("pretrained", ("vocab",), id="pretrained-state-without-vocabulary"),
+        ],
+    )
+    def test_a_changed_alphabet_does_not_resume(
+        self, tmp_path, pretrained_start, start, unrecorded
+    ):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        config = load_config(self.scratch_config(tmp_path))
+        config = replace(config, train=replace(config.train, batch_seconds=1.0))
+        if start == "pretrained":
+            config = replace(config, init=pretrained_start, model=ModelConfig())
+        out = tmp_path / "run"
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+        symbols = ["<blank>", "<unk>", "|", "A", "C", "E", "H", "T"]
+
+        train.train(config, max_steps=1, **settings)
+        saved = torch.load(out / train.LAST_FILE, weights_only=False)
+        assert saved["vocab"] == symbols
+        if unrecorded:
+            # An older state: the checkpoint saved beside it holds what it does not name.
+            for record in unrecorded:
+                del saved[record]
+            torch.save(saved, out / train.LAST_FILE)
+        before = files(out)
+
+        # THE CUT keeps the size of the alphabet: C, E, H and T would each take the row before.
+        for corrected, changes in (
+            ("THE CUT", ("no longer in it: A", "new in it: U")),
+            ("THE CAB", ("new in it: B",)),
+            ("THE HAT", ("no longer in it: C",)),
+        ):
+            self.retranscribe(root, corrected)
+            with pytest.raises(ValueError, match="vocabulary.*fresh run") as refusal:
+                train.train(config, resume=True, **settings)
+            for change in changes:
+                assert change in str(refusal.value)
+            assert files(out) == before
+
+        # A correction inside the same alphabet leaves every output row its symbol.
+        self.retranscribe(root, "HAT ETC")
+        final = train.train(config, resume=True, **settings)
+
+        assert final["optimizer_steps"] == 3
+        assert torch.load(out / train.LAST_FILE, weights_only=False)["vocab"] == symbols
+        for directory in ("checkpoint", "best"):
+            assert json.loads((out / directory / VOCAB_FILE).read_text())["symbols"] == symbols
+
+    @pytest.mark.parametrize("lost", [CONFIG_FILE, VOCAB_FILE])
+    def test_a_state_missing_a_record_does_not_resume(self, tmp_path, lost):
         write_register(tmp_path, dump(register_data()))
         root = tmp_path / "data"
         self.data(root)
@@ -403,9 +466,9 @@ class TestMain:
         settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
         train.train(config, max_steps=1, **settings)
         saved = torch.load(out / train.LAST_FILE, weights_only=False)
-        del saved["init"]
+        del saved["init"], saved["vocab"]
         torch.save(saved, out / train.LAST_FILE)
-        (out / "checkpoint" / CONFIG_FILE).unlink()
+        (out / "checkpoint" / lost).unlink()
         before = files(out)
 
         with pytest.raises(ValueError, match="no record.*fresh run"):
