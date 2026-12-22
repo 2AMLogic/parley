@@ -9,7 +9,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
+from jsonschema.protocols import Validator
 
 from sources.datafiles import YAML_SUFFIXES, DataFileError, read_documents
 
@@ -26,6 +27,7 @@ NUMBER_MIN = 1
 NUMBER_MAX = 999
 
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+BRACE = re.compile(r"[{}]")
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 DIGIT_RUN = re.compile(r"[0-9][0-9 ()-]{5,}[0-9]")
 FICTIONAL_PHONE = re.compile(r"^55501[0-9]{2}$")
@@ -47,9 +49,21 @@ def load_schema() -> dict[str, Any]:
         return json.load(handle)
 
 
+def _whole_number(_checker: Any, value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+# JSON Schema takes 101.0 for an integer. A card's whole numbers are drawn from and kept as they
+# are written, so the check takes only a number written without a decimal point.
+_CardValidator = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", _whole_number),
+)
+
+
 @cache
-def _validator() -> Draft202012Validator:
-    return Draft202012Validator(load_schema())
+def _validator() -> Validator:
+    return _CardValidator(load_schema())
 
 
 def _label(path: Path) -> str:
@@ -162,6 +176,24 @@ def rule_problems(card: dict[str, Any], label: str = "card") -> list[str]:
                         f"{where}: role {role} may not see '{name}', so its text cannot use it; "
                         "add it to the role's details"
                     )
+            if BRACE.search(PLACEHOLDER.sub("", text)):
+                problems.append(
+                    f"{where}: holds a brace that does not open or close a detail reference; "
+                    "write one key in one pair of braces, such as {guest_name}"
+                )
+
+    unfilled = [("$.setting", "the setting", card["setting"])]
+    unfilled += [
+        (f"$.details.{key}.label.{language}", "a label", text)
+        for key, detail in details.items()
+        for language, text in detail["label"].items()
+    ]
+    for where, what, text in unfilled:
+        if BRACE.search(text):
+            problems.append(
+                f"{at}{where}: holds a brace, and {what} takes no detail reference; "
+                "only a role's goal and constraints refer to a detail"
+            )
 
     for where, text in _texts(card):
         if text != text.strip():

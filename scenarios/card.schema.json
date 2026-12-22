@@ -12,7 +12,7 @@
       "$ref": "#/$defs/slug"
     },
     "version": {
-      "description": "The version of the card's text. Raise it by one whenever the text or the details change.",
+      "description": "The version of the card's text, a whole number written without a decimal point. Raise it by one whenever the text or the details change.",
       "type": "integer",
       "minimum": 1
     },
@@ -60,7 +60,7 @@
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
     },
     "key": {
-      "description": "A detail's name: a lower-case letter, then lower-case letters, digits or underscores. A role's text refers to it in braces, such as {guest_name}.",
+      "description": "A detail's name: a lower-case letter, then lower-case letters, digits or underscores. A role's goal and constraints refer to it in one pair of braces, such as {guest_name}; no other brace is allowed in a card's text.",
       "type": "string",
       "maxLength": 40,
       "pattern": "^[a-z][a-z0-9_]*$"
@@ -122,6 +122,7 @@
       ]
     },
     "bound": {
+      "description": "A whole number, written without a decimal point: 101, never 101.0.",
       "type": "integer",
       "minimum": 0,
       "maximum": 999999

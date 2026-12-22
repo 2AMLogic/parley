@@ -8,9 +8,9 @@ import pytest
 
 from scenarios.card import load_cards
 from scenarios.details import fill
-from scenarios.preview import build
+from scenarios.preview import MANIFEST, build
 from scenarios.view import half
-from tests.scenarios.support import EXAMPLE_IDS, card
+from tests.scenarios.support import EXAMPLE_IDS, card, write
 
 TODAY = dt.date(2026, 12, 22)
 ROLES = ("A", "B")
@@ -22,12 +22,20 @@ PRIVATE = {
     },
     "pharmacy-pickup": {"A": ["prescription_number"], "B": ["ready_time", "pharmacy_phone"]},
 }
-PAGES = [
-    f"{card_id}/{role.lower()}.{suffix}"
-    for card_id in EXAMPLE_IDS
-    for role in ROLES
-    for suffix in ("html", "json")
-]
+GONE = "pharmacy-pickup"
+KEPT = tuple(card_id for card_id in EXAMPLE_IDS if card_id != GONE)
+
+
+def pages(card_ids):
+    return [
+        f"{card_id}/{role.lower()}.{suffix}"
+        for card_id in card_ids
+        for role in ROLES
+        for suffix in ("html", "json")
+    ]
+
+
+PAGES = pages(EXAMPLE_IDS)
 
 
 def build_preview(out, seed=7, cards=None):
@@ -36,6 +44,14 @@ def build_preview(out, seed=7, cards=None):
 
 def read(path):
     return path.read_text(encoding="utf-8")
+
+
+def files(out):
+    return sorted(path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file())
+
+
+def cards(card_ids):
+    return [card(card_id) for card_id in card_ids]
 
 
 def halves(card_id, seed=7):
@@ -49,9 +65,16 @@ class TestFiles:
         written = build_preview(tmp_path / "site")
 
         assert sorted(str(path.relative_to(tmp_path / "site")) for path in written) == sorted(
-            ["index.html", *PAGES]
+            ["index.html", MANIFEST, *PAGES]
         )
         assert (tmp_path / "site" / "index.html").is_file()
+        assert files(tmp_path / "site") == sorted(["index.html", MANIFEST, *PAGES])
+
+    def test_it_lists_the_pages_it_wrote(self, tmp_path):
+        build_preview(tmp_path / "site")
+
+        listed = json.loads(read(tmp_path / "site" / MANIFEST))
+        assert listed == {"files": sorted(["index.html", *PAGES])}
 
     def test_the_index_links_to_each_half_and_names_the_setting(self, tmp_path):
         build_preview(tmp_path / "site")
@@ -157,3 +180,96 @@ class TestPages:
         for relative in PAGES:
             if relative.endswith(".html"):
                 assert read(tmp_path / "one" / relative) != read(tmp_path / "two" / relative)
+
+
+class TestRebuilding:
+    def test_a_removed_cards_files_are_gone_after_the_next_build(self, tmp_path):
+        out = tmp_path / "site"
+        build_preview(out)
+        assert set(pages([GONE])) <= set(files(out))
+
+        build_preview(out, cards=cards(KEPT))
+
+        assert files(out) == sorted(["index.html", MANIFEST, *pages(KEPT)])
+        assert not (out / GONE).exists()
+        assert GONE not in read(out / "index.html")
+        assert json.loads(read(out / MANIFEST)) == {"files": sorted(["index.html", *pages(KEPT)])}
+
+    def test_a_card_that_comes_back_is_built_again(self, tmp_path):
+        out = tmp_path / "site"
+        build_preview(out)
+        build_preview(out, cards=cards(KEPT))
+        build_preview(out)
+
+        assert files(out) == sorted(["index.html", MANIFEST, *PAGES])
+
+    def test_a_build_of_the_same_cards_removes_nothing(self, tmp_path):
+        out = tmp_path / "site"
+        build_preview(out)
+        before = {name: read(out / name) for name in files(out)}
+        build_preview(out)
+
+        assert {name: read(out / name) for name in files(out)} == before
+
+    def test_files_the_build_did_not_write_stay(self, tmp_path):
+        out = tmp_path / "site"
+        kept = [
+            write(out, "notes.txt", "kept"),
+            write(out, "assets/a.html", "kept"),
+            write(out, "retired-card/a.json", "kept"),
+        ]
+        build_preview(out)
+        kept.append(write(out, f"{GONE}/notes.txt", "kept"))
+
+        build_preview(out, cards=cards(KEPT))
+
+        assert [read(path) for path in kept] == ["kept"] * 4
+        assert files(out / GONE) == ["notes.txt"]
+
+    def test_a_list_that_names_other_files_removes_none_of_them(self, tmp_path):
+        out = tmp_path / "site"
+        outside = write(tmp_path, "outside.txt", "kept")
+        build_preview(out)
+        named = [
+            "../outside.txt",
+            str(outside),
+            "notes.txt",
+            "index.html",
+            "assets/app.js",
+            "lost-property/../notes.txt",
+            "lost-property/a.html/",
+            "lost-property/c.html",
+            "LOST/a.html",
+            7,
+        ]
+        others = ["notes.txt", "assets/app.js", "lost-property/c.html", "LOST/a.html"]
+        kept = [outside, *(write(out, name, "kept") for name in others)]
+        write(out, MANIFEST, json.dumps({"files": named}))
+
+        build_preview(out, cards=cards(KEPT))
+
+        assert [read(path) for path in kept] == ["kept"] * 5
+        assert files(out) == sorted(["index.html", MANIFEST, *others, *pages(EXAMPLE_IDS)])
+
+    @pytest.mark.parametrize("text", ["not json", "[]", '{"files": "index.html"}', '{"pages": []}'])
+    def test_a_list_that_cannot_be_read_removes_nothing(self, tmp_path, text):
+        out = tmp_path / "site"
+        build_preview(out)
+        write(out, MANIFEST, text)
+
+        build_preview(out, cards=cards(KEPT))
+
+        assert set(pages([GONE])) <= set(files(out))
+        assert json.loads(read(out / MANIFEST)) == {"files": sorted(["index.html", *pages(KEPT)])}
+
+    def test_a_build_that_fails_leaves_the_earlier_preview_as_it_was(self, tmp_path):
+        out = tmp_path / "site"
+        build_preview(out)
+        before = {name: read(out / name) for name in files(out)}
+        broken = card("lost-property")
+        broken["details"]["storage_room"]["kind"] = "carrier_pigeon"
+
+        with pytest.raises(ValueError, match="unknown detail kind"):
+            build_preview(out, seed=8, cards=[card("front-desk-checkin"), broken])
+
+        assert {name: read(out / name) for name in files(out)} == before

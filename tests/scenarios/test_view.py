@@ -51,6 +51,17 @@ class TestHalf:
             assert detail["label"] == declared["label"][spec["language"]]
             assert detail["text"] == one.details[detail["key"]].text[spec["language"]]
 
+    @pytest.mark.parametrize("card_id", EXAMPLE_IDS)
+    @pytest.mark.parametrize("role", ROLES)
+    def test_no_brace_is_left_in_what_a_role_reads(self, card_id, role):
+        _, _, halves = shown(card_id)
+        view = halves[role]
+        read = [view["goal"], *view["constraints"]]
+        read += [text for detail in view["details"] for text in (detail["label"], detail["text"])]
+
+        for text in read:
+            assert "{" not in text and "}" not in text, text
+
     def test_placeholders_are_filled_with_the_details_in_the_roles_own_language(self):
         source, one, halves = shown("front-desk-checkin")
         english = {detail["key"]: detail["text"] for detail in halves["A"]["details"]}

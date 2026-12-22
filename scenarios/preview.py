@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import html
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,10 @@ from scenarios.details import fill
 from scenarios.view import half
 
 DEFAULT_OUT = Path("site/dist")
+INDEX_FILE = "index.html"
+MANIFEST = "preview-files.json"
+# A card's id, a role and a suffix: the only shape of file a build ever removes.
+CARD_FILE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[ab]\.(?:html|json)")
 LANGUAGE_NAMES = {"en": "English", "es": "Spanish"}
 UI = {
     "en": {
@@ -144,29 +150,52 @@ def _index(cards: Sequence[dict[str, Any]], seed: int, today: dt.date) -> str:
     )
 
 
+def _listed(out: Path) -> set[str]:
+    """The card files the last build under ``out`` listed. Nothing else is ever removed."""
+    try:
+        files = json.loads((out / MANIFEST).read_text(encoding="utf-8"))["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    if not isinstance(files, list):
+        return set()
+    return {name for name in files if isinstance(name, str) and CARD_FILE.fullmatch(name)}
+
+
 def build(
     cards: Sequence[dict[str, Any]], out: Path, *, seed: int, today: dt.date | None = None
 ) -> list[Path]:
     """Write the preview of validated ``cards`` under ``out`` and return the files written.
 
     Each card is filled once from ``seed``, so a detail both roles may see reads the same on both
-    pages. Each page is rendered from one role's half alone. Files left by an earlier build stay.
+    pages. Each page is rendered from one role's half alone.
+
+    The build lists its pages in ``preview-files.json``. A card file that the last build listed
+    and this one does not write is removed, with its directory once that is empty, so a card that
+    is gone leaves no page behind. Any other file under ``out`` stays. Every page is rendered
+    before the first is written, so a card that cannot be shown leaves ``out`` as it was.
     """
     out = Path(out)
     today = today or dt.date.today()
-    out.mkdir(parents=True, exist_ok=True)
-    written = []
+    pages = {INDEX_FILE: _index(cards, seed, today)}
     for card in cards:
         filled = fill(card, seed=seed, today=today)
-        directory = out / card["id"]
-        directory.mkdir(exist_ok=True)
         for role in ROLES:
             view = half(card, filled, role, allow_unchecked=True)
-            page = directory / f"{role.lower()}.html"
-            data = directory / f"{role.lower()}.json"
-            page.write_text(_page(view), encoding="utf-8")
-            data.write_text(json.dumps(view, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            written += [page, data]
-    index = out / "index.html"
-    index.write_text(_index(cards, seed, today), encoding="utf-8")
-    return [index, *written]
+            name = f"{card['id']}/{role.lower()}"
+            pages[f"{name}.html"] = _page(view)
+            pages[f"{name}.json"] = json.dumps(view, indent=2, ensure_ascii=False) + "\n"
+
+    stale = _listed(out) - set(pages)
+    for name, text in pages.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    for name in sorted(stale):
+        path = out / name
+        if path.is_file():
+            path.unlink()
+        with contextlib.suppress(OSError):
+            path.parent.rmdir()
+    manifest = out / MANIFEST
+    manifest.write_text(json.dumps({"files": sorted(pages)}, indent=2) + "\n", encoding="utf-8")
+    return [*(out / name for name in pages), manifest]

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from scenarios.__main__ import main
+from scenarios.details import person_names
 from tests.scenarios.support import card, dump, write
 
 
@@ -49,6 +50,15 @@ class TestFill:
         data = json.loads(capsys.readouterr().out)
         assert data["card"] == "pharmacy-pickup"
         assert set(data["details"]) == set(card("pharmacy-pickup")["details"])
+
+    def test_the_printed_record_gives_the_names_it_used(self, capsys):
+        assert run("fill", "pharmacy-pickup", "--seed", "3", "--today", "2026-12-22") == 0
+
+        saved = json.loads(capsys.readouterr().out)
+        name = saved["details"]["customer_name"]
+        assert person_names(saved) == {
+            "customer_name": {**name["value"], "full": name["text"]["en"]}
+        }
 
     def test_an_unknown_card_fails(self, capsys):
         assert run("fill", "no-such-card", "--seed", "3") == 1

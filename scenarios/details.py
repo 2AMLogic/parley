@@ -213,14 +213,20 @@ def record(filled: Fill) -> dict[str, Any]:
     }
 
 
-def person_names(filled: Fill) -> dict[str, dict[str, str]]:
-    """Every person a fill names, by detail key: the first name, the last name and both together."""
+def person_names(kept: dict[str, Any] | Fill) -> dict[str, dict[str, str]]:
+    """Every person a fill names, by detail key: the first name, the last name and both together.
+
+    ``kept`` is the record a session keeps, as ``record()`` gives it or as it is read back from
+    JSON. A ``Fill`` is read through its record.
+    """
+    if isinstance(kept, Fill):
+        kept = record(kept)
     return {
         key: {
-            "first": detail.value["first"],
-            "last": detail.value["last"],
-            "full": detail.text["en"],
+            "first": detail["value"]["first"],
+            "last": detail["value"]["last"],
+            "full": detail["text"]["en"],
         }
-        for key, detail in filled.details.items()
-        if detail.kind == NAME
+        for key, detail in kept["details"].items()
+        if detail["kind"] == NAME
     }

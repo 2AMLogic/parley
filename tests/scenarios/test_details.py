@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from scenarios.card import CARDS_DIR, CardError, load_card
 from scenarios.details import (
     KINDS,
     MONTHS,
@@ -142,6 +143,29 @@ class TestFill:
             value = fill(source, seed=seed, today=TODAY).details["room_number"].value
             assert 1 <= value <= 999
 
+    def test_a_range_read_from_yaml_draws_whole_numbers(self, tmp_path):
+        text = (CARDS_DIR / f"{FRONT_DESK}.yml").read_text(encoding="utf-8")
+        source = load_card(write(tmp_path, "card.yml", text))
+
+        for seed in range(50):
+            value = fill(source, seed=seed, today=TODAY).details["room_number"].value
+            assert type(value) is int
+            assert 101 <= value <= 499
+
+    @pytest.mark.parametrize(("field", "bound"), [("min", 101), ("max", 499)])
+    def test_a_range_written_with_a_decimal_point_never_reaches_the_fill(
+        self, tmp_path, field, bound
+    ):
+        text = (CARDS_DIR / f"{FRONT_DESK}.yml").read_text(encoding="utf-8")
+        written = f"{field}: {bound},"
+        assert text.count(written) == 1
+        path = write(tmp_path, "card.yml", text.replace(written, f"{field}: {bound}.0,"))
+
+        with pytest.raises(CardError) as caught:
+            fill(load_card(path), seed=1, today=TODAY)
+        refused = f"$.details.room_number.{field}: {bound}.0 is not of type 'integer'"
+        assert refused in str(caught.value)
+
     def test_a_name_is_drawn_from_the_lists(self):
         lists = load_lists()
 
@@ -240,6 +264,25 @@ class TestRecord:
             "guest_name": {"first": first, "last": last, "full": f"{first} {last}"}
         }
         assert set(person_names(filled("pharmacy-pickup", seed=3))) == {"customer_name"}
+
+    def test_person_names_are_read_from_a_saved_record(self):
+        one = filled(seed=3)
+        saved = json.loads(json.dumps(record(one)))
+        name = saved["details"]["guest_name"]
+
+        assert person_names(saved) == person_names(one)
+        assert person_names(saved) == {
+            "guest_name": {**name["value"], "full": name["text"]["en"]},
+        }
+        assert set(person_names(json.loads(json.dumps(record(filled("lost-property")))))) == {
+            "visitor_name"
+        }
+
+    def test_a_record_without_a_name_has_no_person(self):
+        saved = json.loads(json.dumps(record(filled(seed=3))))
+        del saved["details"]["guest_name"]
+
+        assert person_names(saved) == {}
 
     def test_a_detail_shared_by_both_roles_is_one_value(self):
         one = filled(seed=3)

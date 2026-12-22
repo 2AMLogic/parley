@@ -93,7 +93,11 @@ one field:
   caught when the card is written, not when it is shown.
 - A role lists a detail that is not declared, a declared detail that no role may see, or a detail without a
   label in the language of a role that may see it.
-- A brace that is not a detail reference, such as `{Guest Name}`.
+- A brace that is not a detail reference: `{Guest Name}`, a brace that is opened and never closed or closed and
+  never opened, or a reference inside another pair of braces, such as `{{guest_name}}`. Only a role's goal and
+  constraints refer to a detail, so a label and the setting take no brace at all.
+- A whole number written with a decimal point, such as `min: 101.0` or `version: 1.0`. JSON Schema counts these
+  as integers; the validator does not, because a card's numbers are drawn from and kept as they are written.
 - An email address, or a run of digits long enough to be a phone number, typed into the text. A writer who
   needs one declares a `phone` or a `date` detail instead. The 555-01xx range is allowed.
 - Text that begins or ends with white space, which a folded block written with `>` produces. Write `>-`.
@@ -134,8 +138,15 @@ what a session should keep beside its `scenario_id`:
 ```
 
 The recording session (#6) keeps this record so that a release knows which invented values a session used. The
-personal-data screen (#14) reads the names from it with `person_names(record)`: a name in a transcript that is
-not one of those is not from the card.
+personal-data screen (#14) reads the names from it with `person_names(record)`. It takes the record as the
+session kept it, read back from JSON, and needs neither the card nor the fill:
+
+```python
+person_names(json.loads(kept))
+# {"customer_name": {"first": "June", "last": "Serrano", "full": "June Serrano"}}
+```
+
+A name in a transcript that is not one of those is not from the card.
 
 `half(card, fill, "A")` gives one role's view, and nothing of the other role: the role, its language, the goal
 and constraints with the values filled in, and each permitted detail with its label. The other role's goal,
@@ -149,7 +160,8 @@ the session keeps the values it used.
 ## Local commands
 
 Run these from the root of the repository, with the package and its dev group installed
-(`pip install --group dev .`).
+(`pip install --group dev .`). The cue-card commands need only the package: `pip install .` brings PyYAML and
+jsonschema, which they import. The dev group adds pytest.
 
 ```sh
 python -m scenarios validate                 # every card in scenarios/cards/
@@ -169,6 +181,10 @@ The preview is a static site, built by `python -m scenarios preview` into `site/
 for each card and role, a page and a JSON file with that role's half alone. The other role's half is not in the
 page, and no page loads anything from the network. Each page says that its details are invented, and an example
 card is marked as a placeholder.
+
+A build also writes `preview-files.json`, the list of the pages it wrote. The next build into the same directory
+removes the card files on that list that it no longer writes, and a card's directory once it is empty, so a card
+that was removed or renamed leaves no page behind in what is deployed. Files the build did not write stay.
 
 The site decision ([`docs/decisions/0001-stack.md`](decisions/0001-stack.md)) puts site code on Cloudflare
 Workers, so the preview is served as Workers static assets. `site/wrangler.jsonc` names `site/dist/` as the

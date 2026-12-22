@@ -21,6 +21,8 @@ B = ("roles", "B")
 NUMBER = ("details", "items")
 ROLE_B = {"language": "es", "goal": "Atiende al cliente.", "constraints": [], "details": []}
 WRITER, CHECKER = "R0001", "R0002"
+STRAY = "a brace that does not open or close a detail reference"
+NO_REFERENCE = "takes no detail reference"
 
 MISSING = [
     ("id", ()),
@@ -59,6 +61,9 @@ REJECTED = [
         "not allowed ('min' was unexpected)",
     ),
     ("a number detail with a negative minimum", NUMBER, "min", -1, "less than the minimum"),
+    ("a minimum with a decimal point", NUMBER, "min", 1.0, "1.0 is not of type 'integer'"),
+    ("a maximum with a decimal point", NUMBER, "max", 3.0, "3.0 is not of type 'integer'"),
+    ("a version with a decimal point", (), "version", 1.0, "1.0 is not of type 'integer'"),
     ("a detail key that cannot be a reference", ("details",), "Order-Number", {}, "does not match"),
     (
         "a label in an unsupported language",
@@ -99,6 +104,31 @@ RULES = [
         ((A, "constraints", ["Call {pharmacy_phone}."]),),
         "may not see",
         id="rule uses a hidden detail",
+    ),
+    pytest.param(((A, "goal", "Ask for {customer_name."),), STRAY, id="brace that is never closed"),
+    pytest.param(
+        ((A, "goal", "Ask for customer_name}."),), STRAY, id="brace that was never opened"
+    ),
+    pytest.param(
+        ((A, "goal", "Ask for {{customer_name}}."),), STRAY, id="reference in two pairs of braces"
+    ),
+    pytest.param(
+        ((A, "goal", "Ask for {customer_{items}name}."),),
+        STRAY,
+        id="reference inside a reference",
+    ),
+    pytest.param(
+        ((A, "constraints", ["Give {prescription_number when asked."]),),
+        STRAY,
+        id="rule with a brace that is never closed",
+    ),
+    pytest.param(
+        ((NUMBER, "label", {"en": "Items for {customer_name}", "es": "Artículos"}),),
+        NO_REFERENCE,
+        id="reference in a label",
+    ),
+    pytest.param(
+        (((), "setting", "Pharmacy counter {evening}"),), NO_REFERENCE, id="brace in the setting"
     ),
     pytest.param(
         (
@@ -209,6 +239,26 @@ class TestRejectedCards:
         problems = validate(changed(card(), *mutation))
 
         assert fragment in "\n".join(problems), request.node.callspec.id
+
+    def test_a_stray_brace_is_reported_once_with_its_field(self):
+        rules = ["Speak only English.", "Give {prescription_number when asked."]
+
+        assert validate(changed(card(), (A, "constraints", rules)), "bad.yml") == [
+            f"bad.yml: $.roles.A.constraints[1]: holds {STRAY}; "
+            "write one key in one pair of braces, such as {guest_name}"
+        ]
+        assert validate(changed(card(), (B, "goal", "Atiende a {{customer_name}}."))) == [
+            f"card: $.roles.B.goal: holds {STRAY}; "
+            "write one key in one pair of braces, such as {guest_name}"
+        ]
+
+    def test_a_brace_in_a_label_is_reported_with_its_language(self):
+        label = {"en": "Items to collect", "es": "Artículos de {customer_name}"}
+
+        assert validate(changed(card(), (NUMBER, "label", label))) == [
+            "card: $.details.items.label.es: holds a brace, and a label takes no detail "
+            "reference; only a role's goal and constraints refer to a detail"
+        ]
 
     def test_an_empty_constraints_list_is_allowed(self):
         assert validate(changed(card(), (A, "constraints", []))) == []
