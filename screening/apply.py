@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -22,7 +21,6 @@ from screening.records import read_manifest, session_records
 from screening.state import FIELDS, Partner, SessionState, StateError, load_state, state_path
 
 MASK = "[redacted]"
-MILLISECOND = 1000
 
 
 @dataclass
@@ -91,8 +89,9 @@ def _mask(text: str, spans: Sequence[tuple[int, int]]) -> str:
     return text
 
 
-def _ms(seconds: float) -> float:
-    return math.floor(seconds * MILLISECOND + 1e-6) / MILLISECOND
+def _ms(frames: int, rate: int) -> float:
+    """``frames`` samples at ``rate`` as seconds, in whole milliseconds as the format has them."""
+    return (frames * 1000 // rate) / 1000
 
 
 def render_session(session: dict[str, Any], plan: Plan) -> dict[str, Any]:
@@ -123,11 +122,10 @@ def render_session(session: dict[str, Any], plan: Plan) -> dict[str, Any]:
                 continue
             shift = audio.removed_before(cut, audio.sample(segment["start"], rate))
             if shift:
-                segment["start"] = _ms((audio.sample(segment["start"], rate) - shift) / rate)
-                segment["end"] = _ms((audio.sample(segment["end"], rate, up=True) - shift) / rate)
-        track["duration"] = _ms(
-            (round(track["duration"] * rate) - sum(b - a for a, b in cut)) / rate
-        )
+                segment["start"] = _ms(audio.sample(segment["start"], rate) - shift, rate)
+                segment["end"] = _ms(audio.sample(segment["end"], rate, up=True) - shift, rate)
+        removed = sum(b - a for a, b in cut)
+        track["duration"] = _ms(round(track["duration"] * rate) - removed, rate)
     return record
 
 
