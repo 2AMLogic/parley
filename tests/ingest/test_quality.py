@@ -254,6 +254,22 @@ class TestThresholds:
         assert measured(partner_correlation=0.9, partner_lag=-tolerance) == ["second-voice"]
         assert measured(partner_correlation=0.9, partner_lag=-tolerance - 0.01) == []
 
+    def test_a_delay_is_searched_for_up_to_half_a_second(self):
+        loudness = np.abs(np.random.default_rng(5).normal(size=3000))  # 30 s, a value per 10 ms
+
+        def late(frames):
+            return np.concatenate([np.zeros(frames), loudness])[: loudness.size]
+
+        assert quality.partner_match(late(40), loudness, 0) == (pytest.approx(1.0, abs=0.01), 0.4)
+        assert quality.partner_match(loudness, late(40), 0) == (pytest.approx(1.0, abs=0.01), -0.4)
+        beyond, _ = quality.partner_match(late(70), loudness, 0)
+        assert beyond < quality.SECOND_VOICE_CORRELATION
+
+    def test_tracks_that_share_under_a_second_are_not_compared(self):
+        loudness = np.abs(np.random.default_rng(5).normal(size=3000))
+
+        assert quality.partner_match(loudness, loudness, 2990) == (0.0, 0.0)
+
     def test_every_flag_can_be_raised_at_once_in_one_order(self):
         every = measured(
             sample_rate=8000,
