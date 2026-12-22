@@ -101,7 +101,9 @@ The check exits 0 when every named source is accepted, 1 when it found a problem
 Other code should call the same check rather than write a second one. `sources.register.load_register` reads the
 register. `sources.check.check` runs the gate on a directory, and `sources.check.check_file` returns the problems
 in one file. A loader that has already read its file with `sources.datafiles.read_documents` hands what it got to
-`sources.check.check_documents`, which judges those documents without reading the file again.
+`sources.check.check_documents`, which judges those documents without reading the file again. A loader that judges
+ids one at a time, as the ASR config loader does, calls `sources.check.source_problem` for each: it returns why the
+register refuses that id, or `None` when it accepts it.
 
 ## Tests
 
