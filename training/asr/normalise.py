@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable
+from functools import partial
 
 LANGUAGES = ("en", "es")
 
@@ -76,12 +77,12 @@ def _cardinal_es(number: int, before_mil: bool = False) -> str:
         return "cien"
     if number < 20:
         if before_mil and number == 1:
-            return ""
+            return "un"
         return ES_UNITS[number]
-    if number < 30:
+    if 20 < number < 30:
         if before_mil and number == 21:
             return "veintiún"
-        return ES_TWENTIES[number - 20]
+        return ES_TWENTIES[number - 21]
     if number < 100:
         tens, unit = divmod(number, 10)
         if not unit:
@@ -90,11 +91,13 @@ def _cardinal_es(number: int, before_mil: bool = False) -> str:
         return f"{ES_TENS[tens - 2]} y {unit_word}"
     if number < 1000:
         hundreds, rest = divmod(number, 100)
-        return _with_tail(ES_HUNDREDS[hundreds - 1], rest, _cardinal_es)
+        return _with_tail(
+            ES_HUNDREDS[hundreds - 1], rest, partial(_cardinal_es, before_mil=before_mil)
+        )
     if number < 10**6:
         thousands, rest = divmod(number, 1000)
-        head = f"{_cardinal_es(thousands, before_mil=True)} mil".strip()
-        return _with_tail(head, rest, _cardinal_es)
+        head = "mil" if thousands == 1 else f"{_cardinal_es(thousands, before_mil=True)} mil"
+        return _with_tail(head, rest, partial(_cardinal_es, before_mil=before_mil))
     for value, singular, plural in ES_SCALES:
         if number >= value:
             high, rest = divmod(number, value)

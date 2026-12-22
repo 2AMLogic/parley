@@ -20,6 +20,21 @@ class TestOneUtterance:
     def test_an_inserted_word(self):
         assert errors("THE CAT", "THE BIG CAT") == (0, 0, 1)
 
+    @pytest.mark.parametrize(
+        ("reference", "hypothesis", "expected"),
+        [
+            ("THE CAT SAT", "A THE CAT", (0, 1, 1)),
+            ("A B", "C A D", (1, 0, 1)),
+        ],
+    )
+    def test_a_leading_insertion_counts_once(self, reference, hypothesis, expected):
+        assert errors(reference, hypothesis) == expected
+
+    def test_deletions_and_insertions_are_not_confused(self):
+        # A match at each end of the changed region keeps the common prefix and suffix short.
+        assert errors("X A B C", "A B C Y") == (0, 1, 1)
+        assert errors("X A B C D", "A B Q") == (1, 2, 0)
+
     def test_substitution_and_deletion_together(self):
         assert errors("A B C D", "B C E") == (1, 1, 0)
 

@@ -75,6 +75,16 @@ class TestMain:
         rows = read_list(tmp_path / "data" / "mls/spanish/dev.jsonl")
         assert [row.id for row in rows] == ["3796_2162_000001"]
 
+    def test_a_partly_unpacked_corpus_asks_for_the_archive(self, tmp_path, capsys):
+        audio = tmp_path / "data" / "mls" / "mls_spanish_opus/train/audio/a/b/5_6_000000.opus"
+        write_audio(audio, 2.0)
+        (audio.parents[3] / "transcripts.txt").write_text("5_6_000000\ttexto\n", encoding="utf-8")
+
+        code = run_main(mls, "--root", tmp_path / "data")
+
+        assert code == 2
+        assert "--download" in capsys.readouterr().err
+
     def test_a_missing_archive_without_download_is_reported(self, tmp_path, capsys):
         code = run_main(mls, "--root", tmp_path / "data")
 

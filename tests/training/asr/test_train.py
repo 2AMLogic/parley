@@ -1,6 +1,7 @@
 """Training settings: the learning-rate schedule, the lists a config names, the precision."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -10,6 +11,7 @@ from tests.sources.support import dump, write_register
 from tests.training.asr.support import config_data, write_audio, write_config
 from tests.training.asr.test_config import register_data
 from training.asr import train
+from training.asr.config import load_config
 from training.asr.corpus import Utterance, write_list
 
 
@@ -29,6 +31,12 @@ class TestSchedule:
 
         assert factor(0) == pytest.approx(1.0)
         assert factor(3) == pytest.approx(0.25)
+
+    def test_a_warmup_covering_the_whole_run_still_ends_at_zero(self):
+        factor = train.schedule(1, 1)
+
+        assert factor(0) == pytest.approx(1.0)
+        assert factor(1) == pytest.approx(0.0)
 
 
 class TestReadLists:
@@ -112,6 +120,43 @@ class TestMain:
         assert report["optimizer_steps"] == 1
         assert report["train_utterances"] == 6
         assert (tmp_path / "runs" / "x" / "best" / "vocab.json").is_file()
+
+    def test_the_logged_loss_is_the_mean_over_the_micro_batches(self, tmp_path, monkeypatch):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        config = load_config(self.scratch_config(tmp_path))
+        config = replace(config, train=replace(config.train, batch_seconds=1.0))
+        losses = []
+        build = train.models.build
+
+        def recording_build(*args, **kwargs):
+            model, vocab = build(*args, **kwargs)
+            model.register_forward_hook(
+                lambda module, inputs, output: (
+                    losses.append(output.loss.item()) if module.training else None
+                ),
+            )
+            return model, vocab
+
+        monkeypatch.setattr(train.models, "build", recording_build)
+        lines = []
+
+        train.train(
+            config,
+            root=root,
+            out=tmp_path / "runs" / "x",
+            device_name="cpu",
+            workers=0,
+            cpu_threads=1,
+            log=lines.append,
+        )
+
+        assert len(losses) > 1
+        logged = [line for line in lines if " loss " in line]
+        assert float(logged[-1].split(" loss ")[1].split()[0]) == pytest.approx(
+            sum(losses) / len(losses), abs=1e-3
+        )
 
     def test_a_config_naming_an_unaccepted_source_does_not_train(self, tmp_path):
         write_register(tmp_path, dump(register_data()))

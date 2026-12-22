@@ -48,15 +48,15 @@ def errors(reference: str, hypothesis: str) -> tuple[int, int, int]:
 
     previous = [(0, count, 0) for count in range(len(ref) + 1)]
     for hyp_index, hyp_word in enumerate(hyp, start=1):
-        current = [(hyp_index, 0, hyp_index)]
+        current = [(0, 0, hyp_index)]
         for ref_index, ref_word in enumerate(ref, start=1):
             if hyp_word == ref_word:
                 best = previous[ref_index - 1]
             else:
                 best = _smallest(
                     _plus(previous[ref_index - 1], (1, 0, 0)),
-                    _plus(previous[ref_index], (0, 1, 0)),
-                    _plus(current[ref_index - 1], (0, 0, 1)),
+                    _plus(previous[ref_index], (0, 0, 1)),
+                    _plus(current[ref_index - 1], (0, 1, 0)),
                 )
             current.append(best)
         previous = current

@@ -75,7 +75,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     home = args.root / "mls"
     unpacked = home / f"mls_{args.language}_opus"
-    if not (unpacked / args.splits[0]).is_dir():
+    if not all((unpacked / split / "transcripts.txt").is_file() for split in args.splits):
         archive = common.find_or_fetch(
             f"mls_{args.language}_opus.tar.gz",
             URL.format(language=args.language),

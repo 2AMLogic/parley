@@ -72,7 +72,7 @@ def schedule(total_steps: int, warmup_steps: int) -> Callable[[int], float]:
     def factor(step: int) -> float:
         if step < warmup_steps:
             return (step + 1) / warmup_steps
-        return (total_steps - step) / (total_steps - warmup_steps)
+        return (total_steps - step) / max(total_steps - warmup_steps, 1)
 
     return factor
 
@@ -173,7 +173,7 @@ def train(
         )
         clock = time.perf_counter()
         audio = 0.0
-        loss_sum = 0.0
+        loss_sum, loss_count = 0.0, 0
         for index, (batch, inputs) in enumerate(zip(batches, loader, strict=True), start=1):
             waves = inputs["input_values"].to(device, non_blocking=True)
             labels = inputs["labels"].to(device, non_blocking=True)
@@ -181,6 +181,7 @@ def train(
                 loss = model(input_values=waves, labels=labels).loss
             (loss / settings.grad_accumulation_steps).backward()
             loss_sum += loss.detach().float().item()
+            loss_count += 1
             audio += sum(kept[i].seconds for i in batch)
             if index % settings.grad_accumulation_steps and index != len(batches):
                 continue
@@ -191,12 +192,12 @@ def train(
             step += 1
             if step % LOG_EVERY == 0 or step == total_steps:
                 speed = audio / (time.perf_counter() - clock)
-                mean = loss_sum / settings.grad_accumulation_steps
+                mean = loss_sum / loss_count
                 log(
                     f"epoch {epoch + 1} step {step}/{total_steps} loss {mean:.3f} lr "
                     f"{scheduler.get_last_lr()[0]:.2e} speed {speed:.0f}x"
                 )
-                loss_sum = 0.0
+                loss_sum, loss_count = 0.0, 0
             if step >= total_steps:
                 break
 

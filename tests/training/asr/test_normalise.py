@@ -84,6 +84,19 @@ class TestSpanish:
     def test_hundreds(self):
         assert normalise("100 101 500", "es") == "cien ciento uno quinientos"
 
+    def test_the_twenties(self):
+        assert normalise("20 21 22 23 24 25 26 27 28 29", "es") == (
+            "veinte veintiuno veintidós veintitrés veinticuatro veinticinco veintiséis "
+            "veintisiete veintiocho veintinueve"
+        )
+        assert normalise("129 2029", "es") == "ciento veintinueve dos mil veintinueve"
+
+    def test_one_shortens_before_mil_inside_a_larger_number(self):
+        assert normalise("101.000", "es") == "ciento un mil"
+        assert normalise("121.000", "es") == "ciento veintiún mil"
+        assert normalise("1.001.000", "es") == "un millón mil"
+        assert normalise("21.021.000.000", "es") == "veintiún mil veintiún millones"
+
     def test_thousands_and_decimals(self):
         assert normalise("1.234", "es") == "mil doscientos treinta y cuatro"
         assert normalise("1.234,50", "es") == "mil doscientos treinta y cuatro coma cinco cero"
