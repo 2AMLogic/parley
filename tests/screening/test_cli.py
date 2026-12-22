@@ -386,6 +386,46 @@ class TestResolve:
 class TestStaleListing:
     """A reviewer listed the flags, then the text was corrected and screened again."""
 
+    @pytest.mark.parametrize("version", [1, 2, 3, 4])
+    def test_upgrade_never_reissues_a_disappeared_legacy_id(self, tmp_path, version):
+        originals, fills, state = setup(tmp_path)
+        record_path = originals / "sessions" / "SE0001.json"
+        review_path = state / "SE0001.json"
+        assert decide(state, SECOND, "cleared") == 0
+        write_json(record_path, changed(session(), (("segments", 0, "transcript", "text"), "Hi.")))
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+
+        # The old writer discarded the phone flag. Even v4 could have been upgraded
+        # after that point, with a count only for the surviving translation flag.
+        legacy = read_json(review_path)
+        assert [f["id"] for f in legacy["flags"]] == [SECOND]
+        if version < 4:
+            del legacy["issued"]
+        else:
+            del legacy["issued"]["SG0001"]["transcript"]
+        if version < 3:
+            del legacy["places"], legacy["holds"]
+        if version < 2:
+            del legacy["exclusion"]
+        legacy.pop("id_prefix", None)
+        write_json(review_path, {**legacy, "version": version})
+
+        # Persist the upgrade once while the field still has no matches.
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        write_json(record_path, changed(session(), EMAIL_INSTEAD))
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        email, translation = load_state(review_path).flags
+        assert (translation.id, translation.disposition) == (SECOND, CLEARED)
+        assert email.category == "email" and email.disposition is None
+        before = review_path.read_bytes()
+        assert decide(state, FIRST, "cleared") == 1
+        assert review_path.read_bytes() == before
+        assert decide(state, email.id, "cleared") == 0
+
+        write_json(record_path, session())
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        assert load_state(review_path).flags[0].id not in (FIRST, email.id)
+
     def corrected(self, tmp_path, capsys):
         originals, fills, state = setup(tmp_path)
         capsys.readouterr()

@@ -172,7 +172,7 @@ class TestRecord:
         loaded = load_state(path)
 
         assert loaded == original
-        assert read_json(path)["version"] == 4
+        assert read_json(path)["version"] == 5
         assert "private field text" not in path.read_text(encoding="utf-8")
 
     def test_a_record_from_before_intervals_were_kept_reads_without_them(self, tmp_path):
@@ -191,7 +191,9 @@ class TestRecord:
     @pytest.mark.parametrize(
         "breaks",
         [
-            lambda data: data.update(version=5),
+            lambda data: data.update(version=6),
+            lambda data: data.pop("id_prefix"),
+            lambda data: data.update(id_prefix="unknown"),
             lambda data: data.pop("issued"),
             lambda data: data.update(issued=[]),
             lambda data: data["issued"].update(SG0001=3),
@@ -261,16 +263,31 @@ class TestSave:
         assert [found.name for found in tmp_path.iterdir()] == ["SE0001.json"]
 
     @pytest.mark.skipif(os.name != "posix", reason="permission bits")
-    def test_a_record_keeps_its_permissions_and_a_new_one_follows_the_umask(self, tmp_path):
-        umask = os.umask(0)
-        os.umask(umask)
-        path = save_state(state(), tmp_path / "SE0001.json")
-        assert stat.S_IMODE(path.stat().st_mode) == 0o666 & ~umask
+    @pytest.mark.parametrize("existing_mode", [None, 0o600, 0o640])
+    def test_save_starts_private_and_preserves_existing_permissions(
+        self, tmp_path, monkeypatch, existing_mode
+    ):
+        path = tmp_path / "SE0001.json"
+        if existing_mode is not None:
+            path.touch()
+            path.chmod(existing_mode)
+        fdopen = os.fdopen
+        modes = []
 
-        path.chmod(0o640)
-        save_state(state(flag()), path)
+        def mode_before_write(fd, *args, **kwargs):
+            modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return fdopen(fd, *args, **kwargs)
 
-        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+        monkeypatch.setattr(state_module.os, "fdopen", mode_before_write)
+        original_umask = os.umask(0o022)
+        try:
+            save_state(state(flag()), path)
+        finally:
+            os.umask(original_umask)
+        assert modes == [0o600]
+        assert stat.S_IMODE(path.stat().st_mode) == (
+            0o600 if existing_mode is None else existing_mode
+        )
 
 
 class TestLock:

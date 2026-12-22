@@ -94,6 +94,7 @@ def screen_session(
         exclusion=previous.excluded if previous else None,
         fill=fill,
         fill_problem=None if kept else fill_problem or "the saved fill is unavailable",
+        id_prefix=previous.id_prefix if previous else "",
         issued={
             segment: dict(by_field)
             for segment, by_field in (previous.issued.items() if previous else ())
@@ -128,6 +129,7 @@ def screen_session(
                             segment["id"],
                             field_name,
                             state.next_index(segment["id"], field_name),
+                            state.id_prefix,
                         ),
                         segment["id"],
                         field_name,

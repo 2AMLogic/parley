@@ -154,14 +154,14 @@ def _cut_spans(cuts: Sequence[Span], sample_rate: int, length: int) -> list[tupl
 
 
 def _silenced(
-    chunk: np.ndarray, silences: Sequence[Span], sample_rate: int, base: int
+    chunk: np.ndarray, silences: Sequence[Span], sample_rate: int, base: int, silence: int
 ) -> np.ndarray:
     chunk = chunk.copy()
     for start, end in silences:
         a, b = sample_span(start, end, sample_rate)
         a, b = max(a - base, 0), max(b - base, 0)
         if b > a:
-            chunk[a : min(b, len(chunk))] = 0
+            chunk[a : min(b, len(chunk))] = silence
     return chunk
 
 
@@ -188,16 +188,21 @@ def moved(
 
 
 def render(
-    data: np.ndarray, sample_rate: int, cuts: Sequence[Span], silences: Sequence[Span]
+    data: np.ndarray,
+    sample_rate: int,
+    cuts: Sequence[Span],
+    silences: Sequence[Span],
+    *,
+    silence: int = 0,
 ) -> np.ndarray:
-    """``data`` with every cut taken out and every silence set to zero, both given in original time.
+    """Remove cuts and fill silenced spans with the encoding's decoded silence, in original time.
 
     The audio between the spans is kept sample for sample.
     """
     pieces = []
     position = 0
     for a, b in _cut_spans(cuts, sample_rate, len(data)):
-        pieces.append(_silenced(data[position:a], silences, sample_rate, position))
+        pieces.append(_silenced(data[position:a], silences, sample_rate, position, silence))
         position = b
-    pieces.append(_silenced(data[position:], silences, sample_rate, position))
+    pieces.append(_silenced(data[position:], silences, sample_rate, position, silence))
     return np.concatenate(pieces)

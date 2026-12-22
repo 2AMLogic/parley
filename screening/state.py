@@ -19,8 +19,8 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import stat
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover - Windows has no fcntl
     fcntl = None
     import msvcrt
 
-STATE_VERSION = 4
+STATE_VERSION = 5
 LOCK_WAIT = 30.0
 LOCK_POLL = 0.05
 FIELDS = ("transcript", "translation")
@@ -50,7 +50,7 @@ OFFSET = "offset"
 INTERVAL = "interval"
 PARTNER_MODES = (NO_PICKUP, OFFSET, INTERVAL)
 REVIEWER_CODE = re.compile(r"^R[0-9]{4}$")
-FLAG_ID = re.compile(r"^(SE[0-9]{4})/(SG[0-9]{4})/(transcript|translation)#([0-9]+)$")
+FLAG_ID = re.compile(r"^(SE[0-9]{4})/(SG[0-9]{4})/(transcript|translation)#m?([0-9]+)$")
 HOLD_ID = re.compile(r"^(SE[0-9]{4})/(SG[0-9]{4})/audio#([0-9]+)$")
 
 
@@ -72,9 +72,9 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def flag_id(session: str, segment: str, field_name: str, index: int) -> str:
+def flag_id(session: str, segment: str, field_name: str, index: int, prefix: str = "") -> str:
     """The id of the flag that was given ``index`` among those of one text field of a segment."""
-    return f"{session}/{segment}/{field_name}#{index}"
+    return f"{session}/{segment}/{field_name}#{prefix}{index}"
 
 
 def parse_flag_id(value: str) -> tuple[str, str, str, int]:
@@ -202,6 +202,7 @@ class SessionState:
     places: dict[str, Place] = field(default_factory=dict)
     holds: list[Hold] = field(default_factory=list)
     issued: dict[str, dict[str, int]] = field(default_factory=dict)
+    id_prefix: str = ""
 
     def __post_init__(self) -> None:
         """Count every flag the record holds among the ids its field has given out."""
@@ -472,12 +473,13 @@ def from_json(data: Any, session: str) -> SessionState:
     """The record in ``data``, which must be a supported record of ``session``.
 
     A record older than version 3 kept no intervals: it reads with no places, so the release check
-    asks for another screen of its session. One older than version 4 did not count the flag ids it
-    gave out: the count starts after the flags it holds.
+    asks for another screen of its session. Versions 1–3 did not count retired flag ids, and a
+    version 4 record may have been upgraded with an incomplete count. Keep their surviving ids,
+    but reserve a distinct prefix for all future matches, even after a save with no flags.
     """
     if (
         not isinstance(data, dict)
-        or data.get("version") not in (1, 2, 3, STATE_VERSION)
+        or data.get("version") not in (1, 2, 3, 4, STATE_VERSION)
         or data.get("session") != session
     ):
         raise StateError(f"{session}: unsupported version or wrong session in review record")
@@ -494,6 +496,7 @@ def from_json(data: Any, session: str) -> SessionState:
         exclusion = data["exclusion"] if data["version"] >= 2 else None
         placed = data["version"] >= 3
         state = SessionState(
+            id_prefix=data["id_prefix"] if data["version"] >= 5 else "m",
             issued=_issued(data["issued"], session) if data["version"] >= 4 else {},
             places={
                 segment: _place(value, f"{session}/{segment}")
@@ -516,6 +519,8 @@ def from_json(data: Any, session: str) -> SessionState:
         if isinstance(error, StateError):
             raise
         raise StateError(f"{session}: malformed review record: {error}") from error
+    if state.id_prefix not in ("", "m"):
+        raise StateError(f"{session}: unknown flag id prefix")
     if state.fill is not None and not isinstance(state.fill, str):
         raise StateError(f"{session}: fill is not a digest")
     if len({hold.id for hold in state.holds}) != len(state.holds):
@@ -540,6 +545,7 @@ def _partner_json(partner: Partner) -> dict[str, Any]:
 def to_json(state: SessionState) -> dict[str, Any]:
     return {
         "version": STATE_VERSION,
+        "id_prefix": state.id_prefix,
         "session": state.session,
         "screened_at": state.screened_at,
         "exclusion": asdict(state.excluded) if state.excluded else None,
@@ -602,15 +608,16 @@ def save_state(state: SessionState, path: Path) -> Path:
 
     The record is written beside ``path`` and put in its place in one step, so a reader finds the
     record as it was or as it is now, never part of one, and a write that fails leaves it as it
-    was. A record that exists keeps its permissions. To change a record that is already there,
+    was. A new record is owner-only. A record that exists keeps its permissions. To update it,
     hold ``locked(path)`` from reading it to saving it.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(to_json(state), indent=2, ensure_ascii=False) + "\n"
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
     try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
@@ -620,7 +627,7 @@ def save_state(state: SessionState, path: Path) -> Path:
         os.replace(temporary, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
-            temporary.unlink()
+            os.unlink(temporary)
     return path
 
 

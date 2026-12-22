@@ -104,6 +104,10 @@ text and saved fill are unchanged keeps its flags and their ids at the next scre
 screened afresh, because its text or the fill changed or its segment came back, gets the next
 numbers that field has never used, even for a match that looks the same as before.
 
+After upgrading a version 1–4 review record, new flag ids have an `m` before the number, as in
+`SE0001/SG0001/transcript#m0`. Older records can lack the history of retired ids. The prefix
+keeps an old listing from naming a newly issued flag. Surviving flags keep their ids and decisions.
+
 So after a correction, the id from the earlier listing names no flag, and never the match that took
 its place. `resolve` with such an id decides nothing, says that the field was screened afresh, and
 exits 1. The new flag stays open and the check fails on it until a reviewer lists the flags again
@@ -121,6 +125,9 @@ A command waits up to 30 seconds for the lock. After that it stops with `another
 changing this review record`, exits 1 and has changed nothing; run it again. The lock is released
 when its command ends, also when it is killed. The `.lock` files stay in the directory and hold
 nothing. `list`, `apply` and `check` only read, take no lock, and always find a whole record.
+
+On POSIX systems, new review records are readable and writable only by their owner. Updates use
+an owner-only temporary file and preserve the existing record's permissions at replacement.
 
 The `review` status of a transcript or translation says that a second person checked the words. The
 screen does not read it: a reviewed text is screened like any other, and a reviewed text with an open
@@ -228,8 +235,9 @@ the other flags of its segment.
 A track is written back in the encoding it was recorded in, and every sample outside a silenced or
 cut span is the one that was read. FLAC is read at 8, 16 and 24 bits. WAV is read as unsigned 8-bit,
 16, 24 and 32-bit PCM, as 32 and 64-bit float, and as A-law and µ-law. Silence is the encoding's own
-zero level, which for unsigned 8-bit samples is the middle value, 128. A session with a track in any
-other encoding, or with more than one channel, is reported and not written.
+zero level. Unsigned 8-bit silence is stored as 128, and A-law silence decodes to +8 in 16-bit
+samples. A session with a track in any other encoding, or with more than one channel, is reported
+and not written.
 
 A cut removes whole samples, every one the dropped interval touches. Each time on the track, whether
 a start, an end or the track's duration, is then carried to its place in the audio that remains and

@@ -184,11 +184,11 @@ def _compare_session(
     spans = audio_spans(record, plan)
     for track in record["tracks"]:
         try:
-            expected, rate, _ = render_track(originals, track, spans[track["id"]])
-            samples, found_rate, _ = read(candidate / track["audio"])
+            expected, rate, subtype = render_track(originals, track, spans[track["id"]])
+            samples, found_rate, found_subtype = read(candidate / track["audio"])
         except AudioError as error:
             problems.append(f"candidate/{sid}: {error}")
             continue
-        if rate != found_rate or not np.array_equal(samples, expected):
+        if rate != found_rate or subtype != found_subtype or not np.array_equal(samples, expected):
             problems.append(f"candidate/{track['audio']}: differs from the screened audio")
     return problems

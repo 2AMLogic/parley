@@ -201,7 +201,10 @@ def render_session(session: dict[str, Any], plan: Plan) -> dict[str, Any]:
 def render_track(originals: Path, track: dict[str, Any], spans: Spans) -> tuple[Any, int, str]:
     """The samples of one track of the release copy, with its sample rate and subtype."""
     data, rate, subtype = audio.read(Path(originals) / track["audio"])
-    return audio.render(data, rate, *spans), rate, subtype
+    # Encoding zero in A-law and decoding to int16 yields +8. This value also
+    # encodes to the same silence, so the writer and release check share one render.
+    silence = 8 if subtype == "ALAW" else 0
+    return audio.render(data, rate, *spans, silence=silence), rate, subtype
 
 
 def _write_json(path: Path, document: Any) -> None:

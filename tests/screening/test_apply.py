@@ -416,6 +416,42 @@ class TestEightBitTracks:
         assert check_release(candidate, originals, states) == []
 
 
+@pytest.mark.parametrize(("subtype", "silence"), [("ALAW", 8), ("ULAW", 0)])
+@pytest.mark.parametrize(
+    ("record", "disposition", "interval"),
+    [
+        (session(), MASKED, OTHER_SPAN),
+        (session(), DROPPED, OTHER_SPAN),
+        (session(specs=TRANSLATION_ONLY), MASKED, (3.5, 5.0)),
+    ],
+)
+def test_companded_wav_silence_is_checked_in_decoded_samples(
+    tmp_path, subtype, silence, record, disposition, interval
+):
+    originals, states, candidate, problems = build(
+        tmp_path,
+        record,
+        decide=lambda state: resolve(state, disposition, partner=PICKUP),
+        subtypes={"T0002": subtype},
+    )
+    assert problems == []
+    path = at(candidate, OTHER)
+    out, rate = read_audio(path)
+    orig, _ = read_audio(at(originals, OTHER))
+    assert np.all(span(out, rate, interval) == silence)
+    assert np.array_equal(outside(out, rate, [interval]), outside(orig, rate, [interval]))
+    assert check_release(candidate, originals, states) == []
+
+    mismatch = ["candidate/audio/SE0001/T0002.wav: differs from the screened audio"]
+    sf.write(str(path), out, rate, subtype="PCM_16")
+    assert check_release(candidate, originals, states) == mismatch
+    for index in (0, int(interval[0] * rate)):
+        altered = out.copy()
+        altered[index] = 1000
+        sf.write(str(path), altered, rate, subtype=subtype)
+        assert check_release(candidate, originals, states) == mismatch
+
+
 class TestExclude:
     def test_confirmed_personal_data_leaves_the_whole_session_out(self, tmp_path):
         sessions = [session(), session("SE0002")]

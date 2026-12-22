@@ -439,7 +439,7 @@ class TestAnIdNamesOneMatch:
 
         second = screen_session(corrected, kept(), first)
 
-        assert identified(corrected, second)["SE0001/SG0001/transcript#1"][0] == "email"
+        assert identified(corrected, second)["SE0001/SG0001/transcript#m1"][0] == "email"
         assert second.replaced(FIRST_ID)
 
 
