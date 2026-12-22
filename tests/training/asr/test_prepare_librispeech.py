@@ -90,8 +90,8 @@ class TestMain:
         archive = self.setUp(tmp_path, monkeypatch)
         monkeypatch.setattr(
             common,
-            "fetch",
-            lambda url, path, md5=None: copy_archive(archive, path),
+            "_download",
+            lambda url, path, offset: copy_archive(archive, path),
         )
         root = tmp_path / "data"
 
@@ -105,8 +105,8 @@ class TestMain:
         archive = self.setUp(tmp_path, monkeypatch)
         monkeypatch.setattr(
             common,
-            "fetch",
-            lambda url, path, md5=None: copy_archive(archive, path),
+            "_download",
+            lambda url, path, offset: copy_archive(archive, path),
         )
         root = tmp_path / "data"
 
@@ -201,10 +201,15 @@ class TestMain:
         write_audio(tmp_path / "data" / "librispeech" / CHAPTER / "103-1240-00002.flac", 1.0)
         (tmp_path / "data" / "librispeech" / CHAPTER / "103-1240.trans.txt").write_text(TRANSCRIPTS)
 
-        run_main(librispeech, "--root", tmp_path / "data", "--splits", "dev-clean", "--limit", "1")
+        args = ("--root", tmp_path / "data", "--splits", "dev-clean")
+        home = tmp_path / "data/librispeech"
+        assert run_main(librispeech, *args) == 0
+        full = (home / "dev-clean.jsonl").read_bytes()
+        assert run_main(librispeech, *args, "--limit", "1") == 0
 
-        rows = read_list(tmp_path / "data" / "librispeech" / "dev-clean.jsonl")
+        rows = read_list(home / "samples/1/dev-clean.jsonl")
         assert [row.id for row in rows] == ["103-1240-00001"]
+        assert (home / "dev-clean.jsonl").read_bytes() == full
 
     def test_an_unknown_split_is_refused_before_anything_is_read(self):
         with pytest.raises(SystemExit):

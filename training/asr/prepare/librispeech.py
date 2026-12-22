@@ -75,7 +75,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parse.add_argument("--archives", type=Path, help="where downloaded archives already are")
     parse.add_argument("--download", action="store_true", help="download missing archives")
     parse.add_argument("--keep-archives", action="store_true")
-    parse.add_argument("--limit", type=int, help="keep only the first N utterances of a split")
+    parse.add_argument(
+        "--limit",
+        type=int,
+        help="write the first N utterances per split to samples/N/<split>.jsonl",
+    )
     args = parse.parse_args(argv)
 
     home = args.root / "librispeech"
@@ -99,7 +103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 2
         lists[split] = collect(unpacked, args.root)[: args.limit]
-        write_list(home / f"{split}.jsonl", lists[split])
+        write_list(common.manifest_path(home, split, args.limit), lists[split])
     common.report(lists)
     return 0
 

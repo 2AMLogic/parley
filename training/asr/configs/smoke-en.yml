@@ -11,9 +11,9 @@ sources:
   - librispeech
 data:
   train:
-    - librispeech/dev-clean.jsonl
+    - librispeech/samples/200/dev-clean.jsonl
   dev:
-    - librispeech/dev-other.jsonl
+    - librispeech/samples/200/dev-other.jsonl
   max_seconds: 20.0
   min_seconds: 1.0
 train:

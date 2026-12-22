@@ -9,10 +9,10 @@ sources:
   - voxpopuli
 data:
   train:
-    - mls/spanish/dev.jsonl
-    - voxpopuli/es/train.jsonl
+    - mls/spanish/samples/40/dev.jsonl
+    - voxpopuli/es/samples/20/train.jsonl
   dev:
-    - mls/spanish/dev.jsonl
+    - mls/spanish/samples/40/dev.jsonl
   max_seconds: 20.0
   min_seconds: 1.0
 model:

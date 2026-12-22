@@ -70,10 +70,17 @@ class TestMain:
         write_audio(audio.with_name("133_1378_000009.opus"), 2.0)
         (audio.parents[3] / "transcripts.txt").write_text(FIRST + SECOND, encoding="utf-8")
 
-        run_main(mls, "--root", tmp_path / "data", "--splits", "dev", "--limit", "1")
+        args = ("--root", tmp_path / "data", "--splits", "dev")
+        home = tmp_path / "data/mls/spanish"
+        assert run_main(mls, *args, "--limit", "1") == 0
+        assert not (home / "dev.jsonl").exists()
+        assert run_main(mls, *args) == 0
+        full = (home / "dev.jsonl").read_bytes()
+        assert run_main(mls, *args, "--limit", "1") == 0
 
-        rows = read_list(tmp_path / "data" / "mls/spanish/dev.jsonl")
+        rows = read_list(home / "samples/1/dev.jsonl")
         assert [row.id for row in rows] == ["3796_2162_000001"]
+        assert (home / "dev.jsonl").read_bytes() == full
 
     def test_retry_restores_audio_when_the_transcript_survived(self, tmp_path, monkeypatch):
         home = tmp_path / "mls"

@@ -6,8 +6,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tests.training.asr.support import run_main, write_audio
 from training.asr import evaluate, transcribe
 from training.asr.checkpoint import load_trained
+from training.asr.prepare import librispeech
 from training.asr.smoke import run_smoke
 
 
@@ -92,6 +94,40 @@ class TestEvaluateMain:
         assert {"normalisation", "decoding", "checkpoint", "limit"} <= set(summary)
         assert len((tmp_path / "smoke-test-hyps.jsonl").read_text().splitlines()) == 6
         assert capsys.readouterr().out.startswith("WER ")
+
+    def test_sample_preparation_preserves_full_split_score(self, smoke, tmp_path):
+        out, _ = smoke
+        chapter = tmp_path / "librispeech/LibriSpeech/test-clean/1/2"
+        for utterance in ("1-2-001", "1-2-002"):
+            write_audio(chapter / f"{utterance}.flac", 1.0)
+        (chapter / "1-2.trans.txt").write_text("1-2-001 HELLO WORLD\n1-2-002 GOOD TO SEE\n")
+        prepare = ("--root", tmp_path, "--splits", "test-clean")
+        assert run_main(librispeech, *prepare) == 0
+
+        def full_score():
+            assert (
+                run_main(
+                    evaluate,
+                    "--root",
+                    tmp_path,
+                    "--checkpoint",
+                    out / "en/best",
+                    "--list",
+                    "test-clean=librispeech/test-clean.jsonl",
+                    "--out",
+                    tmp_path,
+                    "--device",
+                    "cpu",
+                )
+                == 0
+            )
+            summary = json.loads((tmp_path / "test-clean-wer.json").read_text())
+            assert (summary["limit"], summary["utterances"], summary["words"]) == (None, 2, 5)
+            return summary["wer"], (tmp_path / "test-clean-hyps.jsonl").read_bytes()
+
+        before = full_score()
+        assert run_main(librispeech, *prepare, "--limit", "1") == 0
+        assert full_score() == before
 
     def test_a_list_without_a_name_is_refused(self, smoke, capsys):
         out, _ = smoke

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import tarfile
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,27 +34,83 @@ def check_md5(path: Path, md5: str) -> None:
         raise ValueError(f"{path}: md5 {found} is not the published {md5}; the file is corrupt")
 
 
-def fetch(url: str, path: Path, md5: str | None = None) -> Path:
-    """Download ``url`` to ``path``, resuming a partial file; a finished file is kept."""
-    if path.is_file():
-        if md5 is not None:
-            check_md5(path, md5)
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".part")
-    offset = partial.stat().st_size if partial.is_file() else 0
+def manifest_path(directory: Path, split: str, limit: int | None) -> Path:
+    """Keep full and sampled manifests distinct, including samples with different limits."""
+    if limit is not None:
+        directory = directory / "samples" / str(limit)
+    return directory / f"{split}.jsonl"
+
+
+def _check_file(path: Path, md5: str | None, check: Callable[[Path], None] | None) -> None:
+    if md5 is not None:
+        check_md5(path, md5)
+    if check is not None:
+        check(path)
+
+
+def _download(url: str, path: Path, offset: int) -> None:
     headers = {"User-Agent": USER_AGENT}
     if offset:
         headers["Range"] = f"bytes={offset}-"
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=120) as response:
+        length = response.headers.get("Content-Length")
+        expected = int(length) if length is not None else None
+        append = response.status == 206
+        if append:
+            match = re.fullmatch(
+                r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", "")
+            )
+            if not match:
+                raise ValueError(f"{url}: missing or invalid Content-Range")
+            first, last, total = map(int, match.groups())
+            if first != offset or first > last or last + 1 != total:
+                raise ValueError(f"{url}: unexpected Content-Range for offset {offset}")
+            if expected is not None and expected != last - first + 1:
+                raise ValueError(f"{url}: Content-Length disagrees with Content-Range")
+            expected = total
+        with path.open("ab" if append and offset else "wb") as out:
+            shutil.copyfileobj(response, out, CHUNK)
+            received = out.tell()
+        if expected is not None and received != expected:
+            raise EOFError(f"{url}: received {received} of {expected} bytes")
+
+
+def fetch(
+    url: str, path: Path, md5: str | None = None, *, check: Callable[[Path], None] | None = None
+) -> Path:
+    """Reuse a verified file or publish a checked download. Keep short transfers for retry."""
+    if path.is_file():
+        try:
+            _check_file(path, md5, check)
+        except ValueError:
+            pass  # Older downloads could leave a truncated file at the final path.
+        else:
+            return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    offset = part.stat().st_size if part.is_file() else 0
     try:
-        response = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
+        try:
+            _download(url, part, offset)
+        except ValueError:
+            if not offset:
+                raise
+            # A server can return an unusable range. Request the whole resource instead.
+            _download(url, part, 0)
+        except urllib.error.HTTPError as error:
+            if not offset or error.code != 416:
+                raise
+            error.close()
+            _download(url, part, 0)
     except urllib.error.URLError as error:
         raise RuntimeError(f"could not download {url}: {error}") from error
-    with response, partial.open("ab" if offset and response.status == 206 else "wb") as out:
-        shutil.copyfileobj(response, out, CHUNK)
-    if md5 is not None:
-        check_md5(partial, md5)
-    partial.replace(path)
+    try:
+        _check_file(part, md5, check)
+    except ValueError:
+        part.unlink()  # Retrying a corrupt prefix would reproduce the same bad file.
+        raise
+    part.replace(path)
     return path
 
 
@@ -73,17 +130,21 @@ def find_or_fetch(
     archives: Path | None,
     download: bool,
     md5: str | None,
+    check: Callable[[Path], None] | None = None,
 ) -> Archive | None:
-    """The archive ``name``: from ``archives`` if it is there, else from ``store``, else
-    downloaded into ``store`` when ``download`` is set, else ``None``."""
-    for path in (archives / name if archives is not None else None, store / name):
-        if path is not None and path.is_file():
-            if md5 is not None:
-                check_md5(path, md5)
-            return Archive(path, downloaded=False)
-    if not download:
+    """Prefer an operator-supplied archive, then the local cache or a new download."""
+    cached = store / name
+    if archives is not None and (archives / name).is_file():
+        path = archives / name
+    elif download:
+        existed = cached.is_file()
+        return Archive(fetch(url, cached, md5, check=check), downloaded=not existed)
+    elif cached.is_file():
+        path = cached
+    else:
         return None
-    return Archive(fetch(url, store / name, md5), downloaded=True)
+    _check_file(path, md5, check)
+    return Archive(path, downloaded=False)
 
 
 def ensure_unpacked(

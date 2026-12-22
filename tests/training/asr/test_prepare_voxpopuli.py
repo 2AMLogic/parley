@@ -1,14 +1,16 @@
 """VoxPopuli: rows are cut out of recordings, and no outside model's output is kept."""
 
 import tarfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 import soundfile as sf
 
 from tests.training.asr.support import run_main, write_audio, write_gzip
 from training.asr.corpus import read_list
-from training.asr.prepare import voxpopuli
+from training.asr.prepare import common, voxpopuli
 
 SESSION = "20131009-0900-PLENARY-8"
 HEADER = (
@@ -37,6 +39,34 @@ def cut_row(id_, vad, text="Hola.", session=SESSION, speaker="96922"):
         "vad": vad,
         "split": "train",
     }
+
+
+@pytest.fixture
+def http_responses():
+    requests = []
+    responses = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.headers.get("Range"))
+            status, headers, body = responses.pop(0)
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, str(value))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/file", responses, requests
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class TestAnnotations:
@@ -188,6 +218,57 @@ class TestMain:
         assert not recording.exists()
         assert "warning: 1 speakers appear in both train-test" in capsys.readouterr().out
 
+    @pytest.mark.parametrize("resource", ["annotations", "archive"])
+    @pytest.mark.parametrize("legacy_cache", [False, True])
+    def test_short_download_recovers(
+        self, tmp_path, monkeypatch, http_responses, resource, legacy_cache
+    ):
+        url, responses, requests = http_responses
+        root = tmp_path / "data"
+        recording = self.prepare(root, line("0", "train", "Hola.", "[[1.0, 2.0]]"))
+        if resource == "annotations":
+            cache = root / "voxpopuli/annotations/asr_es.tsv.gz"
+            monkeypatch.setattr(voxpopuli, "ANNOTATIONS", url)
+        else:
+            cache = root / "voxpopuli/archives/original_2013.tar"
+            cache.parent.mkdir()
+            with tarfile.open(cache, "w") as tar:
+                tar.add(recording, arcname=f"original/2013/{recording.name}")
+            recording.unlink()
+            monkeypatch.setattr(voxpopuli, "RECORDINGS", url)
+        data = cache.read_bytes()
+        length = len(data)
+        split = length // 3
+        args = ("--root", root, "--lang", "es", "--download", "--keep-archives")
+
+        if legacy_cache:
+            cache.write_bytes(data[:split])
+            responses.append((200, {"Content-Length": length}, data))
+            expected_requests = [None]
+        else:
+            cache.unlink()
+            responses.append((200, {"Content-Length": length}, data[:split]))
+            with pytest.raises(EOFError, match="received"):
+                run_main(voxpopuli, *args)
+            assert not cache.exists()
+            assert cache.with_suffix(cache.suffix + ".part").read_bytes() == data[:split]
+            responses.append(
+                (
+                    206,
+                    {
+                        "Content-Range": f"bytes {split}-{length - 1}/{length}",
+                        "Content-Length": length - split,
+                    },
+                    data[split:],
+                )
+            )
+            expected_requests = [None, f"bytes={split}-"]
+
+        assert run_main(voxpopuli, *args) == 0
+        assert requests == expected_requests
+        assert cache.read_bytes() == data
+        assert [row.text for row in read_list(root / "voxpopuli/es/train.jsonl")] == ["Hola."]
+
     def test_raw_recordings_stay_when_asked(self, tmp_path):
         recording = self.prepare(tmp_path, line("0", "train", "Hola.", "[[1.0, 2.0]]"))
 
@@ -226,10 +307,15 @@ class TestMain:
             line("1", "train", "Dos.", "[[3.0, 4.0]]"),
         )
 
-        run_main(voxpopuli, "--root", tmp_path, "--lang", "es", "--splits", "train", "--limit", "1")
+        args = ("--root", tmp_path, "--lang", "es", "--splits", "train", "--keep-raw")
+        home = tmp_path / "voxpopuli/es"
+        assert run_main(voxpopuli, *args) == 0
+        full = (home / "train.jsonl").read_bytes()
+        assert run_main(voxpopuli, *args, "--limit", "1") == 0
 
-        found = read_list(tmp_path / "voxpopuli" / "es" / "train.jsonl")
+        found = read_list(home / "samples/1/train.jsonl")
         assert [utterance.text for utterance in found] == ["Uno."]
+        assert (home / "train.jsonl").read_bytes() == full
 
     def test_a_missing_recording_without_download_is_reported(self, tmp_path, capsys):
         self.prepare(tmp_path, line("0", "train", "Hola.", "[[1.0, 2.0]]"))
@@ -247,3 +333,37 @@ class TestMain:
 
         assert code == 2
         assert "no rows" in capsys.readouterr().err
+
+
+def test_short_resumed_response_stays_partial(tmp_path, http_responses):
+    url, responses, requests = http_responses
+    cache = tmp_path / "file"
+    part = tmp_path / "file.part"
+    part.write_bytes(b"abc")
+    responses.append((206, {"Content-Range": "bytes 3-8/9"}, b"def"))
+    with pytest.raises(EOFError, match="received 6 of 9"):
+        common.fetch(url, cache)
+    assert not cache.exists()
+    assert part.read_bytes() == b"abcdef"
+
+    # A server that ignores the next Range sends the entire object.
+    responses.append((200, {"Content-Length": 9}, b"abcdefghi"))
+    assert common.fetch(url, cache).read_bytes() == b"abcdefghi"
+    assert requests == ["bytes=3-", "bytes=6-"]
+
+
+@pytest.mark.parametrize(
+    "status,headers",
+    [
+        (206, {"Content-Range": "bytes 2-8/9"}),
+        (206, {"Content-Range": "bytes 3-8/9", "Content-Length": 2}),
+        (416, {}),
+    ],
+)
+def test_unusable_range_restarts_from_zero(tmp_path, http_responses, status, headers):
+    url, responses, requests = http_responses
+    (tmp_path / "file.part").write_bytes(b"abc")
+    responses.extend([(status, headers, b""), (200, {}, b"abcdefghi")])
+
+    assert common.fetch(url, tmp_path / "file").read_bytes() == b"abcdefghi"
+    assert requests == ["bytes=3-", None]

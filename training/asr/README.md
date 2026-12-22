@@ -80,7 +80,8 @@ them when preparing both languages.
 Interrupted commands can be rerun with the same arguments. For LibriSpeech and MLS, preparation
 records the archive checksum after extraction completes. When recovering an older extraction,
 supply the original archive so the command can restore missing chapters or audio. Complete
-manually unpacked splits can still be used without an archive.
+manually unpacked splits can still be used without an archive. VoxPopuli checks cached annotation
+files and yearly archives. With `--download`, it can replace a truncated file in its download cache.
 
 Things to know:
 
@@ -92,15 +93,18 @@ Things to know:
   `cer`, `wer`). The script reads only the columns a list may draw on; that output never reaches a
   list or a model.
 - **A small run on real data:** every script takes `--limit N` to keep only the first N utterances
-  of a split, and [`configs/smoke-en.yml`](configs/smoke-en.yml) and
-  [`configs/smoke-es.yml`](configs/smoke-es.yml) train a few steps on the result:
+  of each split. It writes `samples/N/<split>.jsonl` beside the full manifest and shares the audio.
+  [`configs/smoke-en.yml`](configs/smoke-en.yml) and
+  [`configs/smoke-es.yml`](configs/smoke-es.yml) train on the samples produced by these commands.
   ```sh
   python -m training.asr.prepare.librispeech --root data --splits dev-clean dev-other --download --limit 200
-  python -m training.asr.prepare.voxpopuli --root data --lang es --splits train --limit 20
-  python -m training.asr.prepare.mls --root data --language spanish --splits dev --limit 40
+  python -m training.asr.prepare.voxpopuli --root data --lang es --splits train --download --limit 20
+  python -m training.asr.prepare.mls --root data --language spanish --splits dev --download --limit 40
   python -m training.asr.train --config training/asr/configs/smoke-en.yml --device cpu --max-steps 3
   python -m training.asr.train --config training/asr/configs/smoke-es.yml --device cpu --max-steps 3
   ```
+  If an older limited preparation wrote a full manifest path, rerun preparation for that split
+  without `--limit` before training or reporting WER.
   MLS and VoxPopuli have no small download: their archives are whole, so this still fetches 15 GB
   for MLS and one yearly archive per recording for VoxPopuli.
 - **Long utterances.** Training drops utterances longer than 30 seconds (`data.max_seconds`), which

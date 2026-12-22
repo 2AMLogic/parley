@@ -13,6 +13,8 @@ import csv
 import gzip
 import json
 import sys
+import tarfile
+import zlib
 from collections.abc import Sequence
 from multiprocessing import get_context
 from pathlib import Path
@@ -46,6 +48,32 @@ BASE_URL = "https://dl.fbaipublicfiles.com/voxpopuli"
 ANNOTATIONS = BASE_URL + "/annotations/asr/asr_{lang}.tsv.gz"
 RECORDINGS = BASE_URL + "/audios/original_{year}.tar"
 COLUMNS = ("id_", "session_id", "speaker_id", "original_text", "vad", "split")
+
+
+def _check_annotations(path: Path) -> None:
+    # Reading through the gzip trailer verifies the size and CRC, including on legacy caches.
+    try:
+        with gzip.open(path, "rb") as stream:
+            if not stream.read(common.CHUNK):
+                raise ValueError(f"{path}: empty annotations")
+            while stream.read(common.CHUNK):
+                pass
+    except (EOFError, gzip.BadGzipFile, zlib.error) as error:
+        raise ValueError(f"{path}: incomplete or invalid gzip file") from error
+
+
+def _check_recordings(path: Path) -> None:
+    # Walk the headers without reading the audio. tarfile accepts EOF between members,
+    # so check for the tar end marker at the end of the last declared member.
+    try:
+        with tarfile.open(path, "r:") as tar:
+            tar.getmembers()
+            tar.fileobj.seek(tar.offset)
+            end_marker = bytes(2 * tarfile.BLOCKSIZE)
+            if tar.fileobj.read(len(end_marker)) != end_marker:
+                raise ValueError(f"{path}: missing tar end marker")
+    except tarfile.ReadError as error:
+        raise ValueError(f"{path}: incomplete or invalid tar file") from error
 
 
 def read_annotations(path: Path) -> list[dict]:
@@ -148,7 +176,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parse.add_argument("--root", type=Path, default=Path("data"), help="the data directory")
     parse.add_argument("--lang", choices=ASR_LANGUAGES, required=True)
     parse.add_argument("--splits", nargs="+", choices=SPLITS, default=list(SPLITS))
-    parse.add_argument("--limit", type=int, help="take only the first N rows of each split")
+    parse.add_argument(
+        "--limit",
+        type=int,
+        help="write the first N utterances per split to samples/N/<split>.jsonl",
+    )
     parse.add_argument("--archives", type=Path, help="where downloaded archives already are")
     parse.add_argument("--download", action="store_true", help="download missing recordings")
     parse.add_argument("--keep-archives", action="store_true")
@@ -158,8 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     home = args.root / "voxpopuli"
     annotations = home / "annotations" / f"asr_{args.lang}.tsv.gz"
-    if not annotations.is_file():
-        common.fetch(ANNOTATIONS.format(lang=args.lang), annotations)
+    common.fetch(ANNOTATIONS.format(lang=args.lang), annotations, check=_check_annotations)
     rows = select(read_annotations(annotations), args.splits, args.limit)
     if not rows:
         print(f"{annotations}: no rows in {', '.join(args.splits)}", file=sys.stderr)
@@ -176,13 +207,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 path.stat().st_size if info is not None and info.frames > 0 else None
             )
         missing = None in sizes.values()
+        archive_name = f"original_{year}.tar"
+        store = home / "archives"
         archive = common.find_or_fetch(
-            f"original_{year}.tar",
+            archive_name,
             RECORDINGS.format(year=year),
-            home / "archives",
+            store,
             archives=args.archives,
-            download=args.download and missing,
+            download=args.download and (missing or (store / archive_name).is_file()),
             md5=None,
+            check=_check_recordings,
         )
         if archive is None:
             if not missing:
@@ -222,7 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for utterance, (row, _) in zip(collect(cut, args.root), cut, strict=True):
             lists[row["split"]].append(utterance)
     for split, utterances in lists.items():
-        write_list(home / args.lang / f"{split}.jsonl", utterances)
+        write_list(common.manifest_path(home / args.lang, split, args.limit), utterances)
     common.report(lists)
     return 0
 
