@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "parley-dataset-export",
+  "main": "export.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DATASET",
+      "database_name": "parley-dataset",
+      "database_id": "00000000-0000-4000-8000-000000000002",
+      "migrations_dir": "migrations/dataset",
+    },
+  ],
+}

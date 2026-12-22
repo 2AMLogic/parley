@@ -13,7 +13,7 @@ under an open licence that allows commercial use.
 ## What will be here
 
 - **Contribution site:** record short role-play conversations with a partner, or check others' transcripts and
-  translations.
+  translations. [Contributor accounts and local setup](site/README.md).
 - **Dataset:** audio, transcripts and English–Spanish translations, with a fixed test set whose speakers never appear
   in training. The on-disk format is in [`docs/dataset-format.md`](docs/dataset-format.md).
 - **Models:** small recognition and translation models trained only on data whose licences allow commercial use.

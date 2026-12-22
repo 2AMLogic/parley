@@ -1,0 +1,12 @@
+{
+  "name": "parley-contributors",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "wrangler": "4.176.2"
+  }
+}
