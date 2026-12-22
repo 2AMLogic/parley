@@ -240,6 +240,11 @@ def load_checkpoint(
     return model, state
 
 
+def uses_bf16(device: torch.device) -> bool:
+    """Whether a run on ``device`` trains its forward pass under bf16 autocast."""
+    return device.type == "cuda" and torch.cuda.is_bf16_supported()
+
+
 def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[str, Any]:
     """Train from ``config`` into ``work_dir``, saving ``best.pt``, ``last.pt`` and ``run.json``."""
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -296,7 +301,7 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
         eps=1e-9,
         weight_decay=settings_train["weight_decay"],
     )
-    amp = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    amp = uses_bf16(device)
     autocast = torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp)
     lengths = example_lengths(encoded["train"])
     generator = torch.Generator().manual_seed(config.seed)
