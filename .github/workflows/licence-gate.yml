@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install . "pytest>=8,<9" "soundfile>=0.13" "numpy>=2"
-      - run: python -m pytest tests/sources tests/training
+      - run: python -m pytest tests/sources tests/training/asr -m "not network"
 
   asr:
     name: Speech recognition pipeline
@@ -52,5 +52,8 @@ jobs:
           --group asr . "pytest>=8,<9" "ruff==0.17.1"
       - run: ruff check training tests/training
       - run: ruff format --check training tests/training
-      - name: Unit tests and the smoke run of both languages, including the real English checkpoint
-        run: python -m pytest tests/training
+      - name: Unit tests and offline smoke runs for both languages
+        run: python -m pytest tests/training/asr -m "not network"
+      - name: Smoke run with the registered English checkpoint
+        if: github.event_name == 'push'
+        run: python -m pytest tests/training/asr -m network

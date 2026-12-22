@@ -47,9 +47,11 @@ python -m training.asr.evaluate --checkpoint runs/asr-en-base/best --root data \
     --list "LibriSpeech test-other=librispeech/test-other.jsonl"
 ```
 
-Word error rate over each whole test set, after the normalisation [`normalise.py`](../normalise.py)
-states: upper-case letters and apostrophes, numbers spelled out, everything else dropped. Greedy
-decoding, no language model. The Parley test set is scored once it exists (issue #11).
+Training labels and test references use the same normalisation. It upper-cases letters, keeps
+apostrophes and spells out numbers. It reads `1st`, `2nd` and `3rd` as FIRST, SECOND and THIRD.
+Other ordinals use the full cardinal, so `21st` reads TWENTY ONE. Remaining punctuation separates
+words. Word error rate uses greedy decoding over each whole test set. The Parley test set is
+scored once it exists (issue #11). [Normalisation rules](../normalise.py)
 
 ## Metrics
 

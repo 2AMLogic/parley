@@ -43,6 +43,12 @@ class TestEnglish:
         assert normalise("50%", "en") == "FIFTY PERCENT"
         assert normalise("1st 2nd 3rd 4th", "en") == "FIRST SECOND THIRD FOUR"
 
+    def test_other_ordinals_keep_the_full_cardinal(self):
+        assert normalise("21st 22nd 23rd 31st 101st", "en") == (
+            "TWENTY ONE TWENTY TWO TWENTY THREE THIRTY ONE ONE HUNDRED ONE"
+        )
+        assert normalise("1ST 2ND 3RD 11TH 21ST", "en") == "FIRST SECOND THIRD ELEVEN TWENTY ONE"
+
     def test_a_digit_glued_to_a_word(self):
         assert normalise("5g", "en") == "FIVE G"
 
@@ -73,6 +79,9 @@ class TestSpanish:
 
     def test_an_apostrophe_is_dropped_without_a_space(self):
         assert normalise("O'Brien", "es") == "obrien"
+
+    def test_a_hyphen_separates_words(self):
+        assert normalise("no-lo", "es") == "no lo"
 
     def test_foreign_letters_fold_to_spanish_ones(self):
         assert normalise("Ça Straße", "es") == "ca strasse"

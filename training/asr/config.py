@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sources.datafiles import DataFileError, read_documents
 from sources.register import (
@@ -21,6 +22,7 @@ from sources.register import (
     REJECTED,
     Register,
     RegisterError,
+    Source,
     load_register,
 )
 from training.asr.normalise import LANGUAGES
@@ -168,10 +170,10 @@ def _config(path: Path, document: Mapping, register: Register) -> Config:
 
     init = _init(top.get("init"), fail)
     sources = _sources(top.get("sources"), register, fail)
-    if init.source is not None and init.source not in sources:
-        raise fail(f"the starting point {init.source!r} must also be listed under sources")
-    if init.mode != "scratch":
-        _check_checkpoint(init, register, fail)
+    if init.source is not None:
+        if init.source not in sources:
+            raise fail(f"the starting point {init.source!r} must also be listed under sources")
+        _check_checkpoint(init, register.sources[init.source], fail)
 
     data = _data(top.get("data"), fail)
     model = _model(top.get("model"), init, fail)
@@ -217,14 +219,15 @@ def _init(value: Any, fail) -> InitConfig:
     )
 
 
-def _check_checkpoint(init: InitConfig, register: Register, fail) -> None:
-    source = register.get(init.source or "")
-    if source is not None and source.kind != MODEL:
+def _check_checkpoint(init: InitConfig, source: Source, fail) -> None:
+    if source.kind != MODEL:
         raise fail(f"{init.source!r} is a {source.kind} in {REGISTER_FILE}, not a model")
-    if source is not None and init.checkpoint not in source.url:
+    if init.checkpoint != urlsplit(source.url).path.strip("/"):
         raise fail(
             f"the {REGISTER_FILE} record of {init.source!r} does not name {init.checkpoint!r}"
         )
+    if init.revision != source.version.removeprefix("Hugging Face Hub revision "):
+        raise fail(f"init.revision must match the version of {init.source!r} in {REGISTER_FILE}")
 
 
 def _sources(value: Any, register: Register, fail) -> tuple[str, ...]:

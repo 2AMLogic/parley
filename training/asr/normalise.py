@@ -20,7 +20,7 @@ LETTERS = {
 }
 
 CURLY_APOSTROPHE = re.compile(r"(?<=[^\W\d_])[’ʼ](?=[^\W\d_])")
-NUMBER = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)*)(st|nd|rd|th)?(?!\d)(?![.,]\d)")
+NUMBER = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)*)(?:st|nd|rd|th)?(?!\d)(?![.,]\d)", re.IGNORECASE)
 
 EN_UNITS = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -28,7 +28,7 @@ EN_UNITS = (
 ).split()
 EN_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 EN_SCALES = ((10**12, "trillion"), (10**9, "billion"), (10**6, "million"), (10**3, "thousand"))
-EN_ORDINALS = {"st": "first", "nd": "second", "rd": "third"}
+EN_ORDINALS = {"1st": "first", "2nd": "second", "3rd": "third"}
 
 ES_UNITS = (
     "cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince "
@@ -108,14 +108,14 @@ def _cardinal_es(number: int, before_mil: bool = False) -> str:
 
 
 def _spell_en(match: re.Match) -> str:
-    digits, suffix = match.groups()
+    digits = match.group(1)
     whole, _, decimal = digits.replace(",", "").partition(".")
     number = int(whole)
     if "," not in digits and 1100 <= number < 2100 and 10 <= number % 100 < 100:
         words = f"{_cardinal_en(number // 100)} {_cardinal_en(number % 100)}"
     else:
         words = _cardinal_en(number)
-    words = EN_ORDINALS.get(suffix or "", words)
+    words = EN_ORDINALS.get(match.group().lower(), words)
     if decimal:
         words += " point " + " ".join(EN_UNITS[int(digit)] for digit in decimal)
     return f" {words} "
@@ -184,8 +184,9 @@ class Normaliser:
             "Unicode NFKC; digits are read as cardinal numbers ('.' as a thousands separator, "
             "',' as a decimal point); '%' reads 'por ciento', '&' reads 'y' and ordinal markers "
             "are dropped; letters are lower-cased, accented Spanish letters are kept, other "
-            "letters lose their accents, and everything but a-z, áéíóúüñ and spaces is dropped; "
-            "whitespace is collapsed."
+            "letters lose their accents. Straight apostrophes and curly apostrophes between "
+            "letters are dropped. Remaining characters outside a-z and áéíóúüñ become spaces, "
+            "and whitespace is collapsed."
         )
 
 

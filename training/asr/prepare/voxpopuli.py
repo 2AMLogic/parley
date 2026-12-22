@@ -100,12 +100,12 @@ def cut_session(recording: Path, rows: list[dict], out_dir: Path) -> list[tuple[
     return cut
 
 
-def collect(cut: Sequence[tuple[dict, Path]], transcribed: Path) -> list[Utterance]:
-    """The utterances of ``cut``, in its order, with paths relative to ``transcribed``."""
+def collect(cut: Sequence[tuple[dict, Path]], root: Path) -> list[Utterance]:
+    """The utterances of ``cut``, in its order, with paths relative to the data root."""
     return [
         Utterance(
             f"{row['session_id']}-{row['id_']}",
-            path.relative_to(transcribed).as_posix(),
+            path.relative_to(root).as_posix(),
             row["original_text"],
             audio_seconds(path),
             row["speaker_id"],

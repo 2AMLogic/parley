@@ -168,7 +168,7 @@ A config is one YAML file. The fields a reader needs:
 
 | Field | Holds |
 |---|---|
-| `init` | `mode: scratch`, or `mode: pretrained` with the register id of the checkpoint (`source`), its name on the Hugging Face Hub (`checkpoint`) and the 40-character commit of the run (`revision`), so every run starts from the same weights |
+| `init` | `mode: scratch`, or `mode: pretrained` with the register id of the checkpoint (`source`), its name on the Hugging Face Hub (`checkpoint`) and the exact 40-character commit pinned in the register (`revision`) |
 | `sources` | every external input, as ids from `sources.yml`: datasets and starting weights alike |
 | `data` | the utterance lists, relative to `--root`, and the length limits |
 | `model` | the size of a from-scratch model; a pretrained one takes its size from its checkpoint |
@@ -192,12 +192,13 @@ is not an accepted source, and VoxPopuli's own checkpoints are CC BY-NC 4.0.
 ## Tests
 
 ```sh
-python -m pytest tests/training           # everything; downloads the English checkpoint once
-python -m pytest tests/training -m "not network"
+python -m pytest tests/training/asr          # includes the real English checkpoint
+python -m pytest tests/training/asr -m "not network"
 ```
 
-The tests without torch skip themselves, so `python -m pytest` also passes on a machine with only
-the base install. `tests/sources/` still covers the register and the gate.
+Pull requests run the offline ASR tests. Pushes to `main` also run the real-checkpoint smoke test.
+ASR tests that require PyTorch skip when it is unavailable. `tests/sources/` covers the register
+and the gate.
 
 ## Not here yet
 

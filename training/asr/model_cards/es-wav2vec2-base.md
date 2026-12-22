@@ -59,9 +59,11 @@ python -m training.asr.evaluate --checkpoint runs/asr-es-base/best --root data \
     --list "VoxPopuli Spanish test=voxpopuli/es/test.jsonl"
 ```
 
-Word error rate over each whole test set, after the normalisation [`normalise.py`](../normalise.py)
-states: lower-case letters with the Spanish accents kept, numbers spelled out, everything else
-dropped. An accent left out counts as a wrong word. Greedy decoding, no language model.
+Training labels and test references use the same normalisation. It lower-cases letters, keeps
+Spanish accents and spells out numbers. Apostrophes inside words disappear (`O’Brien` becomes
+`obrien`), while punctuation such as a hyphen separates words (`no-lo` becomes `no lo`).
+An omitted accent counts as a word error. Word error rate uses greedy decoding over each whole
+test set. [Normalisation rules](../normalise.py)
 
 ## Metrics
 

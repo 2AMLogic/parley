@@ -178,6 +178,8 @@ def train(
             waves = inputs["input_values"].to(device, non_blocking=True)
             labels = inputs["labels"].to(device, non_blocking=True)
             with autocast(device, precision):
+                # The group-normalised base encoder expects zero-padded audio without a mask.
+                # CTC therefore counts padded frames. Length-bucketed batches limit that padding.
                 loss = model(input_values=waves, labels=labels).loss
             (loss / settings.grad_accumulation_steps).backward()
             loss_sum += loss.detach().float().item()

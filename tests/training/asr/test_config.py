@@ -4,7 +4,7 @@ import pytest
 
 from sources.register import parse_register
 from tests.sources.support import ACCEPTED, PENDING, REJECTED, dump, record, write_register
-from tests.training.asr.support import config_data, write_config
+from tests.training.asr.support import REVISION, config_data, write_config
 from training.asr.config import InitConfig, load_config
 
 
@@ -15,6 +15,7 @@ def register_data():
             status,
             name=f"Checkpoint {status}",
             kind="model",
+            version=f"Hugging Face Hub revision {REVISION}",
             url="https://example.org/facebook/wav2vec2-base",
             licence="Apache-2.0",
         )
@@ -109,6 +110,20 @@ class TestSources:
         data["init"]["checkpoint"] = "someone/other-model"
 
         with pytest.raises(ValueError, match="someone/other-model"):
+            load_config(write_config(tmp_path, data), register())
+
+    def test_a_checkpoint_name_prefix_is_not_the_registered_model(self, tmp_path):
+        data = config_data()
+        data["init"]["checkpoint"] = "facebook/wav2vec2"
+
+        with pytest.raises(ValueError, match="checkpoint|does not name"):
+            load_config(write_config(tmp_path, data), register())
+
+    def test_the_revision_must_match_the_registered_model(self, tmp_path):
+        data = config_data()
+        data["init"]["revision"] = "1" * 40
+
+        with pytest.raises(ValueError, match="revision"):
             load_config(write_config(tmp_path, data), register())
 
 

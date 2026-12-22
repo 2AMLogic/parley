@@ -21,7 +21,7 @@ jobs:
       - run: python -m pip install . "pytest>=8,<9"
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -r training/mt/requirements.txt
-      - run: python -m pytest tests/training
+      - run: python -m pytest tests/training --ignore=tests/training/asr
 
   lint:
     name: Ruff on training code

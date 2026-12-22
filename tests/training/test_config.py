@@ -58,7 +58,8 @@ def test_a_config_without_a_register_is_refused(tmp_path: Path):
 def test_the_gate_passes_for_every_config_in_the_repository():
     result = check(REPO)
     assert result.problems == []
-    checked = [path.name for path in result.files if path.parent.name == "configs"]
+    assert set(REPO.glob("training/*/configs/*.yml")) <= set(result.files)
+    checked = [path.name for path in result.files if path.parent == CONFIGS]
     assert checked == ["baseline-en-es.yml", "baseline-es-en.yml", "smoke-en-es.yml"]
 
 
