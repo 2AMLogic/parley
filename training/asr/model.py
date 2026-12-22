@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import torch
 from transformers import Wav2Vec2Config, Wav2Vec2ForCTC
 
@@ -29,30 +31,46 @@ def from_scratch(vocab: Vocabulary, model: ModelConfig) -> Wav2Vec2ForCTC:
     return Wav2Vec2ForCTC(config)
 
 
-def from_checkpoint(init: InitConfig) -> tuple[Wav2Vec2ForCTC, Vocabulary]:
-    """The model and vocabulary of the checkpoint ``init`` names, at its pinned revision."""
+def _training_vocabulary(vocab: Vocabulary | Iterable[str] | None) -> Vocabulary:
+    if isinstance(vocab, Vocabulary):
+        return vocab
+    if vocab is None:
+        raise ValueError("a new CTC head needs a vocabulary built from its training text")
+    return Vocabulary.from_text(vocab)
+
+
+def from_checkpoint(
+    init: InitConfig, vocab: Vocabulary | Iterable[str] | None = None
+) -> tuple[Wav2Vec2ForCTC, Vocabulary]:
+    """Keep a trained CTC head and its ids, or fit a new head to the training alphabet."""
     from transformers import Wav2Vec2CTCTokenizer
 
-    tokenizer = Wav2Vec2CTCTokenizer.from_pretrained(init.checkpoint, revision=init.revision)
-    model = Wav2Vec2ForCTC.from_pretrained(init.checkpoint, revision=init.revision)
-    vocab = vocabulary_of(tokenizer)
-    if len(vocab) != model.config.vocab_size:
-        raise ValueError(
-            f"{init.checkpoint}: its tokenizer holds {len(vocab)} symbols but its head writes "
-            f"{model.config.vocab_size}"
-        )
-    return model, vocab
-
-
-def build(config: Config, vocab: Vocabulary | None = None) -> tuple[Wav2Vec2ForCTC, Vocabulary]:
-    """The model a config starts from, and its vocabulary."""
-    if config.init.mode == "scratch":
-        if vocab is None:
-            raise ValueError("a model from scratch needs a vocabulary built from its training text")
-        model = from_scratch(vocab, config.model)
+    config = Wav2Vec2Config.from_pretrained(init.checkpoint, revision=init.revision)
+    if {"Wav2Vec2ForPreTraining", "Wav2Vec2Model"}.intersection(config.architectures or ()):
+        vocab = _training_vocabulary(vocab)
+        config.vocab_size = len(vocab)
+        config.pad_token_id = vocab.blank
+        config.bos_token_id = config.eos_token_id = None
     else:
-        model, vocab = from_checkpoint(config.init)
+        tokenizer = Wav2Vec2CTCTokenizer.from_pretrained(init.checkpoint, revision=init.revision)
+        vocab = vocabulary_of(tokenizer)
+        if len(vocab) != config.vocab_size:
+            raise ValueError(
+                f"{init.checkpoint}: its tokenizer holds {len(vocab)} symbols but its head writes "
+                f"{config.vocab_size}"
+            )
+    model = Wav2Vec2ForCTC.from_pretrained(init.checkpoint, revision=init.revision, config=config)
     return model, vocab
+
+
+def build(
+    config: Config, vocab: Vocabulary | Iterable[str] | None = None
+) -> tuple[Wav2Vec2ForCTC, Vocabulary]:
+    """Build the model, consuming normalised training text only when it needs a vocabulary."""
+    if config.init.mode == "scratch":
+        vocab = _training_vocabulary(vocab)
+        return from_scratch(vocab, config.model), vocab
+    return from_checkpoint(config.init, vocab)
 
 
 def configure_training(model: Wav2Vec2ForCTC, train: TrainConfig) -> None:

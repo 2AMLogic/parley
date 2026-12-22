@@ -1,8 +1,11 @@
 """The model of a config: its size, its vocabulary and how it is set up to train."""
 
+import json
+
 import pytest
 
 torch = pytest.importorskip("torch")
+from transformers import Wav2Vec2Config, Wav2Vec2ForCTC, Wav2Vec2ForPreTraining
 
 from tests.training.asr.support import config_data, write_config
 from tests.training.asr.test_config import register
@@ -10,6 +13,39 @@ from tests.training.asr.test_vocabulary import CHECKPOINT_SYMBOLS
 from training.asr import model
 from training.asr.config import InitConfig, ModelConfig, TrainConfig, load_config
 from training.asr.vocabulary import Vocabulary
+
+
+@pytest.mark.parametrize("has_ctc_head", [False, True], ids=["pretraining", "ctc"])
+def test_checkpoint_start_keeps_encoder_and_uses_the_right_alphabet(tmp_path, has_ctc_head):
+    config = Wav2Vec2Config(
+        vocab_size=len(CHECKPOINT_SYMBOLS),
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=32,
+    )
+    checkpoint = Wav2Vec2ForCTC(config) if has_ctc_head else Wav2Vec2ForPreTraining(config)
+    checkpoint.save_pretrained(tmp_path)
+    # Both real checkpoints ship an English tokenizer.
+    ids = {symbol: index for index, symbol in enumerate(CHECKPOINT_SYMBOLS)}
+    (tmp_path / "vocab.json").write_text(json.dumps(ids))
+    text = "el niño oyó"
+    init = InitConfig("pretrained", checkpoint=str(tmp_path))
+
+    built, vocab = model.from_checkpoint(init, [text])
+
+    torch.testing.assert_close(
+        built.wav2vec2.encoder.layers[0].attention.q_proj.weight,
+        checkpoint.wav2vec2.encoder.layers[0].attention.q_proj.weight,
+    )
+    assert built.config.vocab_size == built.lm_head.out_features == len(vocab)
+    assert built.config.pad_token_id == vocab.blank
+    if has_ctc_head:
+        assert vocab.symbols == CHECKPOINT_SYMBOLS
+        torch.testing.assert_close(built.lm_head.weight, checkpoint.lm_head.weight)
+    else:
+        assert vocab == Vocabulary.from_text([text])
+        assert vocab.unk not in vocab.encode(text)
 
 
 class TestVocabularyOfACheckpoint:

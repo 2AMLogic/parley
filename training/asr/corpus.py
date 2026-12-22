@@ -61,12 +61,15 @@ class Utterance:
 def read_list(path: Path) -> list[Utterance]:
     """Every utterance of the list at ``path``, in file order."""
     rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if line.strip():
-            try:
-                rows.append(Utterance.from_dict(json.loads(line)))
-            except ValueError as error:
-                raise ValueError(f"{path}: line {number}: {error}") from error
+    # A record ends only at a newline. str.splitlines would also break it at a U+2028, U+2029
+    # or U+0085, which write_list leaves unescaped inside a transcript.
+    with path.open(encoding="utf-8") as handle:
+        for number, line in enumerate(handle, start=1):
+            if line.strip():
+                try:
+                    rows.append(Utterance.from_dict(json.loads(line)))
+                except ValueError as error:
+                    raise ValueError(f"{path}: line {number}: {error}") from error
     return rows
 
 

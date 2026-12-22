@@ -252,6 +252,7 @@ class TestCommittedRegister:
             "un-parallel-corpus",
             "europarl",
             "wav2vec2-base-960h",
+            "wav2vec2-base",
         }
         assert {s.id for s in sources.values() if s.status == "rejected"} == {
             "paracrawl",
@@ -260,16 +261,16 @@ class TestCommittedRegister:
             "nllb",
             "seamlessm4t",
         }
-        assert {s.id for s in sources.values() if s.status == "pending"} == {"wav2vec2-base"}
+        assert not any(s.status == "pending" for s in sources.values())
 
-    def test_the_starting_weights_are_models_and_the_english_one_has_its_ruling(self):
+    def test_the_starting_weights_are_models_with_operator_rulings(self):
         sources = load_register(COMMITTED).sources
 
         for source_id in ("wav2vec2-base-960h", "wav2vec2-base"):
             assert sources[source_id].kind == "model", source_id
             assert "facebook/" in sources[source_id].url, source_id
-        assert "issue #8" in sources["wav2vec2-base-960h"].accepted_by
-        assert sources["wav2vec2-base"].accepted_by is None
+            assert "issue #8" in sources[source_id].accepted_by
+        assert "2026-12-22" in sources["wav2vec2-base"].accepted_by
         assert "Spanish" in sources["wav2vec2-base"].notes
 
     def test_the_two_operator_rulings_of_2026_12_21_are_recorded(self):
