@@ -3,13 +3,21 @@
 Nothing here is a recording: a "voice" is a buzz of harmonics, written to a temporary directory.
 """
 
+import errno
 import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 
-from tests.schema.support import example
+from tests.schema.support import REPO, example
 
 SESSION = example("sessions/SE0001.json")
 T1, T2 = (track["id"] for track in SESSION["tracks"])
@@ -88,6 +96,95 @@ def upload(directory, tracks=None, *, offsets=None, change=None):
     path = directory / "upload.json"
     path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def no_hard_links(monkeypatch):
+    """Make every hard link fail the way a file system that has none refuses one.
+
+    Returns the refusal, for a test that wraps it.
+    """
+
+    def refuse(source, destination, **_):
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP), source, None, destination)
+
+    monkeypatch.setattr(os, "link", refuse)
+    return refuse
+
+
+def open_files_stay(monkeypatch):
+    """Refuse to remove a file while this process has it open, the way Windows refuses.
+
+    It knows the descriptors ``os.open`` returned, which is how ingest opens its lock files,
+    and it refuses ``Path.unlink``, which is how ingest removes a file.
+    """
+    descriptors = set()
+    open_, close, unlink = os.open, os.close, Path.unlink
+
+    def opening(*args, **kwargs):
+        descriptor = open_(*args, **kwargs)
+        descriptors.add(descriptor)
+        return descriptor
+
+    def closing(descriptor):
+        descriptors.discard(descriptor)
+        close(descriptor)
+
+    def is_open(path):
+        for descriptor in tuple(descriptors):
+            try:
+                if os.path.samestat(os.fstat(descriptor), os.stat(path)):
+                    return True
+            except OSError:  # the file is gone, or the descriptor was closed some other way
+                continue
+        return False
+
+    def removing(path, missing_ok=False):
+        if is_open(path):
+            raise PermissionError(errno.EACCES, "the file is open in a process", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "close", closing)
+    monkeypatch.setattr(Path, "unlink", removing)
+
+
+def killed(script, *arguments, how):
+    """Run ``script`` in another Python process and end it with ``how`` once it prints a line.
+
+    The script prints its line at the point the test wants the process to die at.
+    """
+    if os.name != "posix" or not hasattr(signal, how):
+        pytest.skip(f"requires POSIX {how} termination")
+    signum = getattr(signal, how)
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, *map(str, arguments)],
+        cwd=REPO,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout.readline() != "", "the process ended before it got that far"
+        process.send_signal(signum)
+        assert process.wait(30) == -signum
+    finally:
+        if process.poll() is None:
+            process.send_signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+            process.wait(30)
+        process.stdout.close()
+
+
+@contextmanager
+def umask(mask):
+    """Create files under ``mask`` inside the block, then put the earlier umask back."""
+    earlier = os.umask(mask)
+    try:
+        yield
+    finally:
+        os.umask(earlier)
+
+
+def permissions(path):
+    return stat.S_IMODE(Path(path).stat().st_mode)
 
 
 def spans(result, track):

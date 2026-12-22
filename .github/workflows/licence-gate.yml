@@ -81,7 +81,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
-      - name: Install the package, its ingest group (numpy, scipy, soundfile) and the tools
+      - name: Install the package, its ingest group and the tools
         run: python -m pip install --group ingest . "pytest>=8,<9"
       - name: Ingest the example session and raise every quality flag, on generated audio
         run: python -m pytest tests/ingest

@@ -126,7 +126,7 @@ def read_upload(path: Path) -> Upload:
         if len(entries) != 2:
             problems.append("$.tracks: must hold exactly two tracks, one per speaker")
     if not problems:
-        for name in ("id", "speaker", "audio"):
+        for name in ("id", "speaker"):
             if entries[0][name] == entries[1][name]:
                 problems.append(f"$.tracks: both tracks have the {name} {entries[0][name]!r}")
     if problems:
@@ -137,6 +137,8 @@ def read_upload(path: Path) -> Upload:
         source = path.parent / entry["audio"]
         if not source.is_file():
             raise IngestError(f"{path}: $.tracks[{index}].audio: {entry['audio']}: not found")
+        if any(source.samefile(track.source) for track in tracks):
+            raise IngestError(f"{path}: $.tracks: both tracks have the audio {str(source)!r}")
         try:
             container = audio.probe(source)
         except audio.AudioError as error:
@@ -195,18 +197,21 @@ def _analyse(track: Track) -> Analysed:
 def _store(session: str, tracks: Sequence[Analysed], out: Path) -> list[dict[str, Any]]:
     """Store each track's original and its copy under the track's prefix. Returns the records.
 
-    Both originals are stored before either copy, so a store that already holds a different
-    original stops the run before anything of it is written.
+    Each original is checked against the store before any is written, and both are stored
+    before either copy, so a store that already holds a different original stops the run
+    before anything of the session is written.
     """
     prefixes = [f"{AUDIO}/{session}/{analysed.track.id}" for analysed in tracks]
     originals = [
         f"{prefix}/original.{analysed.track.container}"
         for prefix, analysed in zip(prefixes, tracks, strict=True)
     ]
-    digests = [
-        audio.store_original(analysed.track.source, out / original)
-        for original, analysed in zip(originals, tracks, strict=True)
-    ]
+    digests = audio.store_originals(
+        [
+            (analysed.track.source, out / path)
+            for analysed, path in zip(tracks, originals, strict=True)
+        ]
+    )
     records = []
     for prefix, original, digest, analysed in zip(
         prefixes, originals, digests, tracks, strict=True
@@ -237,6 +242,9 @@ def ingest_session(metadata: Path, out: Path) -> dict[str, Any]:
 
     Nothing is written when the metadata or either upload is refused. A track that fails a
     quality check is flagged in the result and stored like any other.
+
+    One ingest of a session stores at a time. Another waits for its turn, and is refused if it
+    has none after ``audio.LOCK_WAIT`` seconds.
     """
     metadata, out = Path(metadata), Path(out)
     upload = read_upload(metadata)
@@ -269,36 +277,41 @@ def ingest_session(metadata: Path, out: Path) -> dict[str, Any]:
         }
         for analysed in (first, second)
     }
+    # One writer per session, from the two-original preflight through the saved result.
+    session_dir = out / AUDIO / upload.session
+    session_dir.mkdir(parents=True, exist_ok=True)
     try:
-        records = _store(upload.session, (first, second), out)
-    except audio.AudioError as error:
-        raise IngestError(str(error)) from error
-
-    result = {
-        "ingest_version": VERSION,
-        "session": upload.session,
-        "licence": upload.licence,
-        "tracks": records,
-        "segments": [
-            {
-                "id": segment_id(number),
-                "track": track.id,
-                "speaker": track.speaker,
-                "language": track.language,
-                "start": start,
-                "end": end,
+        with audio.exclusive(session_dir / ".ingest.lock"):
+            records = _store(upload.session, (first, second), out)
+            result = {
+                "ingest_version": VERSION,
+                "session": upload.session,
+                "licence": upload.licence,
+                "tracks": records,
+                "segments": [
+                    {
+                        "id": segment_id(number),
+                        "track": track.id,
+                        "speaker": track.speaker,
+                        "language": track.language,
+                        "start": start,
+                        "end": end,
+                    }
+                    for number, (_, _, track, start, end) in enumerate(spans, start=1)
+                ],
+                "qc": {
+                    "status": (
+                        "needs-review" if any(c["flags"] for c in checks.values()) else "clean"
+                    ),
+                    "tracks": checks,
+                    "thresholds": quality.thresholds(),
+                },
             }
-            for number, (_, _, track, start, end) in enumerate(spans, start=1)
-        ],
-        "qc": {
-            "status": "needs-review" if any(c["flags"] for c in checks.values()) else "clean",
-            "tracks": checks,
-            "thresholds": quality.thresholds(),
-        },
-    }
-    path = result_path(out, upload.session)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            path = result_path(out, upload.session)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except audio.AudioError as error:  # a different original, or no turn at the session
+        raise IngestError(str(error)) from error
     return result
 
 

@@ -1,12 +1,16 @@
 """The worked example session goes through ingest: originals kept, copies made, segments saved."""
 
+import errno
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 import soundfile as sf
@@ -24,12 +28,37 @@ from tests.ingest.support import (
     T2,
     TOLERANCE,
     flags,
+    killed,
+    no_hard_links,
+    open_files_stay,
+    permissions,
     spans,
+    umask,
     upload,
 )
 from tests.schema.support import EXAMPLE, REPO, read, write
 
+HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
+# Whether the store removes a file that is open. Linux and macOS do, and Windows does not.
+OPEN_FILES = pytest.mark.parametrize(
+    "removable", [True, False], ids=["open files can be removed", "open files stay"]
+)
 ORIGINALS = {T1: "T0001.flac", T2: "T0002.wav"}
+SESSION_LOCK = Path("audio", "SE0001", ".ingest.lock")
+# An ingest that gets as far as storing the first original, inside its turn, and stays there.
+STALLED = """
+import sys, time
+from ingest import audio, pipeline
+
+
+def stall(*_):
+    print("storing", flush=True)
+    time.sleep(600)
+
+
+audio.store_originals = stall
+pipeline.main(sys.argv[1:])
+"""
 RELEASE_TRACK_FIELDS = (
     "id",
     "speaker",
@@ -53,6 +82,14 @@ def run(tmp_path_factory):
 
 def tracks(result):
     return {track["id"]: track for track in result["tracks"]}
+
+
+def contents(store):
+    """Every directory and file under ``store``, and the bytes of each file."""
+    return {
+        str(path.relative_to(store)): path.read_bytes() if path.is_file() else None
+        for path in store.rglob("*")
+    }
 
 
 class TestExampleSession:
@@ -215,6 +252,296 @@ class TestRunningAgain:
             ingest_session(metadata, tmp_path / "store")
         assert stored.read_bytes() == kept
 
+    @OPEN_FILES
+    def test_a_conflict_on_the_second_track_adds_nothing_to_the_store(
+        self, tmp_path, monkeypatch, removable
+    ):
+        if not removable:
+            open_files_stay(monkeypatch)
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+        stored = store / "audio" / "SE0001" / T2 / "original.wav"
+        stored.parent.mkdir(parents=True)
+        stored.write_bytes(b"an earlier upload")
+
+        with pytest.raises(IngestError, match="T0002.*already holds a different original"):
+            ingest_session(metadata, store)
+        assert stored.read_bytes() == b"an earlier upload"
+        assert [path for path in store.rglob("*") if path.is_file()] == [stored]
+
+    def test_an_original_in_another_format_on_the_second_track_adds_nothing(self, tmp_path):
+        metadata = upload(tmp_path / "upload")  # T0002 is uploaded as WAV
+        store = tmp_path / "store"
+        stored = store / "audio" / "SE0001" / T2 / "original.flac"
+        stored.parent.mkdir(parents=True)
+        sf.write(stored, [0.1, -0.1] * 8000, 16000)
+        before = contents(store)
+
+        with pytest.raises(IngestError, match=r"T0002.original\.flac: already holds a different"):
+            ingest_session(metadata, store)
+        assert contents(store) == before
+
+    def test_a_track_uploaded_again_in_another_format_changes_nothing(self, tmp_path):
+        store = tmp_path / "store"
+        ingest_session(upload(tmp_path / "upload"), store)
+        before = contents(store)
+        again = upload(tmp_path / "upload", change=put(("tracks", 1, "audio"), "again.flac"))
+        sf.write(again.parent / "again.flac", [0.1, -0.1] * 8000, 16000)
+
+        with pytest.raises(IngestError, match=r"T0002.original\.wav: already holds a different"):
+            ingest_session(again, store)
+        assert contents(store) == before
+
+    def test_a_store_without_hard_links_is_ingested_and_ingested_again(self, tmp_path, monkeypatch):
+        metadata = upload(tmp_path / "upload")
+        expected = ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        no_hard_links(monkeypatch)
+
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_a_store_that_keeps_open_files_is_ingested_and_ingested_again(
+        self, tmp_path, monkeypatch
+    ):
+        # Such a store ends up with the files of any other: no lock file is left in it.
+        metadata = upload(tmp_path / "upload")
+        expected = ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        open_files_stay(monkeypatch)
+
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_interrupted_publication_without_links_can_be_retried(self, tmp_path, monkeypatch):
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+        no_hard_links(monkeypatch)
+        original = store / "audio" / "SE0001" / T1 / "original.flac"
+
+        def interrupt(copy, destination):
+            assert destination == original
+            assert copy.read_bytes() == (metadata.parent / ORIGINALS[T1]).read_bytes()
+            assert not original.exists()
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pipeline.audio, "_rename_noreplace", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                ingest_session(metadata, store)
+        assert not any(path.is_file() for path in store.rglob("*"))
+
+        expected_store = tmp_path / "expected"
+        assert ingest_session(metadata, store) == ingest_session(metadata, expected_store)
+        assert contents(store) == contents(expected_store)
+
+    @HARD_LINKS
+    def test_an_original_has_the_permissions_of_the_other_stored_files(
+        self, tmp_path, monkeypatch, hard_links
+    ):
+        if not hard_links:
+            no_hard_links(monkeypatch)
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+
+        with umask(0o027):  # the group reads the store, others do not
+            ingest_session(metadata, store)
+            (tmp_path / "new").write_bytes(b"made the usual way")
+
+        stored = {
+            str(path.relative_to(store)): permissions(path)
+            for path in store.rglob("*")
+            if path.is_file()
+        }
+        assert len(stored) == 5  # two originals, two copies and the result
+        assert stored == dict.fromkeys(stored, permissions(tmp_path / "new"))
+        assert permissions(tmp_path / "new") == 0o640
+
+    @OPEN_FILES
+    @pytest.mark.parametrize("timeout", [False, True], ids=["publication conflict", "lock timeout"])
+    def test_a_standalone_second_track_writer_keeps_the_refused_pair_out(
+        self, tmp_path, monkeypatch, timeout, removable
+    ):
+        if not removable:
+            open_files_stay(monkeypatch)
+        winner = upload(tmp_path / "winner")
+        contender = upload(
+            tmp_path / "contender",
+            {T1: ([0.25, -0.25] * 8000, 16000)},
+            change=put(("tracks", 1, "audio"), "other.flac"),
+        )
+        sf.write(contender.parent / "other.flac", [0.1, -0.1] * 8000, 16000)
+        store = tmp_path / "store"
+        source = winner.parent / ORIGINALS[T2]
+        destination = store / "audio" / "SE0001" / T2 / "original.wav"
+        publishing, resume = Event(), Event()
+        publish = pipeline.audio._put_in_place
+        take = pipeline.audio._take
+
+        def pause_writer(copy, target):
+            if target == destination:
+                publishing.set()
+                assert resume.wait(10)
+            publish(copy, target)
+
+        def take_lock(path):
+            descriptor = take(path)
+            if descriptor is None and path == destination.parent / ".original.lock" and not timeout:
+                resume.set()
+            return descriptor
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+            patch.setattr(pipeline.audio, "_put_in_place", pause_writer)
+            patch.setattr(pipeline.audio, "_take", take_lock)
+            if timeout:
+                patch.setattr(pipeline.audio, "LOCK_WAIT", 0)
+            writer = pool.submit(pipeline.audio.store_original, source, destination)
+            try:
+                assert publishing.wait(10)
+                reason = "another ingest still holds" if timeout else "already holds a different"
+                with pytest.raises(IngestError, match=f"T0002.*{reason}"):
+                    ingest_session(contender, store)
+            finally:
+                resume.set()
+            assert writer.result() == pipeline.audio.sha256(source)
+
+        assert [path for path in store.rglob("*") if path.is_file()] == [destination]
+        assert destination.read_bytes() == source.read_bytes()
+        expected_store = tmp_path / "expected"
+        assert ingest_session(winner, store) == ingest_session(winner, expected_store)
+        assert contents(store) == contents(expected_store)
+
+    @HARD_LINKS
+    def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch, hard_links):
+        winner = upload(tmp_path / "winner")
+
+        def different_pair(metadata):
+            metadata["tracks"][0]["id"] = "T0003"
+            metadata["tracks"][1]["audio"] = "other.flac"
+
+        contender = upload(tmp_path / "contender", change=different_pair)
+        sf.write(contender.parent / "other.flac", [0.1, -0.1] * 8000, 16000)
+        expected_store = tmp_path / "expected"
+        expected = ingest_session(winner, expected_store)
+        store = tmp_path / "shared"
+        publishing = Event()
+        resume = Event()
+        link = pipeline.audio.os.link if hard_links else no_hard_links(monkeypatch)
+
+        def pause_before_second_original(source, destination):
+            if destination.name == "original.wav":
+                publishing.set()
+                assert resume.wait(10)
+            return link(source, destination)
+
+        monkeypatch.setattr(pipeline.audio.os, "link", pause_before_second_original)
+        # Release the first writer when the contender hits its lock, or when an
+        # uncoordinated contender finishes. Neither order depends on a sleep.
+        lock = pipeline.audio.lock_descriptor
+
+        def observe_contention(descriptor, **how):
+            if publishing.is_set() and (store / SESSION_LOCK).exists():
+                resume.set()
+            return lock(descriptor, **how)
+
+        monkeypatch.setattr(pipeline.audio, "lock_descriptor", observe_contention)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(ingest_session, winner, store)
+            try:
+                assert publishing.wait(10)
+                with pytest.raises(IngestError, match=r"T0002.original\.wav: already holds"):
+                    ingest_session(contender, store)
+            finally:
+                resume.set()
+            assert first.result() == expected
+
+        assert contents(store) == contents(expected_store)
+        assert ingest_session(winner, store) == expected
+        assert contents(store) == contents(expected_store)
+
+
+def command(metadata, store):
+    """Ingest through the command, in a process of its own. One that waits on fails the test."""
+    return subprocess.run(
+        [sys.executable, "-m", "ingest", str(metadata), "--out", str(store)],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+class TestARunThatDied:
+    """An ingest that was killed in its turn leaves a lock file. It does not hold up the next."""
+
+    def test_lock_files_left_behind_do_not_stop_an_ingest(self, tmp_path):
+        metadata = upload(tmp_path / "upload")
+        ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        for left in (
+            SESSION_LOCK,
+            *(Path("audio", "SE0001", t, ".original.lock") for t in (T1, T2)),
+        ):
+            (store / left).parent.mkdir(parents=True, exist_ok=True)
+            (store / left).write_bytes(b"")
+
+        done = command(metadata, store)
+
+        assert (done.returncode, done.stderr) == (0, "")
+        assert contents(store) == contents(tmp_path / "expected")
+
+    @pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])
+    def test_the_same_command_ingests_after_the_first_was_killed(self, tmp_path, how):
+        metadata = upload(tmp_path / "upload")
+        ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+
+        killed(STALLED, metadata, "--out", store, how=how)
+        assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
+        done = command(metadata, store)
+
+        assert (done.returncode, done.stderr) == (0, "")
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_an_ingest_that_cannot_take_its_turn_says_so_and_stores_nothing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        metadata = upload(tmp_path / "upload")
+        expected = ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        (store / SESSION_LOCK).parent.mkdir(parents=True)
+        monkeypatch.setattr(pipeline.audio, "LOCK_WAIT", 0.2)
+
+        with pipeline.audio.exclusive(store / SESSION_LOCK):  # an ingest that is still running
+            assert main([str(metadata), "--out", str(store)]) == 1
+            assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert re.search(
+            r"\.ingest\.lock: another ingest still holds this lock after 0\.2 s", printed.err
+        )
+
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_a_store_that_cannot_lock_a_file_is_refused(self, tmp_path, monkeypatch, capsys):
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+
+        def no_locks(descriptor, **how):
+            raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+
+        monkeypatch.setattr(pipeline.audio, "lock_descriptor", no_locks)
+
+        assert main([str(metadata), "--out", str(store)]) == 1
+        assert re.search(r"\.ingest\.lock: the store needs file locks", capsys.readouterr().err)
+        assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
+
 
 def drop(path):
     def change(metadata):
@@ -250,6 +577,11 @@ REFUSED = [
     ("the audio is not there", put(("tracks", 0, "audio"), "gone.wav"), r"gone\.wav"),
     ("the audio points upward", put(("tracks", 0, "audio"), "../T0001.flac"), r"is not a path"),
     ("both tracks are one file", put(("tracks", 1, "audio"), "T0001.flac"), r"\$\.tracks: both"),
+    (
+        "both tracks are one file under two spellings",
+        put(("tracks", 1, "audio"), "./T0001.flac"),
+        r"\$\.tracks: both",
+    ),
 ]
 
 
