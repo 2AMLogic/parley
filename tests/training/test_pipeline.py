@@ -10,9 +10,22 @@ import yaml
 
 from tests.training.support import CONFIG, corpus, install_register, merged, write_config
 from training.mt import backtranslate, card, data, evaluate, train, vocabulary
-from training.mt.common import MtError, read_json, sha256_file
+from training.mt.common import CHECKPOINT_FORMAT, MtError, read_json, sha256_file
 from training.mt.config import Config, load
+from training.mt.model import TinyTransformer
 from training.mt.translate import Translator
+
+CHECKPOINT_KEYS = {
+    "format",
+    "version",
+    "step",
+    "model_args",
+    "model",
+    "vocabulary_sha256",
+    "config",
+    "sources",
+    "run",
+}
 
 
 def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[Config, Path]:
@@ -34,6 +47,19 @@ def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[
     return config, work
 
 
+def architecture_of(model: TinyTransformer) -> dict:
+    """The architecture a model was built with, read from its modules rather than its arguments."""
+    layer = model.encoder[0]
+    return {
+        "vocab_size": model.embed.num_embeddings,
+        "d_model": model.d_model,
+        "layers": len(model.encoder),
+        "heads": layer.self_attention.heads,
+        "d_ff": layer.feed_forward.layers[0].out_features,
+        "dropout": model.dropout.p,
+    }
+
+
 def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     install_register(tmp_path)
     config, work = run_pipeline(tmp_path)
@@ -41,6 +67,12 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     assert run["steps"] == 5 and run["sources"] == ["europarl"]
     assert run["gpu_hours"] == 0.0 and run["accelerator"] is None
     assert run["best"]["step"] == 5 and (work / "best.pt").is_file()
+    state = torch.load(work / "best.pt", weights_only=True)
+    size = vocabulary.load(work / vocabulary.VOCABULARY_FILE).get_vocab_size()
+    assert set(state) == CHECKPOINT_KEYS and state["version"] == 1
+    assert state["model_args"] == {"vocab_size": size, **config.model}
+    rebuilt, _ = train.load_checkpoint(work / "best.pt")
+    assert architecture_of(rebuilt) == state["model_args"]
     assert run["prepare"]["sources"] == ["europarl"] and run["encode"]["train"]["pairs"] > 0
     assert run["config_file"] == "config.yml"
     metrics = evaluate.evaluate(work / "best.pt", work_dir=work, with_latency=False)
@@ -56,6 +88,50 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     assert text.startswith("# Model card: tiny-en-es\n")
     assert "Europarl" in text and "**chrF:**" in text and "## Known limits" in text
     assert "| tiny-en-es | en → es |" in card.baseline([work])
+
+
+def test_a_non_default_architecture_is_rebuilt_from_its_checkpoint(tmp_path: Path):
+    install_register(tmp_path)
+    settings = {"d_model": 48, "layers": 2, "heads": 3, "d_ff": 80, "dropout": 0.0}
+    _, work = run_pipeline(tmp_path, "wide-en-es", model=settings)
+    size = vocabulary.load(work / vocabulary.VOCABULARY_FILE).get_vocab_size()
+    state = torch.load(work / "best.pt", weights_only=True)
+    assert state["model_args"] == {"vocab_size": size, **settings}
+    rebuilt, reloaded = train.load_checkpoint(work / "best.pt")
+    assert architecture_of(rebuilt) == reloaded["model_args"]
+    translator = Translator.from_checkpoint(work / "best.pt", torch.device("cpu"))
+    assert len(translator(["the house is very big"])) == 1
+
+
+def test_a_checkpoint_from_an_earlier_run_still_loads(tmp_path: Path):
+    arguments = {
+        "vocab_size": 40,
+        "d_model": 16,
+        "layers": 1,
+        "heads": 2,
+        "d_ff": 32,
+        "dropout": 0.0,
+    }
+    trained = TinyTransformer(**arguments)
+    torch.save(
+        {
+            "format": CHECKPOINT_FORMAT,
+            "version": 1,
+            "step": 7,
+            "model_args": arguments,
+            "model": trained.state_dict(),
+            "vocabulary_sha256": "0" * 64,
+            "config": CONFIG,
+            "sources": ["europarl"],
+            "run": {"vocabulary_sha256": "0" * 64, "vocabulary_size": 40},
+        },
+        tmp_path / "best.pt",
+    )
+    model, state = train.load_checkpoint(tmp_path / "best.pt")
+    assert state["step"] == 7 and state["model_args"] == arguments
+    assert architecture_of(model) == arguments
+    for name, tensor in trained.state_dict().items():
+        assert torch.equal(tensor, state["model"][name])
 
 
 def test_the_same_inputs_give_the_same_checkpoint(tmp_path: Path):

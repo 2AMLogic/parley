@@ -182,23 +182,33 @@ def cross_entropy(
     return float(total) / max(count, 1)
 
 
+def model_arguments(config: Config, vocab_size: int) -> dict[str, Any]:
+    """The constructor arguments of the model a run trains on a vocabulary of ``vocab_size``.
+
+    The validated ``model`` section is exactly the architecture ``TinyTransformer`` takes beyond
+    the vocabulary, so one mapping builds the model and is stored in its checkpoints.
+    """
+    return {"vocab_size": vocab_size, **config.model}
+
+
 def save_checkpoint(
-    path: Path, weights: dict[str, torch.Tensor], config: Config, run: dict[str, Any], step: int
+    path: Path,
+    weights: dict[str, torch.Tensor],
+    config: Config,
+    run: dict[str, Any],
+    step: int,
+    model_args: dict[str, Any],
 ) -> dict[str, Any]:
-    """Write ``path`` and return the provenance stored in it."""
-    settings = config.model
+    """Write ``path`` and return the provenance stored in it.
+
+    ``model_args`` is the mapping the run's model was built with, kept so the checkpoint
+    rebuilds that model and no other.
+    """
     state = {
         "format": CHECKPOINT_FORMAT,
         "version": CHECKPOINT_VERSION,
         "step": step,
-        "model_args": {
-            "vocab_size": run["vocabulary_size"],
-            "d_model": settings["d_model"],
-            "layers": settings["layers"],
-            "heads": settings["heads"],
-            "d_ff": settings["d_ff"],
-            "dropout": settings["dropout"],
-        },
+        "model_args": model_args,
         "model": {name: tensor.detach().cpu().clone() for name, tensor in weights.items()},
         "vocabulary_sha256": run["vocabulary_sha256"],
         "config": config.raw,
@@ -252,21 +262,15 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
             f"the encoded development split in {data_dir / 'dev.pt'} has no pairs, so there is no "
             "dev loss to choose a checkpoint by: raise data.dev_fraction or check data/dev.tsv"
         )
-    settings = config.model
     settings_train = config.train
-    model = TinyTransformer(
-        vocab_size=tokenizer.get_vocab_size(),
-        d_model=settings["d_model"],
-        layers=settings["layers"],
-        heads=settings["heads"],
-        d_ff=settings["d_ff"],
-        dropout=settings["dropout"],
-    ).to(device)
+    vocabulary_size = tokenizer.get_vocab_size()
+    model_args = model_arguments(config, vocabulary_size)
+    model = TinyTransformer(**model_args).to(device)
     run_record: dict[str, Any] = {
         "config": config.raw,
         "sources": config.sources,
         "vocabulary_sha256": sha256_file(tokenizer_path),
-        "vocabulary_size": tokenizer.get_vocab_size(),
+        "vocabulary_size": vocabulary_size,
         "parameters": model.parameter_count(),
         "init_from": None,
     }
@@ -370,11 +374,11 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
         if (data_dir / f"{name}.json").is_file():
             run_record[name] = read_json(data_dir / f"{name}.json")
     run_record["last"] = save_checkpoint(
-        work_dir / "last.pt", model.state_dict(), config, run_record, step
+        work_dir / "last.pt", model.state_dict(), config, run_record, step, model_args
     )
     if best_weights is not None:
         run_record["best"] = save_checkpoint(
-            work_dir / "best.pt", best_weights, config, run_record, best_step
+            work_dir / "best.pt", best_weights, config, run_record, best_step, model_args
         )
     write_json(work_dir / "run.json", run_record)
     return run_record
