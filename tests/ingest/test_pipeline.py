@@ -30,6 +30,7 @@ from tests.ingest.support import (
     flags,
     killed,
     no_hard_links,
+    open_files_stay,
     permissions,
     spans,
     umask,
@@ -38,6 +39,10 @@ from tests.ingest.support import (
 from tests.schema.support import EXAMPLE, REPO, read, write
 
 HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
+# Whether the store removes a file that is open. Linux and macOS do, and Windows does not.
+OPEN_FILES = pytest.mark.parametrize(
+    "removable", [True, False], ids=["open files can be removed", "open files stay"]
+)
 ORIGINALS = {T1: "T0001.flac", T2: "T0002.wav"}
 SESSION_LOCK = Path("audio", "SE0001", ".ingest.lock")
 # An ingest that gets as far as storing the first original, inside its turn, and stays there.
@@ -247,7 +252,12 @@ class TestRunningAgain:
             ingest_session(metadata, tmp_path / "store")
         assert stored.read_bytes() == kept
 
-    def test_a_conflict_on_the_second_track_adds_nothing_to_the_store(self, tmp_path):
+    @OPEN_FILES
+    def test_a_conflict_on_the_second_track_adds_nothing_to_the_store(
+        self, tmp_path, monkeypatch, removable
+    ):
+        if not removable:
+            open_files_stay(monkeypatch)
         metadata = upload(tmp_path / "upload")
         store = tmp_path / "store"
         stored = store / "audio" / "SE0001" / T2 / "original.wav"
@@ -287,6 +297,20 @@ class TestRunningAgain:
         expected = ingest_session(metadata, tmp_path / "expected")
         store = tmp_path / "store"
         no_hard_links(monkeypatch)
+
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_a_store_that_keeps_open_files_is_ingested_and_ingested_again(
+        self, tmp_path, monkeypatch
+    ):
+        # Such a store ends up with the files of any other: no lock file is left in it.
+        metadata = upload(tmp_path / "upload")
+        expected = ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        open_files_stay(monkeypatch)
 
         assert ingest_session(metadata, store) == expected
         assert contents(store) == contents(tmp_path / "expected")
@@ -337,10 +361,13 @@ class TestRunningAgain:
         assert stored == dict.fromkeys(stored, permissions(tmp_path / "new"))
         assert permissions(tmp_path / "new") == 0o640
 
+    @OPEN_FILES
     @pytest.mark.parametrize("timeout", [False, True], ids=["publication conflict", "lock timeout"])
     def test_a_standalone_second_track_writer_keeps_the_refused_pair_out(
-        self, tmp_path, monkeypatch, timeout
+        self, tmp_path, monkeypatch, timeout, removable
     ):
+        if not removable:
+            open_files_stay(monkeypatch)
         winner = upload(tmp_path / "winner")
         contender = upload(
             tmp_path / "contender",

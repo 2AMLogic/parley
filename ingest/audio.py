@@ -145,6 +145,34 @@ def _take(path: Path) -> int | None:
     return descriptor if held else None
 
 
+def _let_go(path: Path, descriptor: int) -> None:
+    """Remove the lock file ``path`` and close ``descriptor``, which ends the lock held on it.
+
+    The file goes while the lock is still held, so that it cannot be a later holder's file.
+    A store that keeps a file for as long as it is open, as Windows does, refuses that. There
+    the file is closed first and removed by name after. Such a store refuses this too while
+    another run has the file open, which a run does from before it takes the lock until it
+    lets go, so the file of a run that holds the lock by then stays where it is.
+    """
+    refused = False
+    try:
+        if _is_at(path, descriptor):
+            try:
+                path.unlink()
+            except PermissionError:
+                refused = True
+    except OSError:
+        pass  # a file that cannot be removed stays, and holds nothing
+    finally:
+        os.close(descriptor)
+    if refused:
+        # Still refused: another run has the file open, to take the lock or to see that it
+        # is held. The file is that run's to remove if it takes the lock, and holds nothing
+        # if it does not.
+        with suppress(OSError):
+            path.unlink()
+
+
 @contextmanager
 def exclusive(path: Path, wait: float | None = None) -> Iterator[None]:
     """Hold the lock file ``path`` for the block, so that one run at a time is inside it.
@@ -152,7 +180,7 @@ def exclusive(path: Path, wait: float | None = None) -> Iterator[None]:
     The lock is the operating system's lock on the open file, not the presence of the file. It
     ends with the process that holds it, however that process ends, so a run that was killed
     holds nothing: the file it left is taken like a new one. A holder removes the file as it
-    lets go, while it still holds the lock.
+    lets go, without removing the file of the run that holds the lock next.
 
     A run waits ``wait`` seconds for its turn, ``LOCK_WAIT`` unless given, and then raises
     rather than wait on.
@@ -169,12 +197,7 @@ def exclusive(path: Path, wait: float | None = None) -> Iterator[None]:
     try:
         yield
     finally:
-        try:
-            with suppress(OSError):  # a file that cannot be removed stays, and holds nothing
-                if _is_at(path, descriptor):
-                    path.unlink()
-        finally:
-            os.close(descriptor)
+        _let_go(path, descriptor)
 
 
 _NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # fails where a file already is

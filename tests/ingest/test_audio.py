@@ -3,6 +3,7 @@
 import errno
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from threading import Event
 
 import numpy as np
@@ -10,9 +11,13 @@ import pytest
 import soundfile as sf
 
 from ingest import audio
-from tests.ingest.support import killed, no_hard_links, permissions, umask
+from tests.ingest.support import killed, no_hard_links, open_files_stay, permissions, umask
 
 HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
+# Whether the store removes a file that is open. Linux and macOS do, and Windows does not.
+OPEN_FILES = pytest.mark.parametrize(
+    "removable", [True, False], ids=["open files can be removed", "open files stay"]
+)
 # A process that takes a lock file and keeps it until it is killed.
 HOLDING = """
 import sys, time
@@ -317,14 +322,22 @@ class TestStoreOriginal:
 class TestExclusive:
     """One run at a time is inside a lock, and a run that died is not counted as one."""
 
-    def test_the_lock_file_is_there_only_while_the_lock_is_held(self, tmp_path):
+    @OPEN_FILES
+    def test_the_lock_file_is_there_only_while_the_lock_is_held(
+        self, tmp_path, monkeypatch, removable
+    ):
+        if not removable:
+            open_files_stay(monkeypatch)
         lock = tmp_path / ".original.lock"
 
         with audio.exclusive(lock):
             assert lock.exists()
         assert not lock.exists()
 
-    def test_a_run_waits_for_the_one_before_it(self, tmp_path, monkeypatch):
+    @OPEN_FILES
+    def test_a_run_waits_for_the_one_before_it(self, tmp_path, monkeypatch, removable):
+        if not removable:
+            open_files_stay(monkeypatch)
         lock = tmp_path / ".original.lock"
         take = audio.lock_descriptor
         waiting = Event()
@@ -367,12 +380,79 @@ class TestExclusive:
                 pass
         assert not lock.exists()
 
-    def test_a_file_left_behind_holds_nothing(self, tmp_path):
+    @OPEN_FILES
+    def test_a_file_left_behind_holds_nothing(self, tmp_path, monkeypatch, removable):
+        if not removable:
+            open_files_stay(monkeypatch)
         lock = tmp_path / ".original.lock"
         lock.write_bytes(b"")
 
         with audio.exclusive(lock, wait=0):
             assert lock.exists()
+        assert not lock.exists()
+
+    @OPEN_FILES
+    def test_a_run_letting_go_leaves_the_lock_file_of_the_next_run(
+        self, tmp_path, monkeypatch, removable
+    ):
+        # The next run takes the lock in the moment the first closes its file, before the
+        # first is done letting go. What the first does then must not remove the next one's
+        # file: a third run would make a new one and be inside at the same time.
+        if not removable:
+            open_files_stay(monkeypatch)
+        lock = tmp_path / ".original.lock"
+        close = os.close
+        following = ExitStack()
+        got_in = []
+
+        def next_run_gets_in(descriptor):
+            close(descriptor)
+            if not got_in:
+                got_in.append(True)
+                following.enter_context(audio.exclusive(lock, wait=0))
+
+        with following:
+            with audio.exclusive(lock):
+                monkeypatch.setattr(os, "close", next_run_gets_in)
+            assert got_in
+            assert lock.exists()
+            with (
+                pytest.raises(audio.AudioError, match="another ingest still"),
+                audio.exclusive(lock, wait=0),
+            ):
+                pass
+            assert lock.exists()
+        assert not lock.exists()
+
+    @OPEN_FILES
+    def test_a_lock_let_go_while_another_run_looks_at_it_is_free(
+        self, tmp_path, monkeypatch, removable
+    ):
+        # A run finds the lock held and gives up. The holder lets go while that run still has
+        # the lock file open, which is when a store that keeps open files will not remove it.
+        if not removable:
+            open_files_stay(monkeypatch)
+        lock = tmp_path / ".original.lock"
+        take = audio.lock_descriptor
+        holder = ExitStack()
+
+        def let_go_during_the_look(descriptor, **how):
+            taken = take(descriptor, **how)
+            if not taken:
+                holder.close()
+            return taken
+
+        with holder:
+            holder.enter_context(audio.exclusive(lock))
+            monkeypatch.setattr(audio, "lock_descriptor", let_go_during_the_look)
+            with (
+                pytest.raises(audio.AudioError, match="another ingest still"),
+                audio.exclusive(lock, wait=0),
+            ):
+                pass
+
+        with audio.exclusive(lock, wait=0):  # whatever is there holds nothing
+            pass
         assert not lock.exists()
 
     @pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])

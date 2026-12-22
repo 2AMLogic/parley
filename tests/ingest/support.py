@@ -111,6 +111,43 @@ def no_hard_links(monkeypatch):
     return refuse
 
 
+def open_files_stay(monkeypatch):
+    """Refuse to remove a file while this process has it open, the way Windows refuses.
+
+    It knows the descriptors ``os.open`` returned, which is how ingest opens its lock files,
+    and it refuses ``Path.unlink``, which is how ingest removes a file.
+    """
+    descriptors = set()
+    open_, close, unlink = os.open, os.close, Path.unlink
+
+    def opening(*args, **kwargs):
+        descriptor = open_(*args, **kwargs)
+        descriptors.add(descriptor)
+        return descriptor
+
+    def closing(descriptor):
+        descriptors.discard(descriptor)
+        close(descriptor)
+
+    def is_open(path):
+        for descriptor in tuple(descriptors):
+            try:
+                if os.path.samestat(os.fstat(descriptor), os.stat(path)):
+                    return True
+            except OSError:  # the file is gone, or the descriptor was closed some other way
+                continue
+        return False
+
+    def removing(path, missing_ok=False):
+        if is_open(path):
+            raise PermissionError(errno.EACCES, "the file is open in a process", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "close", closing)
+    monkeypatch.setattr(Path, "unlink", removing)
+
+
 def killed(script, *arguments, how):
     """Run ``script`` in another Python process and end it with ``how`` once it prints a line.
 

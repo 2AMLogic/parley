@@ -106,13 +106,17 @@ decoding step in front of ingest.
   `audio/<session>/.ingest.lock`. Before publishing either original, it takes the `.original.lock` beside
   each original it needs to add and checks again for conflicts. A standalone track writer takes the same
   track lock. Ingest releases these locks after publishing the originals and removes each lock file as it
-  lets go. The lock belongs to the running process, not to the file: the operating system ends it
-  when the process ends, whether it finished, was interrupted or was killed. A lock file found after a kill or
-  a crash therefore holds nothing and never needs deleting by hand. The next ingest that takes that lock
-  removes the file. A killed ingest can also leave the copy it was making of an upload, a hidden file ending
-  in `.part` beside the original. Nothing reads it, and it can be deleted once no ingest of the session is
-  running. An ingest that finds another one still running waits up to 60 seconds for its turn. Then it stops
-  with a message that names the lock file, having stored nothing. Run it again when the other has finished.
+  lets go, whether it stored the session or refused it. On a store that does not remove a file while it is
+  open, as on Windows, ingest closes the lock file first and removes it after. Such a store keeps the file
+  while another ingest has it open. It is then the lock file of that ingest or, if that ingest was only
+  finding the lock held as its wait ran out, a file left behind. The lock belongs to the running process,
+  not to the file: the operating system ends it when the process ends, whether it finished, was interrupted
+  or was killed. A lock file found after a kill or a crash, or left behind that way, therefore holds nothing
+  and never needs deleting by hand. The next ingest that takes that lock removes the file. A killed ingest
+  can also leave the copy it was making of an upload, a hidden file ending in `.part` beside the original.
+  Nothing reads it, and it can be deleted once no ingest of the session is running. An ingest that finds
+  another one still running waits up to 60 seconds for its turn. Then it stops with a message that names
+  the lock file, having stored nothing. Run it again when the other has finished.
 - **The store is an ordinary directory.** Every stored file, the originals included, has the permissions a new
   file gets from the umask ingest runs with, so an account that can read a result can read the audio it names.
   Ingest publishes a verified original with a hard link or an atomic rename that refuses an occupied name.
