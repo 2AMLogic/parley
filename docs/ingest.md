@@ -17,7 +17,7 @@ storage and loading the result into the site belong to other parts of the projec
 From the repository root:
 
 ```sh
-python -m pip install --group ingest .        # the package, and numpy, scipy and soundfile
+python -m pip install --group ingest .        # the package and its ingest dependencies
 python -m ingest path/to/upload.json --out path/to/store
 ```
 
@@ -100,7 +100,8 @@ decoding step in front of ingest.
 - **Running ingest again on the same upload gives the same result.** If the store already holds a different
   original for a track, in the same format or another, ingest stops before writing anything, rather than replace
   it or keep a second one. An original is put in place whole and never over one that is there, and a run reports
-  an original only after reading back what the store holds.
+  an original only after reading back what the store holds. Concurrent ingests for one session take turns
+  checking and storing both tracks and writing the result. Different sessions can be stored at the same time.
 
 Audio never goes into git (`CLAUDE.md` rule 4). The store is a directory outside the repository.
 

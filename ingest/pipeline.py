@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from filelock import SoftFileLock
+
 from ingest import audio, quality, vad
 from sources.datafiles import DataFileError, read_documents
 
@@ -274,36 +276,39 @@ def ingest_session(metadata: Path, out: Path) -> dict[str, Any]:
         }
         for analysed in (first, second)
     }
-    try:
-        records = _store(upload.session, (first, second), out)
-    except audio.AudioError as error:
-        raise IngestError(str(error)) from error
-
-    result = {
-        "ingest_version": VERSION,
-        "session": upload.session,
-        "licence": upload.licence,
-        "tracks": records,
-        "segments": [
-            {
-                "id": segment_id(number),
-                "track": track.id,
-                "speaker": track.speaker,
-                "language": track.language,
-                "start": start,
-                "end": end,
-            }
-            for number, (_, _, track, start, end) in enumerate(spans, start=1)
-        ],
-        "qc": {
-            "status": "needs-review" if any(c["flags"] for c in checks.values()) else "clean",
-            "tracks": checks,
-            "thresholds": quality.thresholds(),
-        },
-    }
-    path = result_path(out, upload.session)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    # One writer per session, from the two-original preflight through the saved result.
+    session_dir = out / AUDIO / upload.session
+    session_dir.mkdir(parents=True, exist_ok=True)
+    with SoftFileLock(session_dir / ".ingest.lock"):
+        try:
+            records = _store(upload.session, (first, second), out)
+        except audio.AudioError as error:
+            raise IngestError(str(error)) from error
+        result = {
+            "ingest_version": VERSION,
+            "session": upload.session,
+            "licence": upload.licence,
+            "tracks": records,
+            "segments": [
+                {
+                    "id": segment_id(number),
+                    "track": track.id,
+                    "speaker": track.speaker,
+                    "language": track.language,
+                    "start": start,
+                    "end": end,
+                }
+                for number, (_, _, track, start, end) in enumerate(spans, start=1)
+            ],
+            "qc": {
+                "status": "needs-review" if any(c["flags"] for c in checks.values()) else "clean",
+                "tracks": checks,
+                "thresholds": quality.thresholds(),
+            },
+        }
+        path = result_path(out, upload.session)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return result
 
 

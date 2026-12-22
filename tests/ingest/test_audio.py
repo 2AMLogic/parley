@@ -108,6 +108,27 @@ class TestStoreOriginal:
             audio.store_original(tmp_path / "upload.wav", tmp_path / "original.wav")
         assert (tmp_path / "original.wav").read_bytes() == b"the first upload"
 
+    def test_reuse_compares_the_stored_file_to_the_digest_it_would_return(
+        self, tmp_path, monkeypatch
+    ):
+        source = tmp_path / "upload.wav"
+        destination = tmp_path / "original.wav"
+        sf.write(source, [0.1, -0.1], 16000)
+        sf.write(destination, [0.2, -0.2], 16000)
+        stored = destination.read_bytes()
+        real_hash = audio.sha256
+
+        def replace_after_hash(path):
+            digest = real_hash(path)
+            if path == source:
+                source.write_bytes(stored)
+            return digest
+
+        monkeypatch.setattr(audio, "sha256", replace_after_hash)
+        with pytest.raises(audio.AudioError, match="already holds a different original"):
+            audio.store_original(source, destination)
+        assert destination.read_bytes() == stored
+
     def test_one_in_another_container_is_a_different_original(self, tmp_path):
         (tmp_path / "kept").mkdir()
         (tmp_path / "kept" / "original.flac").write_bytes(b"the first upload")
@@ -117,20 +138,24 @@ class TestStoreOriginal:
             audio.store_original(tmp_path / "upload.wav", tmp_path / "kept" / "original.wav")
         assert [path.name for path in (tmp_path / "kept").iterdir()] == ["original.flac"]
 
+    @pytest.mark.parametrize("extension", [".wav", ".flac"])
     @pytest.mark.parametrize("step", ["check_original", "shutil.copyfile"])
     @pytest.mark.parametrize("other", [b"another upload", b"one upload"], ids=["differs", "same"])
     def test_a_result_is_the_stored_original_when_two_runs_store_at_once(
-        self, tmp_path, monkeypatch, step, other
+        self, tmp_path, monkeypatch, step, other, extension
     ):
         # A second run stores its upload while the first is at ``step``: after the first has
         # found the track free, or as it starts to copy.
         (tmp_path / "first.wav").write_bytes(b"one upload")
         (tmp_path / "second.wav").write_bytes(other)
         destination = tmp_path / "kept" / "original.wav"
+        second_destination = destination.with_suffix(extension)
+        reusable = other == b"one upload" and destination == second_destination
         returned = {}
 
         def store(name):
-            returned[name] = audio.store_original(tmp_path / name, destination)
+            path = destination if name == "first.wav" else second_destination
+            returned[name] = audio.store_original(tmp_path / name, path)
 
         owner, _, attribute = step.rpartition(".")
         target = getattr(audio, owner) if owner else audio
@@ -149,15 +174,13 @@ class TestStoreOriginal:
             return None
 
         monkeypatch.setattr(target, attribute, overlapping)
-        if other == b"one upload":
+        if reusable:
             store("first.wav")
         else:
             with pytest.raises(audio.AudioError, match="already holds a different original"):
                 store("first.wav")
 
-        assert returned.keys() == (
-            {"first.wav", "second.wav"} if other == b"one upload" else {"second.wav"}
-        )
-        assert set(returned.values()) == {audio.sha256(destination)}
-        assert destination.read_bytes() == other
-        assert [path.name for path in destination.parent.iterdir()] == ["original.wav"]
+        assert returned.keys() == ({"first.wav", "second.wav"} if reusable else {"second.wav"})
+        assert set(returned.values()) == {audio.sha256(second_destination)}
+        assert second_destination.read_bytes() == other
+        assert list(destination.parent.iterdir()) == [second_destination]

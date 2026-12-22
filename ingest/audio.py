@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from filelock import SoftFileLock
 from scipy.signal import resample_poly
 
 RATE = 16000  # samples per second of every normalised copy
@@ -92,8 +93,8 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def check_original(source: Path, destination: Path) -> None:
-    """Raise unless the track of ``destination`` holds no original, or only ``source`` there.
+def check_original(source: Path, destination: Path, digest: str | None = None) -> bool:
+    """Return whether the original exists. Raise if its container or digest differs.
 
     A track keeps one original, whatever its container: one stored beside ``destination``
     under another extension is a different original, as one with other bytes is.
@@ -101,12 +102,15 @@ def check_original(source: Path, destination: Path) -> None:
     Call it for every track of a session before ``store_original`` for any of them: a
     stored original that differs then stops the run before anything of the session is written.
     """
-    stored = set(destination.parent.glob(f"{glob.escape(destination.stem)}.*"))
-    if destination.exists():
-        stored.add(destination)
-    for original in sorted(stored):
-        if original != destination or sha256(original) != sha256(source):
+    for original in destination.parent.glob(f"{glob.escape(destination.stem)}.*"):
+        if original != destination:
             raise AudioError(f"{original}: already holds a different original than {source}")
+    if not destination.exists():
+        return False
+    expected = sha256(source) if digest is None else digest
+    if sha256(destination) != expected:
+        raise AudioError(f"{destination}: already holds a different original than {source}")
+    return True
 
 
 def store_original(source: Path, destination: Path) -> str:
@@ -121,21 +125,25 @@ def store_original(source: Path, destination: Path) -> str:
     is ``source``.
     """
     digest = sha256(source)
-    if not destination.exists():
-        check_original(source, destination)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        handle, name = tempfile.mkstemp(dir=destination.parent, prefix=".", suffix=".part")
-        os.close(handle)
-        copy = Path(name)
-        try:
-            shutil.copyfile(source, copy)
-            if sha256(copy) != digest:
-                raise AudioError(f"{destination}: the stored copy differs from {source}")
-            # A link is made only if nothing has the name, so it cannot replace what
-            # another run stored since the check above.
+    if check_original(source, destination, digest):
+        return digest
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=destination.parent, prefix=".", suffix=".part")
+    os.close(handle)
+    copy = Path(name)
+    try:
+        shutil.copyfile(source, copy)
+        if sha256(copy) != digest:
+            raise AudioError(f"{destination}: the stored copy differs from {source}")
+        # Standalone writers of original.wav and original.flac share this lock too.
+        with SoftFileLock(destination.parent / f".{destination.stem}.lock"):
+            if check_original(source, destination, digest):
+                return digest
             with contextlib.suppress(FileExistsError):
                 os.link(copy, destination)
-        finally:
-            copy.unlink()
-    check_original(source, destination)
+            if sha256(destination) != digest:
+                raise AudioError(f"{destination}: already holds a different original than {source}")
+    finally:
+        copy.unlink()
     return digest

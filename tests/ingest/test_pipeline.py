@@ -6,10 +6,13 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 import soundfile as sf
+from filelock import SoftFileLock
 
 from ingest import pipeline
 from ingest.pipeline import IngestError, ingest_session, main
@@ -257,6 +260,53 @@ class TestRunningAgain:
         with pytest.raises(IngestError, match=r"T0002.original\.wav: already holds a different"):
             ingest_session(again, store)
         assert contents(store) == before
+
+    def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch):
+        winner = upload(tmp_path / "winner")
+
+        def different_pair(metadata):
+            metadata["tracks"][0]["id"] = "T0003"
+            metadata["tracks"][1]["audio"] = "other.flac"
+
+        contender = upload(tmp_path / "contender", change=different_pair)
+        sf.write(contender.parent / "other.flac", [0.1, -0.1] * 8000, 16000)
+        expected_store = tmp_path / "expected"
+        expected = ingest_session(winner, expected_store)
+        store = tmp_path / "shared"
+        publishing = Event()
+        resume = Event()
+        real_link = pipeline.audio.os.link
+
+        def pause_before_second_original(source, destination):
+            if destination.name == "original.wav":
+                publishing.set()
+                assert resume.wait(10)
+            return real_link(source, destination)
+
+        monkeypatch.setattr(pipeline.audio.os, "link", pause_before_second_original)
+        # Release the first writer when the contender hits its lock, or when an
+        # uncoordinated contender finishes. Neither order depends on a sleep.
+        acquire = SoftFileLock.acquire
+
+        def observe_contention(lock, *args, **kwargs):
+            if publishing.is_set() and Path(lock.lock_file).exists():
+                resume.set()
+            return acquire(lock, *args, **kwargs)
+
+        monkeypatch.setattr(SoftFileLock, "acquire", observe_contention)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(ingest_session, winner, store)
+            try:
+                assert publishing.wait(10)
+                with pytest.raises(IngestError, match=r"T0002.original\.wav: already holds"):
+                    ingest_session(contender, store)
+            finally:
+                resume.set()
+            assert first.result() == expected
+
+        assert contents(store) == contents(expected_store)
+        assert ingest_session(winner, store) == expected
+        assert contents(store) == contents(expected_store)
 
 
 def drop(path):
