@@ -12,6 +12,7 @@ from tests.screening.support import (
     session,
     texts,
     write_fills,
+    write_json,
     write_release,
 )
 
@@ -261,3 +262,17 @@ class TestScreenRelease:
         )
 
         assert len(problems) == 1 and "SE0001.json" in problems[0]
+
+    def test_a_segment_without_its_text_is_a_problem_and_is_not_screened(self, tmp_path):
+        originals = write_release(tmp_path / "originals", [session()])
+        broken = changed(session(), (("segments", 1), {"id": "SG0002", "track": "T0002"}))
+        write_json(originals / "sessions" / "SE0001.json", broken)
+
+        problems = screen_release(
+            originals, tmp_path / "state", write_fills(tmp_path, {"SE0001": kept()})
+        )
+
+        assert problems == [
+            f"{originals / 'sessions' / 'SE0001.json'}: is not the session record of SE0001"
+        ]
+        assert not (tmp_path / "state" / "SE0001.json").exists()

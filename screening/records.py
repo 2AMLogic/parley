@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from screening.state import FIELDS
 from sources.datafiles import DataFileError, read_documents
 
 MANIFEST = "manifest.json"
@@ -40,22 +41,47 @@ def read_manifest(release: Path) -> tuple[dict[str, Any] | None, str | None]:
     return document, None
 
 
+def _is_session(record: Any, sid: str) -> bool:
+    """Whether ``record`` is a session record of ``sid`` with every field screening reads."""
+    if not isinstance(record, dict) or record.get("id") != sid:
+        return False
+    try:
+        for segment in record["segments"]:
+            if not (
+                isinstance(segment["id"], str)
+                and isinstance(segment["track"], str)
+                and _number(segment["start"])
+                and _number(segment["end"])
+                and all(isinstance(segment[name]["text"], str) for name in FIELDS)
+            ):
+                return False
+        return all(
+            isinstance(track["id"], str)
+            and isinstance(track["audio"], str)
+            and _number(track["sample_rate"])
+            and _number(track["duration"])
+            for track in record["tracks"]
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def session_records(
     release: Path, manifest: dict[str, Any]
 ) -> Iterator[tuple[str, dict[str, Any] | None, str | None]]:
     """``(id, record, problem)`` for each session the manifest lists, in its order.
 
-    A record that cannot be read, or that is not a session record, comes back as ``None`` with a
-    problem naming it.
+    A record that cannot be read, or that is not a session record with the fields screening reads,
+    comes back as ``None`` with a problem naming it.
     """
     for item in manifest["items"]:
         path = Path(release) / item["path"]
         record, problem = read_record(path)
-        if record is not None and (
-            not isinstance(record, dict)
-            or record.get("id") != item["id"]
-            or not isinstance(record.get("segments"), list)
-        ):
+        if record is not None and not _is_session(record, item["id"]):
             problem = f"{path}: is not the session record of {item['id']}"
             record = None
         yield item["id"], record, problem

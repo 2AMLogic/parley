@@ -86,6 +86,10 @@ record holds:
 It never holds the matched text, a transcript, or anything from the audio. `list` reads the text at
 the offsets from the originals when it shows a flag.
 
+The `review` status of a transcript or translation says that a second person checked the words. The
+screen does not read it: a reviewed text is screened like any other, and a reviewed text with an open
+flag does not pass the check.
+
 ## The other track
 
 Each track of a session is recorded on its own device and has its own time
