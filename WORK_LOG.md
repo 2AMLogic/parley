@@ -12,6 +12,19 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #68**: refactor: remove the translation loader's second source check
+- **PR #65**: fix: read utterance lists line by line to keep Unicode separators
+- **PR #66**: chore: lint every Python package in one pinned Ruff CI job
+- **PR #62**: feat: fine-tune the Spanish speech model with a new CTC head
+- **PR #55**: refactor: reuse the licence gate's source check in the ASR loader
+- **PR #50**: feat: add ingest pipeline with audio checks and speech segmentation
+- **Issue #64** (closed): Remove the translation loader's second source acceptance check
+- **Issue #69** (closed): ASR prepare readers still split source transcripts with splitlines()
+- **Issue #56** (closed): Read ASR manifests one line at a time to preserve Unicode transcripts
+- **Issue #63** (closed): Lint Python in one CI job with one Ruff pin
+- **Issue #61** (closed): Start the Spanish speech model from the accepted wav2vec2-base checkpoint
+- **Issue #43** (closed): Share source acceptance checks between ASR and the licence gate
+- **Issue #7** (closed): Ingest pipeline: audio checks and segmentation
 - **PR #49**: test: assert the field of an empty value, not jsonschema's wording
 - **PR #45**: fix: report unreadable record files once in the schema check
 - **PR #42**: feat: add cue card format, validator, detail fills and preview
