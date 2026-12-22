@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,14 @@ from screening.state import FIELDS
 from sources.datafiles import DataFileError, read_documents
 
 MANIFEST = "manifest.json"
+
+
+def _relative_path(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and not (Path(value).is_absolute() or ".." in Path(value).parts)
+    )
 
 
 def read_record(path: Path) -> tuple[Any, str | None]:
@@ -34,10 +43,13 @@ def read_manifest(release: Path) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(items, list) or not all(
         isinstance(item, dict)
         and isinstance(item.get("id"), str)
-        and isinstance(item.get("path"), str)
+        and re.fullmatch(r"SE[0-9]{4}", item["id"])
+        and _relative_path(item.get("path"))
         for item in items
     ):
         return None, f"{Path(release) / MANIFEST}: items must list sessions by id and path"
+    if len({item["id"] for item in items}) != len(items):
+        return None, f"{Path(release) / MANIFEST}: duplicate session id"
     return document, None
 
 
@@ -57,7 +69,7 @@ def _is_session(record: Any, sid: str) -> bool:
                 return False
         return all(
             isinstance(track["id"], str)
-            and isinstance(track["audio"], str)
+            and _relative_path(track["audio"])
             and _number(track["sample_rate"])
             and _number(track["duration"])
             for track in record["tracks"]
@@ -70,6 +82,13 @@ def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def read_session(path: Path, sid: str) -> tuple[dict[str, Any] | None, str | None]:
+    record, problem = read_record(path)
+    if not problem and not _is_session(record, sid):
+        return None, f"{path}: is not the session record of {sid}"
+    return record, problem
+
+
 def session_records(
     release: Path, manifest: dict[str, Any]
 ) -> Iterator[tuple[str, dict[str, Any] | None, str | None]]:
@@ -80,8 +99,5 @@ def session_records(
     """
     for item in manifest["items"]:
         path = Path(release) / item["path"]
-        record, problem = read_record(path)
-        if record is not None and not _is_session(record, item["id"]):
-            problem = f"{path}: is not the session record of {item['id']}"
-            record = None
+        record, problem = read_session(path, item["id"])
         yield item["id"], record, problem

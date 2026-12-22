@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from schema.check import check_manifests
 from screening.apply import MASK, apply_release
@@ -76,14 +77,7 @@ class TestMask:
 
         assert problems == []
         segment = read_json(at(candidate, ("sessions", "SE0001.json")))["segments"][0]
-        assert (
-            segment["transcript"]["text"]
-            == "Hi, I'm Ethan Salazar. Call me at [redacted] if you need me."
-        )
-        assert (
-            segment["translation"]["text"]
-            == "Hola, soy Ethan Salazar. Llámame al [redacted] si me necesitas."
-        )
+        assert segment["transcript"]["text"] == segment["translation"]["text"] == MASK
         for parts, interval in ((OWN, OWN_SPAN), (OTHER, OTHER_SPAN)):
             out, rate = read_audio(at(candidate, parts))
             orig, _ = read_audio(at(originals, parts))
@@ -227,3 +221,19 @@ class TestApply:
         problems = apply_release(originals, tmp_path / "state", tmp_path / "candidate")
 
         assert len(problems) == 1 and "T0001.flac" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "destination", ["originals", "originals/out", ".", "state/out", "alias/out"]
+)
+def test_output_must_be_disjoint_before_any_write(tmp_path, destination):
+    originals, states, _, _ = build(
+        tmp_path, session(), decide=lambda s: resolve(s, MASKED, partner=PICKUP)
+    )
+    (tmp_path / "alias").symlink_to(originals, target_is_directory=True)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    assert "disjoint" in apply_release(originals, states, tmp_path / destination)[0]
+
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    assert not (originals / "out").exists()

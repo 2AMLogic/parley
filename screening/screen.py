@@ -76,6 +76,7 @@ def screen_session(
     state = SessionState(
         session=sid,
         screened_at=screened_at or now(),
+        exclusion=previous.excluded if previous else None,
         fill=fill,
         fill_problem=None if kept else fill_problem or "the saved fill is unavailable",
     )
@@ -134,8 +135,8 @@ def screen_release(
         try:
             previous = load_state(path) if path.is_file() else None
         except StateError as error:
-            previous = None
-            problems.append(f"{path}: {error}; screening afresh")
+            problems.append(f"{path}: {error}")
+            continue
         state = screen_session(record, kept, previous, fill_problem=fill_problem)
         save_state(state, path)
     return problems

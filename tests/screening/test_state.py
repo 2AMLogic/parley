@@ -10,6 +10,7 @@ from screening.state import (
     MASKED,
     NO_PICKUP,
     OFFSET,
+    Exclusion,
     Flag,
     Partner,
     SessionState,
@@ -45,7 +46,7 @@ def state(*flags, partners=None):
     return SessionState(
         "SE0001",
         STAMP,
-        {"SG0001": {"transcript": digest("x")}},
+        {"SG0001": {"transcript": digest("private field text")}},
         list(flags),
         "abc",
         None,
@@ -85,17 +86,17 @@ class TestRecord:
         loaded = load_state(path)
 
         assert loaded == original
-        assert read_json(path)["version"] == 1
-        assert "x" not in path.read_text(encoding="utf-8")  # the digested text is not written out
+        assert read_json(path)["version"] == 2
+        assert "private field text" not in path.read_text(encoding="utf-8")
 
     def test_a_file_of_another_session_is_refused(self, tmp_path):
-        with pytest.raises(StateError, match="not a version 1 review record"):
+        with pytest.raises(StateError, match="wrong session"):
             load_state(write_json(tmp_path / "SE0002.json", to_json(state())))
 
     @pytest.mark.parametrize(
         "breaks",
         [
-            lambda data: data.update(version=2),
+            lambda data: data.update(version=3),
             lambda data: data["flags"][0].update(disposition="forgotten"),
             lambda data: data["flags"][0].update(id="SE0001/SG0002/transcript#0"),
             lambda data: data["partners"].update(SG0001={"mode": "maybe"}),
@@ -147,7 +148,9 @@ class TestUnresolved:
             flag(disposition=disposition), partners={"SG0001": Partner(mode, "R0007", STAMP)}
         )
 
-        assert resolved.unresolved() == []
+        assert resolved.unresolved({}) == []
+        if mode != NO_PICKUP:
+            assert "not been verified" in resolved.unresolved()[0][1]
 
     def test_a_dropped_segment_resolves_its_other_flags(self):
         dropped = state(
@@ -166,7 +169,7 @@ class TestUnresolved:
             flag(disposition=EXCLUDED), flag("name"), flag("email", MASKED, segment="SG0002")
         )
 
-        assert excluded.excluded == flag(disposition=EXCLUDED)
+        assert excluded.excluded == Exclusion(None, None)
         assert excluded.unresolved() == []
 
 

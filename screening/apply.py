@@ -35,8 +35,7 @@ class Plan:
 def plan_session(session: dict[str, Any], state: SessionState) -> Plan | None:
     """The plan for ``session`` under the dispositions in ``state``, or ``None`` to leave it out.
 
-    A mask on one text hides its spans there. The other text of the segment hides its own masked
-    spans, or the whole text when it has none, since the same words cannot be located in it.
+    Each mask hides its entire counterpart field because review records have no word alignment.
     """
     if state.excluded:
         return None
@@ -46,14 +45,22 @@ def plan_session(session: dict[str, Any], state: SessionState) -> Plan | None:
         masked = {name: [(f.start, f.end) for f in state.masked(sid, name)] for name in FIELDS}
         if not masked["transcript"] and not masked["translation"]:
             continue
-        if not masked["transcript"]:
-            masked["transcript"] = None
-        elif not masked["translation"]:
-            masked["translation"] = None
-        plan.masks[sid] = masked
+        plan.masks[sid] = {
+            "transcript": None if masked["translation"] else masked["transcript"],
+            "translation": None if masked["transcript"] else masked["translation"],
+        }
     touched = plan.dropped | set(plan.masks)
     plan.partners = {sid: state.partners[sid] for sid in touched if sid in state.partners}
     return plan
+
+
+def plan_problems(record: dict[str, Any], plan: Plan, interval_errors: dict[str, str]) -> list[str]:
+    """Reasons the recording cannot be rendered under this plan."""
+    sid = record["id"]
+    problems = [f"{sid}/{segment}: {why}" for segment, why in interval_errors.items()]
+    if all(seg["id"] in plan.dropped for seg in record["segments"]):
+        problems.append(f"{sid}: dropping every segment leaves no publishable session")
+    return problems
 
 
 def audio_spans(session: dict[str, Any], plan: Plan) -> dict[str, Spans]:
@@ -170,8 +177,14 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     manifest, problem = read_manifest(originals)
     if problem:
         return [problem]
-    originals, out = Path(originals), Path(out)
-    out.mkdir(parents=True, exist_ok=True)
+    originals, out = Path(originals).resolve(), Path(out).resolve()
+    for private in (originals, Path(state_dir).resolve()):
+        if out.is_relative_to(private) or private.is_relative_to(out):
+            return [f"{out}: output must be disjoint from the originals and review records"]
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError:
+        return [f"{out}: output already exists; choose a fresh directory"]
     problems, items = [], []
     for item, (sid, record, problem) in zip(
         manifest["items"], session_records(originals, manifest), strict=True
@@ -190,6 +203,11 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
         plan = plan_session(record, state) if state else Plan()
         if plan is None:
             continue
+        if state:
+            intervals = audio.interval_problems(originals, record, state)
+            if errors := plan_problems(record, plan, intervals):
+                problems.extend(errors)
+                continue
         found = _write_session(originals, out, item, record, plan)
         if found:
             problems += found

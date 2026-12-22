@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,11 +17,13 @@ from screening.screen import screen_release
 from screening.state import (
     DISPOSITIONS,
     DROPPED,
+    EXCLUDED,
     INTERVAL,
     MASKED,
     NO_PICKUP,
     OFFSET,
     REVIEWER_CODE,
+    Exclusion,
     Flag,
     Partner,
     SessionState,
@@ -110,8 +114,15 @@ def _list(args: argparse.Namespace) -> int:
         if state is None:
             lines.append(f"{sid}: {problem}")
             continue
-        unresolved = dict((flag.id, why) for flag, why in state.unresolved())
-        if state.fill is None:
+        intervals = None
+        if sid in records and state.partners and not state.excluded:
+            from screening.audio import interval_problems
+
+            intervals = interval_problems(args.originals, records[sid], state)
+        unresolved = {flag.id: why for flag, why in state.unresolved(intervals)}
+        if state.excluded:
+            lines.append(f"{sid}  excluded by {state.excluded.by} at {state.excluded.at}")
+        elif state.fill is None:
             lines.append(f"{sid}  PENDING: names were not screened: {state.fill_problem}")
         else:
             lines.append(
@@ -133,18 +144,22 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _resolve(args: argparse.Namespace) -> int:
-    try:
-        session, segment, _, _ = parse_flag_id(args.flag)
-    except ValueError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
+    if args.disposition == EXCLUDED and re.fullmatch(r"SE[0-9]{4}", args.flag):
+        session = args.flag
+        segment = None
+    else:
+        try:
+            session, segment, _, _ = parse_flag_id(args.flag)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
     path = state_path(args.state, session)
     try:
         state = load_state(path)
     except StateError as error:
         return _report([str(error)], "")
     flag = next((f for f in state.flags if f.id == args.flag), None)
-    if flag is None:
+    if segment is not None and flag is None:
         return _report([f"{args.flag}: no such flag in {path}"], "")
     if args.partner is not None and args.disposition not in (MASKED, DROPPED):
         return _report([f"{args.flag}: the other track matters only for a mask or a drop"], "")
@@ -153,20 +168,31 @@ def _resolve(args: argparse.Namespace) -> int:
         if args.partner == NO_PICKUP:
             state.partners[segment] = Partner(NO_PICKUP, args.reviewer, stamp)
         elif isinstance(args.partner, float):
+            if not math.isfinite(args.partner):
+                return _report([f"{args.flag}: the offset must be finite"], "")
             state.partners[segment] = Partner(OFFSET, args.reviewer, stamp, offset=args.partner)
         else:
             start, end = args.partner
-            if end <= start:
+            if not (0 <= start < end and math.isfinite(end)):
                 return _report([f"{args.flag}: the interval's end must come after its start"], "")
             state.partners[segment] = Partner(INTERVAL, args.reviewer, stamp, start=start, end=end)
-    flag.disposition, flag.by, flag.at = args.disposition, args.reviewer, stamp
+    if args.disposition == EXCLUDED and not state.excluded:
+        state.exclusion = Exclusion(args.reviewer, stamp)
+    if flag is not None:
+        flag.disposition, flag.by, flag.at = args.disposition, args.reviewer, stamp
     save_state(state, path)
-    print(f"OK: {flag.id} {flag.disposition} by {flag.by}")
-    if flag.disposition in (MASKED, DROPPED) and segment not in state.partners:
+    print(f"OK: {args.flag} {args.disposition} by {args.reviewer}")
+    if args.disposition in (MASKED, DROPPED) and segment not in state.partners:
         print(
             "note: where the speech sits on the other track is not established, so the flag stays "
             "unresolved; resolve it again with --partner-none, --partner-offset or "
             "--partner-interval",
+            file=sys.stderr,
+        )
+    elif args.disposition in (MASKED, DROPPED) and state.partners[segment].mode != NO_PICKUP:
+        print(
+            "The interval must fit the recorded audio. Verify with list --open --originals "
+            "or apply.",
             file=sys.stderr,
         )
     return 0
@@ -232,7 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     lister.add_argument("--json", action="store_true", help="print the review records as JSON")
 
     resolve = commands.add_parser("resolve", help="record a reviewer's decision on one flag")
-    resolve.add_argument("flag", help=FLAG_ID_HELP)
+    resolve.add_argument("flag", help=FLAG_ID_HELP + ", or a session id to exclude the recording")
     resolve.add_argument(
         "--as", dest="disposition", choices=DISPOSITIONS, required=True, help="the decision"
     )

@@ -81,6 +81,8 @@ record holds:
 - a digest of each text field as screened, so a later edit can be told from the text that was screened;
 - the flags: the segment, the field, the character offsets of the match and its category;
 - each flag's disposition with the reviewer's code and the time;
+- any decision to exclude the recording, along with who made it and when. This survives edits,
+  changes to the saved fill, and removal of the flag that prompted the decision;
 - for each masked or dropped segment, what is known about the same speech on the other track.
 
 It never holds the matched text, a transcript, or anything from the audio. `list` reads the text at
@@ -105,7 +107,11 @@ track before it can be called complete:
 | `--partner-interval START END` | A verified interval, in the other track's own time. | Silences that interval. |
 
 Without one of these, a mask or a drop stays unresolved and the release check fails the session. The
-reviewer can also exclude the recording instead, when the span cannot be established.
+reviewer can also exclude the recording when the span cannot be established.
+
+Use `list --open --originals ORIGINALS` to verify an interval. The entire interval, including one
+calculated from an offset, must cover samples within the actual track. Both `apply` and `check`
+read the recording to verify the bounds.
 
 ## Commands
 
@@ -118,25 +124,29 @@ python -m screening screen ORIGINALS --state STATE [--fills FILLS] [--session SE
 python -m screening list --state STATE [--originals ORIGINALS] [--open] [--json]
 python -m screening resolve FLAG --as {cleared,masked,dropped,excluded} --reviewer R0007 --state STATE \
        [--partner-none | --partner-offset SECONDS | --partner-interval START END]
+python -m screening resolve SE0001 --as excluded --reviewer R0007 --state STATE
 python -m screening apply ORIGINALS --state STATE --out RELEASE_COPY
 python -m screening check RELEASE_COPY --originals ORIGINALS --state STATE [--fills FILLS]
 ```
 
 `ORIGINALS` is a release directory as [`docs/dataset-format.md`](dataset-format.md) describes. A flag
 id is `SE0001/SG0001/transcript#0`: the session, the segment, the field, and the place of the match in
-that field. The commands exit 0 when all is well, 1 when they found problems, 2 on a usage error.
+that field. To exclude an entire recording, use its session id even if the screen found no flags.
+For each build, give `--out` a new directory outside the originals and private review directories.
+The commands exit 0 when all is well, 1 when they found problems, 2 on a usage error.
 
 ### What each decision does to the release copy
 
 | `--as` | Text | Audio | Session |
 |---|---|---|---|
 | `cleared` | Kept as it is. | Kept. | Kept. |
-| `masked` | The flagged span becomes `[redacted]`, in the transcript and in the translation. The other text of the segment is masked at its own masked spans, or whole when it has none of its own, since the same words cannot be located in it. | The segment's whole interval is silenced on its own track, and the known span on the other track. Times do not move. | Kept. |
+| `masked` | The selected spans become `[redacted]`. Each selection also masks the entire counterpart field because the review record has no alignment between words. Selecting spans in both languages masks both fields in full. | The segment's whole interval is silenced on its own track, and the known span on the other track. Times do not move. | Kept. |
 | `dropped` | The segment is removed from the record. | Its interval is cut out of its own track; segments after it on that track move earlier and their new times are written to a millisecond. The known span on the other track is silenced, not cut, so the other speaker's own words keep their place. | Kept. |
 | `excluded` | All of the session's text is removed. | Both tracks are removed. | Left out of the manifest: nothing of it ships. |
 
 Segment intervals are used whole, because the format has no word timings. A drop of one flag covers
-the other flags of its segment.
+the other flags of its segment. If drops would remove every segment, `apply` omits the session and
+reports an error. Review the drops or explicitly exclude the recording before building again.
 
 Under `CLAUDE.md` rule 4, a reviewer who confirms real personal data excludes the recording. A mask
 or a segment drop is for other flagged content the reviewer wants removed.
@@ -154,7 +164,8 @@ or a segment drop is for other flagged content the reviewer wants removed.
 - a release copy that is not what `apply` would write from the originals and the records: a text put
   back, a dropped segment restored, an excluded session present, audio that differs from the screened
   audio;
-- a session in the release copy that is not among the screened originals.
+- unlisted session records or audio anywhere in the release copy, including files left over from
+  a previous manifest.
 
 After a text is corrected, screen the session again, resolve the new flags, apply and check. A
 re-screen keeps the dispositions of every field whose text and fill are unchanged. The problems name
@@ -201,8 +212,7 @@ fine; the reviewer is the judgement, and these are the limits to keep in view wh
   happens to share a card name would not be flagged.
 - **Speech that is not in the transcript.** The screen sees only text. An utterance that the
   transcript left out, or speech beyond a segment's end, is never flagged, and nothing silences it. A
-  reviewer who hears personal data in audio that the text does not show must flag the segment by
-  excluding the recording.
+  reviewer who hears personal data missing from the text excludes the recording by its session id.
 - **Numbers.** A phone number with other than 7, 10 or 11 digits is flagged as an ID-like number
   rather than as a phone; it is flagged either way. A house number spoken as words ("four twelve Alder
   Street") is missed, as is an address without a street type. Numbers of five digits or more are

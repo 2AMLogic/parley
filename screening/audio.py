@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from screening.state import DROPPED, MASKED, SessionState
+
 Span = tuple[float, float]
 Spans = tuple[list[Span], list[Span]]
 NEAR = 1e-6
@@ -74,6 +76,44 @@ def sample(seconds: float, sample_rate: int, up: bool = False) -> int:
 def sample_span(start: float, end: float, sample_rate: int) -> tuple[int, int]:
     """``[start, end)`` in samples, rounded outward so the whole span is covered."""
     return sample(start, sample_rate), sample(end, sample_rate, up=True)
+
+
+def interval_problems(originals: Path, record: dict, state: SessionState) -> dict[str, str]:
+    """Check each selected interval against the frames actually available on its own track."""
+    selected = {f.segment for f in state.flags if f.disposition in (MASKED, DROPPED)}
+    lengths = {}
+    problems = {}
+    for segment in record["segments"]:
+        sid = segment["id"]
+        if sid not in selected:
+            continue
+        own = (segment["start"], segment["end"])
+        partner = state.partners.get(sid)
+        other = partner.span(*own) if partner else None
+        for track in record["tracks"]:
+            span = own if track["id"] == segment["track"] else other
+            if span is None:
+                continue
+            path = originals / track["audio"]
+            try:
+                if path not in lengths:
+                    info = sf.info(str(path))
+                    lengths[path] = (info.frames, info.samplerate)
+            except sf.LibsndfileError as error:
+                problems[sid] = f"{path}: {error}"
+                break
+            frames, rate = lengths[path]
+            start, end = span
+            if 0 <= start < end and end * rate <= frames + NEAR:
+                first, last = sample_span(start, end, rate)
+                if first < last <= frames:
+                    continue
+            problems[sid] = (
+                f"{track['audio']}: interval {start}–{end} is outside the recorded audio "
+                "or covers no samples"
+            )
+            break
+    return problems
 
 
 def _cut_spans(cuts: Sequence[Span], sample_rate: int, length: int) -> list[tuple[int, int]]:

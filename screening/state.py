@@ -10,13 +10,13 @@ import datetime as dt
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from sources.datafiles import DataFileError, read_documents
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 FIELDS = ("transcript", "translation")
 CLEARED = "cleared"
 MASKED = "masked"
@@ -98,6 +98,14 @@ class Flag:
     at: str | None = None
 
 
+@dataclass(frozen=True)
+class Exclusion:
+    """A reviewer's decision to withhold this recording, independent of any text match."""
+
+    by: str | None
+    at: str | None
+
+
 @dataclass
 class SessionState:
     """The review record of one session."""
@@ -109,6 +117,7 @@ class SessionState:
     fill: str | None = None
     fill_problem: str | None = None
     partners: dict[str, Partner] = field(default_factory=dict)
+    exclusion: Exclusion | None = None
 
     def flags_of(self, segment: str, field_name: str | None = None) -> list[Flag]:
         """The flags of one segment, or of one text field of it, in text order."""
@@ -119,9 +128,11 @@ class SessionState:
         ]
 
     @property
-    def excluded(self) -> Flag | None:
-        """The flag whose reviewer confirmed personal data, so the whole session is left out."""
-        return next((flag for flag in self.flags if flag.disposition == EXCLUDED), None)
+    def excluded(self) -> Exclusion | None:
+        """The recording-level decision, including one made on a flag in a legacy record."""
+        if self.exclusion is not None:
+            return self.exclusion
+        return next((Exclusion(f.by, f.at) for f in self.flags if f.disposition == EXCLUDED), None)
 
     def dropped(self) -> set[str]:
         """The segments a reviewer dropped."""
@@ -131,7 +142,7 @@ class SessionState:
         """The flags of one text field of one segment that a reviewer masked."""
         return [flag for flag in self.flags_of(segment, field_name) if flag.disposition == MASKED]
 
-    def unresolved(self) -> list[tuple[Flag, str]]:
+    def unresolved(self, interval_errors: dict[str, str] | None = None) -> list[tuple[Flag, str]]:
         """Every flag that keeps the session from a release, with the reason it is unresolved.
 
         A flag on a dropped segment, or in an excluded session, needs nothing more: its speech and
@@ -147,14 +158,19 @@ class SessionState:
                 continue
             if flag.disposition is None:
                 problems.append((flag, f"open flag ({flag.category})"))
-            elif flag.disposition in (MASKED, DROPPED) and flag.segment not in self.partners:
-                problems.append(
-                    (
-                        flag,
+            elif flag.disposition in (MASKED, DROPPED):
+                partner = self.partners.get(flag.segment)
+                if partner is None:
+                    reason = (
                         f"{flag.disposition}, but where the speech sits on the other track "
-                        "is unknown",
+                        "is unknown"
                     )
-                )
+                elif interval_errors is None and partner.mode != NO_PICKUP:
+                    reason = "the interval has not been verified against the recording"
+                else:
+                    reason = (interval_errors or {}).get(flag.segment)
+                if reason:
+                    problems.append((flag, reason))
         return problems
 
 
@@ -206,13 +222,13 @@ def _partner(data: Any, label: str) -> Partner:
 
 
 def from_json(data: Any, session: str) -> SessionState:
-    """The record in ``data``, which must be the version 1 record of ``session``."""
+    """The record in ``data``, which must be a supported record of ``session``."""
     if (
         not isinstance(data, dict)
-        or data.get("version") != STATE_VERSION
+        or data.get("version") not in (1, STATE_VERSION)
         or data.get("session") != session
     ):
-        raise StateError(f"{session}: not a version {STATE_VERSION} review record of this session")
+        raise StateError(f"{session}: unsupported version or wrong session in review record")
     try:
         fields = {}
         for segment, by_field in data["fields"].items():
@@ -223,7 +239,9 @@ def from_json(data: Any, session: str) -> SessionState:
                         f"{session}/{segment}.{field_name}: not the digest of a text field"
                     )
                 fields[segment][field_name] = value
+        exclusion = data["exclusion"] if data["version"] == STATE_VERSION else None
         state = SessionState(
+            exclusion=Exclusion(**exclusion) if exclusion is not None else None,
             session=session,
             screened_at=str(data["screened_at"]),
             fields=fields,
@@ -241,6 +259,7 @@ def from_json(data: Any, session: str) -> SessionState:
         raise StateError(f"{session}: malformed review record: {error}") from error
     if state.fill is not None and not isinstance(state.fill, str):
         raise StateError(f"{session}: fill is not a digest")
+    state.exclusion = state.excluded
     return state
 
 
@@ -249,6 +268,7 @@ def to_json(state: SessionState) -> dict[str, Any]:
         "version": STATE_VERSION,
         "session": state.session,
         "screened_at": state.screened_at,
+        "exclusion": asdict(state.excluded) if state.excluded else None,
         "fill": state.fill,
         "fill_problem": state.fill_problem,
         "fields": {segment: dict(by_field) for segment, by_field in sorted(state.fields.items())},

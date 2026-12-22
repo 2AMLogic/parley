@@ -1,5 +1,6 @@
 """The release check: nothing passes unscreened, unresolved, edited since screening or unapplied."""
 
+import pytest
 import soundfile as sf
 
 from screening.apply import apply_release
@@ -16,6 +17,7 @@ from screening.state import (
     state_path,
 )
 from tests.screening.support import (
+    DEFAULT_SEGMENTS,
     PICKUP,
     build,
     changed,
@@ -82,11 +84,9 @@ class TestPasses:
             resolve(load_state(tmp_path / "state" / "SE0001.json"), MASKED, partner=NO_PICKUP),
             tmp_path / "state" / "SE0001.json",
         )
-        assert (
-            apply_release(tmp_path / "originals", tmp_path / "state", tmp_path / "candidate") == []
-        )
+        assert apply_release(tmp_path / "originals", tmp_path / "state", tmp_path / "rebuilt") == []
 
-        assert check(tmp_path) == []
+        assert check(tmp_path, candidate="rebuilt") == []
 
     def test_a_masked_and_a_dropped_segment_pass(self, tmp_path):
         write_fills(tmp_path, {"SE0001": kept()})
@@ -291,3 +291,82 @@ class TestSeveralSessions:
             "SE0002/SG0001/transcript#0: open flag (phone)",
             "SE0002/SG0001/translation#0: open flag (phone)",
         ]
+
+
+def test_unaligned_names_mask_the_entire_counterpart_in_each_language(tmp_path):
+    record = changed(
+        session(),
+        (("segments", 0, "transcript", "text"), "Ask for Ivy or milo."),
+        (("segments", 0, "translation", "text"), "Busca a ivy o Milo."),
+    )
+    assert [(f.field, f.category) for f in screen_session(record, kept()).flags] == [
+        ("transcript", "name"),
+        ("translation", "name"),
+    ]
+    _, _, candidate, problems = build(
+        tmp_path, record, decide=lambda s: resolve(s, MASKED, partner=PICKUP)
+    )
+    assert problems == [] and check(tmp_path, fills=False) == []
+    path = candidate / "sessions/SE0001.json"
+    result = read_json(path)
+    seg = result["segments"][0]
+    assert seg["transcript"]["text"] == seg["translation"]["text"] == "[redacted]"
+    seg["transcript"]["text"] = "Ask for [redacted] or milo."
+    write_json(path, result)
+    assert any("transcript.text differs" in why for why in check(tmp_path, fills=False))
+
+
+@pytest.mark.parametrize("disposition", [MASKED, DROPPED])
+@pytest.mark.parametrize("partner", [(7, 8), (2, 7), 5.0, -1.0])
+def test_partner_span_must_fit_the_actual_recording(tmp_path, disposition, partner):
+    originals, states, candidate, _ = build(
+        tmp_path, session(), decide=lambda s: resolve(s, CLEARED)
+    )
+    state = load_state(states / "SE0001.json")
+    save_state(resolve(state, disposition, partner=partner), states / "SE0001.json")
+    # The metadata claims a longer recording. The audio file still ends at 6.5s.
+    path = originals / "sessions/SE0001.json"
+    record = read_json(path)
+    record["tracks"][1]["duration"] = 10
+    write_json(path, record)
+    for problems in (
+        apply_release(originals, states, tmp_path / "rebuild"),
+        check_release(candidate, originals, states),
+    ):
+        assert any("T0002.wav" in why and "outside the recorded audio" in why for why in problems)
+
+
+def test_rebuild_rejects_an_existing_destination_and_check_finds_unlisted_files(tmp_path):
+    sessions = [session(), session("SE0002")]
+    originals = write_release(tmp_path / "originals", sessions)
+    states = tmp_path / "state"
+    for record in sessions:
+        save_state(
+            resolve(screen_session(record, kept()), CLEARED), state_path(states, record["id"])
+        )
+    candidate = tmp_path / "candidate"
+    assert apply_release(originals, states, candidate) == []
+    manifest = read_json(originals / "manifest.json")
+    manifest["items"].pop()
+    write_json(originals / "manifest.json", manifest)
+    assert "fresh directory" in apply_release(originals, states, candidate)[0]
+    write_json(candidate / "manifest.json", manifest)
+    assert set(check_release(candidate, originals, states)) == {
+        f"candidate/{path}: unlisted release file"
+        for path in ("sessions/SE0002.json", "audio/SE0002/T0001.flac", "audio/SE0002/T0002.wav")
+    }
+    fresh = tmp_path / "fresh"
+    assert apply_release(originals, states, fresh) == []
+    assert check_release(fresh, originals, states) == []
+
+
+def test_dropping_the_last_segment_reports_no_publishable_session(tmp_path):
+    originals, states, candidate, problems = build(
+        tmp_path,
+        session(specs=DEFAULT_SEGMENTS[:1]),
+        decide=lambda s: resolve(s, DROPPED, partner=PICKUP),
+    )
+    assert problems == ["SE0001: dropping every segment leaves no publishable session"]
+    assert not (candidate / "sessions/SE0001.json").exists()
+    assert not (candidate / "audio").exists()
+    assert check_release(candidate, originals, states) == problems

@@ -276,3 +276,13 @@ class TestScreenRelease:
             f"{originals / 'sessions' / 'SE0001.json'}: is not the session record of SE0001"
         ]
         assert not (tmp_path / "state" / "SE0001.json").exists()
+
+
+def test_an_unreadable_review_cannot_be_replaced_by_a_fresh_screen(tmp_path):
+    originals = write_release(tmp_path / "originals", [session()])
+    states = tmp_path / "state"
+    states.mkdir()
+    path = states / "SE0001.json"
+    path.write_bytes(b"{")
+    assert screen_release(originals, states)
+    assert path.read_bytes() == b"{"

@@ -6,7 +6,15 @@ import pytest
 
 from screening.__main__ import main
 from screening.state import load_state
-from tests.screening.support import changed, kept, read_json, session, write_fills, write_release
+from tests.screening.support import (
+    changed,
+    kept,
+    read_json,
+    session,
+    write_fills,
+    write_json,
+    write_release,
+)
 
 FIRST = "SE0001/SG0001/transcript#0"
 SECOND = "SE0001/SG0001/translation#0"
@@ -179,9 +187,70 @@ class TestResolve:
 
         partner = load_state(state / "SE0001.json").partners["SG0001"]
         assert {k: getattr(partner, k) for k in mode} == mode
-        assert load_state(state / "SE0001.json").unresolved() == [
+        assert load_state(state / "SE0001.json").unresolved({}) == [
             (load_state(state / "SE0001.json").flags[1], "open flag (phone)")
         ]
+
+    @pytest.mark.parametrize("legacy_flag", [True, False])
+    def test_recording_exclusion_survives_rescreen_without_flags(
+        self, tmp_path, capsys, legacy_flag
+    ):
+        originals, fills, state = setup(tmp_path)
+        path = state / "SE0001.json"
+        record = session()
+        record["segments"] = record["segments"][1:]
+        if legacy_flag:
+            assert (
+                run("resolve", FIRST, "--as", "excluded", "--reviewer", "R0007", "--state", state)
+                == 0
+            )
+            # Version 1 kept the confirmation only on the matched flag.
+            old = read_json(path)
+            old.pop("exclusion")
+            write_json(path, {**old, "version": 1})
+        write_json(originals / "sessions/SE0001.json", record)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        assert load_state(path).flags == []
+        if not legacy_flag:
+            assert (
+                run(
+                    "resolve", "SE0001", "--as", "excluded", "--reviewer", "R0007", "--state", state
+                )
+                == 0
+            )
+        exclusion = load_state(path).excluded
+        assert exclusion.by == "R0007" and exclusion.at.endswith("Z")
+        write_fills(tmp_path, {"SE0001": kept(seed=4)})
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        assert load_state(path).excluded == exclusion
+        assert run("list", "--state", state) == 0
+        assert "SE0001  excluded by R0007" in capsys.readouterr().out
+        candidate = tmp_path / "candidate"
+        assert run("apply", originals, "--state", state, "--out", candidate) == 0
+        assert read_json(candidate / "manifest.json")["items"] == []
+        assert not (candidate / "sessions").exists() and not (candidate / "audio").exists()
+        assert run("check", candidate, "--state", state, "--originals", originals) == 0
+
+    def test_list_open_reports_an_interval_outside_the_recording(self, tmp_path, capsys):
+        originals, _, state = setup(tmp_path)
+        assert (
+            run(
+                "resolve",
+                FIRST,
+                "--as",
+                "masked",
+                "--reviewer",
+                "R0007",
+                "--state",
+                state,
+                "--partner-interval",
+                "7",
+                "8",
+            )
+            == 0
+        )
+        assert run("list", "--open", "--state", state, "--originals", originals) == 0
+        assert "outside the recorded audio" in capsys.readouterr().out
 
     def test_a_mask_without_the_other_track_says_so(self, tmp_path, capsys):
         _, _, state = setup(tmp_path)
@@ -290,9 +359,12 @@ class TestApplyAndCheck:
         out = capsys.readouterr().out
         assert "OK: release copy written to" in out
         assert "may be released" in out
-        assert read_json(tmp_path / "candidate" / "sessions" / "SE0001.json")["segments"][0][
-            "transcript"
-        ]["text"].endswith("[redacted] if you need me.")
+        assert (
+            read_json(tmp_path / "candidate" / "sessions" / "SE0001.json")["segments"][0][
+                "transcript"
+            ]["text"]
+            == "[redacted]"
+        )
 
     def test_the_check_fails_while_a_flag_is_open(self, tmp_path, capsys):
         originals, fills, state = setup(tmp_path)
