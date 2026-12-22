@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -97,6 +97,25 @@ def _problem(source: Source | None, ref: Any) -> str | None:
     return f"{ref!r} is pending in {REGISTER_FILE}, not accepted: it needs an operator ruling"
 
 
+def check_documents(
+    documents: Iterable[tuple[str, Any]], register: Register, *, label: str
+) -> list[str]:
+    """Problems in the documents a caller has already read from the file it calls ``label``.
+
+    ``documents`` is what ``read_documents`` returned, so each problem names the document's place
+    and the path to the reference in it, such as ``line 3: $.items[2].source``.
+    """
+    problems = []
+    for where, document in documents:
+        for at, ref in named_sources(document):
+            source = register.get(ref.strip()) if isinstance(ref, str) else None
+            problem = _problem(source, ref)
+            if problem is not None:
+                place = f"{where}: {at}" if where else at
+                problems.append(f"{label}: {place}: {problem}")
+    return problems
+
+
 def check_file(path: Path, register: Register, *, label: str | None = None) -> list[str]:
     """Problems in one data file.
 
@@ -107,16 +126,7 @@ def check_file(path: Path, register: Register, *, label: str | None = None) -> l
         documents = read_documents(path)
     except DataFileError as error:
         return [f"{label}: {error}"]
-
-    problems = []
-    for where, document in documents:
-        for at, ref in named_sources(document):
-            source = register.get(ref.strip()) if isinstance(ref, str) else None
-            problem = _problem(source, ref)
-            if problem is not None:
-                place = f"{where}: {at}" if where else at
-                problems.append(f"{label}: {place}: {problem}")
-    return problems
+    return check_documents(documents, register, label=label)
 
 
 def _label(path: Path, root: Path) -> str:

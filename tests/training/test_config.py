@@ -4,12 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from sources.check import check
-from tests.training.support import CONFIG, REPO, install_register, merged, write_config
+from sources.check import check, check_file
+from sources.register import load_register
+from tests.sources.support import ACCEPTED, PENDING, REJECTED, write_register
+from tests.training.support import CONFIG, REPO, install_register, merged, reads_of, write_config
 from training.mt.common import MtError
 from training.mt.config import load
 
 CONFIGS = REPO / "training" / "mt" / "configs"
+SMOKE = CONFIGS / "smoke-en-es.yml"
 
 
 def test_load_gates_the_config_and_fills_defaults(tmp_path: Path):
@@ -67,3 +70,77 @@ def test_committed_configs_load_and_name_the_accepted_sources():
         config = load(path, root=REPO)
         assert "europarl" in config.sources, path
         assert "paracrawl" not in config.sources, path
+
+
+def test_load_reads_the_config_once(monkeypatch):
+    with reads_of(monkeypatch, SMOKE) as reads:
+        load(SMOKE, root=REPO)
+
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "file_line", "exact_line"),
+    [
+        (
+            REJECTED,
+            f"'{REJECTED}' is rejected in sources.yml: Non-commercial licence.",
+            f"'{REJECTED}' is rejected in sources.yml: Non-commercial licence.",
+        ),
+        (
+            PENDING,
+            f"'{PENDING}' is pending in sources.yml, not accepted: it needs an operator ruling",
+            f"'{PENDING}' is pending in sources.yml: it needs an operator ruling",
+        ),
+    ],
+)
+def test_the_refusal_names_the_place_and_status_of_each_source_it_refuses(
+    tmp_path: Path, source, file_line, exact_line
+):
+    write_register(tmp_path)
+    path = write_config(tmp_path, merged(CONFIG, sources=[ACCEPTED, source]))
+
+    with pytest.raises(MtError) as refused:
+        load(path)
+
+    assert str(refused.value) == (
+        f"{path} is refused by the licence gate:\n{path}: $.sources[1]: {file_line}\n{exact_line}"
+    )
+
+
+def test_a_padded_source_id_is_refused_though_the_file_gate_trims_it(tmp_path: Path):
+    install_register(tmp_path)
+    path = write_config(tmp_path, merged(CONFIG, sources=[" europarl "]))
+    assert check_file(path, load_register(tmp_path / "sources.yml")) == []
+
+    with pytest.raises(MtError, match="' europarl ' is not listed in sources.yml"):
+        load(path)
+
+
+@pytest.mark.parametrize(
+    ("text", "wording"),
+    [
+        ("sources: [europarl\n", "not valid YAML"),
+        ("sources: [europarl]\nsources: [paracrawl]\n", "duplicate key 'sources'"),
+    ],
+)
+def test_a_config_that_cannot_be_parsed_is_refused_after_one_read(
+    tmp_path: Path, monkeypatch, text, wording
+):
+    install_register(tmp_path)
+    path = tmp_path / "config.yml"
+    path.write_text(text, encoding="utf-8")
+
+    with reads_of(monkeypatch, path) as reads, pytest.raises(MtError, match=wording):
+        load(path)
+
+    assert len(reads) == 1
+
+
+def test_a_config_holding_two_documents_is_refused(tmp_path: Path):
+    install_register(tmp_path)
+    path = write_config(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8") + "---\nname: another\n", encoding="utf-8")
+
+    with pytest.raises(MtError, match="exactly one YAML document"):
+        load(path)

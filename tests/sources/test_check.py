@@ -7,8 +7,17 @@ from pathlib import Path
 
 import pytest
 
-from sources.check import find_data_files, main
-from tests.sources.support import ACCEPTED, PENDING, REJECTED, dump, write, write_register
+from sources.check import check_documents, check_file, find_data_files, main
+from sources.register import parse_register
+from tests.sources.support import (
+    ACCEPTED,
+    PENDING,
+    REJECTED,
+    dump,
+    register_data,
+    write,
+    write_register,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -193,6 +202,29 @@ class TestUnreadableFile:
 
         assert run(tmp_path) == 1
         assert capsys.readouterr().err.startswith("training/en.yml: cannot be read: ")
+
+
+class TestDocumentsAlreadyRead:
+    def test_documents_a_caller_has_read_are_judged_with_the_places_the_reader_gives(self):
+        register = parse_register(register_data())
+        documents = [("", {"sources": [ACCEPTED, PENDING]}), ("line 2", {"source": REJECTED})]
+
+        assert check_documents(documents, register, label="extra.jsonl") == [
+            f"extra.jsonl: $.sources[1]: '{PENDING}' is pending in sources.yml, not accepted: "
+            "it needs an operator ruling",
+            f"extra.jsonl: line 2: $.source: {REJECTED_LINE}",
+        ]
+
+    def test_check_file_reports_what_the_same_check_finds_in_the_file_it_reads(self, tmp_path):
+        write_register(tmp_path)
+        name = "datasets/dev/manifest.jsonl"
+        lines = [{"source": ACCEPTED}, {"source": REJECTED}]
+        write(tmp_path, name, "\n".join(json.dumps(line) for line in lines) + "\n")
+        register = parse_register(register_data())
+
+        assert check_file(tmp_path / name, register, label=name) == [
+            f"{name}: line 2: $.source: {REJECTED_LINE}"
+        ]
 
 
 class TestInvalidRegister:
