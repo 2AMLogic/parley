@@ -1,0 +1,28 @@
+# A smoke run on real Spanish audio: a tiny model from random weights, a few steps, lists prepared
+# with --limit. It checks the plumbing, not the model: the dev list is part of the training list.
+name: smoke-es
+language: es
+init:
+  mode: scratch
+sources:
+  - multilingual-librispeech
+  - voxpopuli
+data:
+  train:
+    - mls/spanish/samples/40/dev.jsonl
+    - voxpopuli/es/samples/20/train.jsonl
+  dev:
+    - mls/spanish/samples/40/dev.jsonl
+  max_seconds: 20.0
+  min_seconds: 1.0
+model:
+  hidden_size: 32
+  num_hidden_layers: 2
+  num_attention_heads: 2
+  intermediate_size: 64
+train:
+  epochs: 1
+  learning_rate: 1.0e-3
+  warmup_ratio: 0.0
+  batch_seconds: 40.0
+  freeze_feature_encoder: false

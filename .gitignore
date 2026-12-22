@@ -100,5 +100,10 @@ __pycache__/
 /build/
 /dist/
 
+# Speech data, training runs and downloaded checkpoints stay out of git (CLAUDE.md rule 4)
+/data/
+/runs/
+/.cache/
+
 # Machine-translation runs: downloaded corpora, checkpoints and metrics (training/mt/README.md)
 /training/mt/.work/

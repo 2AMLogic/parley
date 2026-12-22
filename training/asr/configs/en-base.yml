@@ -1,0 +1,36 @@
+# English: fine-tune the accepted wav2vec2-base-960h checkpoint on LibriSpeech and VoxPopuli English.
+# python -m sources.check reads this file, so every id under `sources` must be accepted in sources.yml.
+name: asr-en-base
+language: en
+init:
+  mode: pretrained
+  source: wav2vec2-base-960h
+  checkpoint: facebook/wav2vec2-base-960h
+  revision: 22aad52d435eb6dbaf354bdad9b0da84ce7d6156
+sources:
+  - wav2vec2-base-960h
+  - librispeech
+  - voxpopuli
+data:
+  train:
+    - librispeech/train-clean-100.jsonl
+    - librispeech/train-clean-360.jsonl
+    - librispeech/train-other-500.jsonl
+    - voxpopuli/en/train.jsonl
+  dev:
+    - librispeech/dev-clean.jsonl
+    - librispeech/dev-other.jsonl
+    - voxpopuli/en/dev.jsonl
+  max_seconds: 30.0
+  min_seconds: 1.0
+train:
+  epochs: 3
+  learning_rate: 3.0e-5
+  warmup_ratio: 0.1
+  weight_decay: 0.01
+  batch_seconds: 120.0
+  grad_accumulation_steps: 1
+  mask_time_prob: 0.05
+  mask_feature_prob: 0.0
+  freeze_feature_encoder: true
+  precision: auto
