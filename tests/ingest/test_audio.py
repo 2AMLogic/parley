@@ -2,7 +2,8 @@
 
 import errno
 import os
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import numpy as np
 import pytest
@@ -163,34 +164,73 @@ class TestStoreOriginal:
         # A writer that holds no lock puts its file there as this run goes to put its own.
         (tmp_path / "upload.wav").write_bytes(b"one upload")
         destination = tmp_path / "kept" / "original.wav"
-        refuse = no_hard_links(monkeypatch)
+        no_hard_links(monkeypatch)
+        rename = audio._rename_noreplace
 
-        def get_there_first(source, target, **options):
-            Path(target).write_bytes(b"another upload")
-            refuse(source, target, **options)
+        def get_there_first(copy, target):
+            target.write_bytes(b"another upload")
+            rename(copy, target)
 
-        monkeypatch.setattr(audio.os, "link", get_there_first)
+        monkeypatch.setattr(audio, "_rename_noreplace", get_there_first)
         with pytest.raises(audio.AudioError, match="already holds a different original"):
             audio.store_original(tmp_path / "upload.wav", destination)
         assert destination.read_bytes() == b"another upload"
         assert list(destination.parent.iterdir()) == [destination]
 
-    def test_without_hard_links_a_copy_that_cannot_be_moved_leaves_the_track_free(
+    def test_identical_writer_can_reuse_an_original_being_published_without_links(
         self, tmp_path, monkeypatch
+    ):
+        no_hard_links(monkeypatch)
+        source = tmp_path / "upload.wav"
+        source.write_bytes(b"one upload")
+        destination = tmp_path / "kept" / "original.wav"
+        publishing, resume = Event(), Event()
+        rename = audio._rename_noreplace
+        acquire = audio.SoftFileLock.acquire
+
+        def pause_before_publish(copy, target):
+            publishing.set()
+            assert resume.wait(10)
+            return rename(copy, target)
+
+        def resume_when_contender_reaches_lock(lock, *args, **kwargs):
+            if publishing.is_set():
+                resume.set()
+            return acquire(lock, *args, **kwargs)
+
+        monkeypatch.setattr(audio, "_rename_noreplace", pause_before_publish)
+        monkeypatch.setattr(audio.SoftFileLock, "acquire", resume_when_contender_reaches_lock)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(audio.store_original, source, destination)
+            try:
+                assert publishing.wait(10)
+                second = audio.store_original(source, destination)
+            finally:
+                resume.set()
+            assert first.result() == second == audio.sha256(destination)
+        assert destination.read_bytes() == source.read_bytes()
+        assert list(destination.parent.iterdir()) == [destination]
+
+    @pytest.mark.parametrize(
+        ("error", "exception", "message"),
+        [
+            (errno.EIO, OSError, os.strerror(errno.EIO)),
+            (errno.EOPNOTSUPP, audio.AudioError, "needs hard links or an atomic rename"),
+        ],
+    )
+    def test_without_hard_links_a_copy_that_cannot_be_moved_leaves_the_track_free(
+        self, tmp_path, monkeypatch, error, exception, message
     ):
         no_hard_links(monkeypatch)
         (tmp_path / "upload.wav").write_bytes(b"any bytes at all")
         destination = tmp_path / "kept" / "original.wav"
-        replace = audio.os.replace
 
-        def fail_for_the_original(source, target, **options):
-            if Path(target) == destination:
-                raise OSError(errno.EIO, os.strerror(errno.EIO), source, None, target)
-            return replace(source, target, **options)
+        def fail_for_the_original(source, target):
+            raise OSError(error, os.strerror(error), target)
 
         with monkeypatch.context() as patch:
-            patch.setattr(audio.os, "replace", fail_for_the_original)
-            with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            patch.setattr(audio, "_rename_noreplace", fail_for_the_original)
+            with pytest.raises(exception, match=message):
                 audio.store_original(tmp_path / "upload.wav", destination)
         assert list(destination.parent.iterdir()) == []
 

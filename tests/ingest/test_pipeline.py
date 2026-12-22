@@ -276,6 +276,28 @@ class TestRunningAgain:
         assert ingest_session(metadata, store) == expected
         assert contents(store) == contents(tmp_path / "expected")
 
+    def test_interrupted_publication_without_links_can_be_retried(self, tmp_path, monkeypatch):
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+        no_hard_links(monkeypatch)
+        original = store / "audio" / "SE0001" / T1 / "original.flac"
+
+        def interrupt(copy, destination):
+            assert destination == original
+            assert copy.read_bytes() == (metadata.parent / ORIGINALS[T1]).read_bytes()
+            assert not original.exists()
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pipeline.audio, "_rename_noreplace", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                ingest_session(metadata, store)
+        assert not any(path.is_file() for path in store.rglob("*"))
+
+        expected_store = tmp_path / "expected"
+        assert ingest_session(metadata, store) == ingest_session(metadata, expected_store)
+        assert contents(store) == contents(expected_store)
+
     @HARD_LINKS
     def test_an_original_has_the_permissions_of_the_other_stored_files(
         self, tmp_path, monkeypatch, hard_links

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import contextlib
+import ctypes
+import errno
 import glob
 import hashlib
 import os
 import shutil
+import sys
 import uuid
 from dataclasses import dataclass
 from math import gcd
@@ -116,32 +118,47 @@ def check_original(source: Path, destination: Path, digest: str | None = None) -
 _NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # fails where a file already is
 
 
-def _put_in_place(copy: Path, destination: Path) -> None:
-    """Make ``copy`` the file at ``destination``, whole, unless a file is already there.
+def _rename_noreplace(copy: Path, destination: Path) -> None:
+    """Atomically rename a staged original only if the destination is still free."""
+    if os.name == "nt":
+        os.rename(copy, destination)  # Windows rename refuses an existing destination.
+        return
 
-    A hard link does that in one step. A store that cannot make one, as some network and
-    removable file systems cannot, takes two: the name is claimed with an empty file, which
-    fails if a file already has it, and the copy is moved onto that claim. Whether the file
-    now at ``destination`` is this copy is for the caller to read back.
-    """
+    # Python's POSIX rename replaces a file. Request the native exclusive variant.
+    if sys.platform == "darwin":
+        name, at_fdcwd, no_replace = "renameatx_np", -2, 0x4  # RENAME_EXCL
+    else:
+        name, at_fdcwd, no_replace = "renameat2", -100, 1  # RENAME_NOREPLACE
+    rename = getattr(ctypes.CDLL(None, use_errno=True), name, None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), destination)
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(at_fdcwd, os.fsencode(copy), at_fdcwd, os.fsencode(destination), no_replace) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
+def _put_in_place(copy: Path, destination: Path) -> None:
+    """Publish a complete original in one step. The caller verifies the winning file."""
     try:
         os.link(copy, destination)
         return
     except FileExistsError:
         return
     except OSError:
-        pass  # no hard links here
+        pass  # Try an exclusive rename when a hard link cannot be made.
+
     try:
-        os.close(os.open(destination, _NEW_FILE, 0o666))
+        _rename_noreplace(copy, destination)
     except FileExistsError:
         return
-    try:
-        os.replace(copy, destination)
-    except OSError:
-        # Take the claim back: left there, it would be taken for a different original.
-        with contextlib.suppress(OSError):
-            if destination.stat().st_size == 0:
-                destination.unlink()
+    except OSError as error:
+        if error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+            raise AudioError(
+                f"{destination}: the store needs hard links or an atomic rename "
+                "that preserves an existing file"
+            ) from error
         raise
 
 
