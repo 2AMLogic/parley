@@ -17,7 +17,7 @@ let platform, env, sent;
 
 beforeEach(async () => {
   sent = undefined;
-  platform = await getPlatformProxy({ persist: false });
+  platform = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
   env = {
     ...platform.env,
     EMAIL: {

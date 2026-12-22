@@ -1,0 +1,33 @@
+id: pharmacy-pickup
+version: 1
+status: example
+setting: Pharmacy counter
+details:
+  customer_name: {kind: name, label: {en: Your name, es: Nombre del cliente}}
+  prescription_number: {kind: code, label: {en: Prescription number, es: Número de receta}}
+  items: {kind: number, min: 1, max: 3, label: {en: Items to collect, es: Artículos para recoger}}
+  copay: {kind: amount, label: {en: Copay, es: Copago}}
+  ready_time: {kind: time, label: {en: Ready time, es: Hora de recogida}}
+  pharmacy_phone: {kind: phone, label: {en: Pharmacy phone, es: Teléfono de la farmacia}}
+roles:
+  A:
+    language: en
+    goal: >-
+      You are at a pharmacy counter to collect medicine for {customer_name}. Ask whether it is
+      ready, confirm how many items you are collecting and what you must pay, and ask when the
+      rest will be ready.
+    constraints:
+      - Speak only English.
+      - Give the prescription number {prescription_number} when asked.
+      - Do not give any name, number or address that is not on this card.
+    details: [customer_name, prescription_number, items, copay]
+  B:
+    language: es
+    goal: >-
+      Eres el farmacéutico de turno. Atiende a {customer_name}, comprueba la receta, di cuánto
+      debe pagar el cliente y a qué hora estará listo el resto del pedido.
+    constraints:
+      - Habla solo en español.
+      - Pide el número de receta antes de dar cualquier información.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [customer_name, items, copay, ready_time, pharmacy_phone]

@@ -20,6 +20,8 @@ under an open licence that allows commercial use.
 - **Training and evaluation code.** The speech-recognition pipeline is in [`training/asr/`](training/asr/README.md):
   scripts, configs and model cards for an English and a Spanish model, trained only on sources the register
   accepts. Its first training runs have not been made yet, so it carries no results.
+- **Cue cards:** the role-play scenarios speakers act out, each speaker seeing only their own half. The format,
+  the validator and the preview are in [`docs/cue-cards.md`](docs/cue-cards.md).
 
 ## Licences
 

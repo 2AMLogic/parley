@@ -1,0 +1,33 @@
+id: lost-property
+version: 1
+status: example
+setting: Lost property
+details:
+  visitor_name: {kind: name, label: {en: Your name, es: Nombre del visitante}}
+  report_number: {kind: code, label: {en: Report number, es: Número de informe}}
+  lost_day: {kind: date, label: {en: Day the bag went missing, es: Día en que se perdió la bolsa}}
+  bus_number: {kind: number, min: 1, max: 99, label: {en: Bus number, es: Número de línea}}
+  storage_room: {kind: number, min: 1, max: 20, label: {en: Storage room, es: Sala de depósito}}
+  contact_phone: {kind: phone, label: {en: Contact phone, es: Teléfono de contacto}}
+  home_address: {kind: address, label: {en: Home address, es: Dirección de casa}}
+roles:
+  A:
+    language: en
+    goal: >-
+      You lost a bag on the bus. Report it at the lost property office, say where and when it went
+      missing, leave your phone number and address, and ask how you get the bag back.
+    constraints:
+      - Speak only English.
+      - Give the phone number {contact_phone} and the address {home_address} when you are asked for them.
+      - Do not give any name, number or address that is not on this card.
+    details: [visitor_name, lost_day, bus_number, contact_phone, home_address]
+  B:
+    language: es
+    goal: >-
+      Trabajas en la oficina de objetos perdidos. Toma los datos de {visitor_name}, comprueba si
+      la bolsa ya ha llegado y explica dónde y cuándo puede recogerla.
+    constraints:
+      - Habla solo en español.
+      - Da el número de informe {report_number} al visitante cuando termines de tomar nota.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [visitor_name, report_number, lost_day, bus_number, storage_room]
