@@ -131,7 +131,7 @@ that field. The commands exit 0 when all is well, 1 when they found problems, 2 
 | `--as` | Text | Audio | Session |
 |---|---|---|---|
 | `cleared` | Kept as it is. | Kept. | Kept. |
-| `masked` | The flagged span becomes `[redacted]`, in the transcript and in the translation. The other text of the segment is masked at its own flagged spans, or whole when it has none, since the same words cannot be located in it. | The segment's whole interval is silenced on its own track, and the known span on the other track. Times do not move. | Kept. |
+| `masked` | The flagged span becomes `[redacted]`, in the transcript and in the translation. The other text of the segment is masked at its own masked spans, or whole when it has none of its own, since the same words cannot be located in it. | The segment's whole interval is silenced on its own track, and the known span on the other track. Times do not move. | Kept. |
 | `dropped` | The segment is removed from the record. | Its interval is cut out of its own track; segments after it on that track move earlier and their new times are written to a millisecond. The known span on the other track is silenced, not cut, so the other speaker's own words keep their place. | Kept. |
 | `excluded` | All of the session's text is removed. | Both tracks are removed. | Left out of the manifest: nothing of it ships. |
 
@@ -148,7 +148,7 @@ or a segment drop is for other flagged content the reviewer wants removed.
 - a session with no review record (`not screened`), or a segment or field it does not cover;
 - a text field whose digest differs from the one recorded when it was screened (`changed since
   screening; screen it again`);
-- a session whose names were never screened, or whose saved fill changed since screening;
+- a session whose names were never screened, or, when `--fills` is given, whose saved fill changed since screening;
 - an open flag, or a mask or a drop without the other track (`open flag`, `where the speech sits on the
   other track is unknown`);
 - a release copy that is not what `apply` would write from the originals and the records: a text put
