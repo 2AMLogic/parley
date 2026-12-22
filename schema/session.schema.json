@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/2AMLogic/parley/schema/session.schema.json",
+  "title": "A session record",
+  "description": "One conversation between two speakers: who spoke, the audio of each, and its segments.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/schema_version" },
+    "id": { "$ref": "common.schema.json#/$defs/session_id" },
+    "scenario_id": {
+      "description": "The scenario the speakers were given to act out.",
+      "$ref": "common.schema.json#/$defs/slug"
+    },
+    "date": {
+      "description": "The day the session was recorded.",
+      "$ref": "common.schema.json#/$defs/date"
+    },
+    "split": {
+      "description": "The split the whole session belongs to: the split of both its speakers.",
+      "$ref": "common.schema.json#/$defs/split"
+    },
+    "speakers": {
+      "description": "The two speakers, each with the split assigned to them.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "properties": {
+          "code": { "$ref": "common.schema.json#/$defs/speaker_code" },
+          "split": { "$ref": "common.schema.json#/$defs/split" }
+        },
+        "required": ["code", "split"],
+        "additionalProperties": false
+      }
+    },
+    "tracks": {
+      "description": "One audio file per speaker.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/track" }
+    },
+    "segments": {
+      "description": "The segments cut from the tracks, each with its transcript and translation.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/segment" }
+    },
+    "licence": { "$ref": "common.schema.json#/$defs/licence" },
+    "provenance": { "$ref": "common.schema.json#/$defs/provenance" }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "scenario_id",
+    "date",
+    "split",
+    "speakers",
+    "tracks",
+    "segments",
+    "licence",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "track": {
+      "description": "One speaker's audio for the session.",
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/track_id" },
+        "speaker": { "$ref": "common.schema.json#/$defs/speaker_code" },
+        "audio": { "$ref": "common.schema.json#/$defs/audio_path" },
+        "codec": {
+          "description": "FLAC, or WAV holding uncompressed samples.",
+          "type": "string",
+          "enum": ["flac", "wav"]
+        },
+        "sample_rate": {
+          "description": "Samples per second. 16000 or more.",
+          "type": "integer",
+          "minimum": 16000
+        },
+        "channels": {
+          "description": "Mono.",
+          "const": 1
+        },
+        "duration": {
+          "description": "The length of the audio in seconds.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "recording": {
+          "description": "How the speaker says the track was recorded.",
+          "type": "object",
+          "properties": {
+            "device_class": {
+              "type": "string",
+              "enum": ["phone", "tablet", "laptop", "desktop", "other"]
+            },
+            "room_noise": {
+              "type": "string",
+              "enum": ["quiet", "moderate", "loud"]
+            }
+          },
+          "required": ["device_class", "room_noise"],
+          "additionalProperties": false
+        },
+        "provenance": { "$ref": "common.schema.json#/$defs/provenance" }
+      },
+      "required": [
+        "id",
+        "speaker",
+        "audio",
+        "codec",
+        "sample_rate",
+        "channels",
+        "duration",
+        "recording",
+        "provenance"
+      ],
+      "additionalProperties": false
+    },
+    "segment": {
+      "description": "One stretch of speech by one speaker in one language.",
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/segment_id" },
+        "track": { "$ref": "common.schema.json#/$defs/track_id" },
+        "speaker": { "$ref": "common.schema.json#/$defs/speaker_code" },
+        "language": { "$ref": "common.schema.json#/$defs/language" },
+        "start": {
+          "description": "Seconds from the start of the track's audio file.",
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "description": "Seconds from the start of the track's audio file, after `start`.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "transcript": { "$ref": "common.schema.json#/$defs/text" },
+        "translation": {
+          "description": "The transcript translated into the other language, with its own provenance and review status.",
+          "type": "object",
+          "properties": {
+            "language": { "$ref": "common.schema.json#/$defs/language" },
+            "text": { "type": "string", "minLength": 1 },
+            "provenance": { "$ref": "common.schema.json#/$defs/provenance" },
+            "review": { "$ref": "common.schema.json#/$defs/review" }
+          },
+          "required": ["language", "text", "provenance", "review"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "track", "speaker", "language", "start", "end", "transcript", "translation"],
+      "additionalProperties": false
+    }
+  }
+}

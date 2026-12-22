@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/2AMLogic/parley/schema/speaker.schema.json",
+  "title": "A speaker record",
+  "description": "What Parley releases about one speaker: a code, background they described themselves, and their split. No name.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/schema_version" },
+    "code": { "$ref": "common.schema.json#/$defs/speaker_code" },
+    "split": { "$ref": "common.schema.json#/$defs/split" },
+    "first_language": { "$ref": "common.schema.json#/$defs/language_tag" },
+    "region": {
+      "description": "Where the speaker grew up, as they described it.",
+      "type": "string",
+      "minLength": 1
+    },
+    "age_band": {
+      "description": "The speaker's age band.",
+      "type": "string",
+      "enum": ["under-18", "18-24", "25-34", "35-44", "45-54", "55-64", "65-plus"]
+    },
+    "gender": {
+      "description": "The speaker's gender, as they described it. Optional.",
+      "type": "string",
+      "minLength": 1
+    },
+    "licence": { "$ref": "common.schema.json#/$defs/licence" },
+    "provenance": { "$ref": "common.schema.json#/$defs/provenance" }
+  },
+  "required": [
+    "schema_version",
+    "code",
+    "split",
+    "first_language",
+    "region",
+    "age_band",
+    "licence",
+    "provenance"
+  ],
+  "additionalProperties": false
+}

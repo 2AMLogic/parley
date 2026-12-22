@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "SE0001",
+  "scenario_id": "placeholder-scenario",
+  "date": "2026-01-01",
+  "split": "train",
+  "speakers": [
+    { "code": "S0001", "split": "train" },
+    { "code": "S0002", "split": "train" }
+  ],
+  "tracks": [
+    {
+      "id": "T0001",
+      "speaker": "S0001",
+      "audio": "audio/SE0001/T0001.flac",
+      "codec": "flac",
+      "sample_rate": 16000,
+      "channels": 1,
+      "duration": 3.0,
+      "recording": { "device_class": "laptop", "room_noise": "quiet" },
+      "provenance": ["human:S0001"]
+    },
+    {
+      "id": "T0002",
+      "speaker": "S0002",
+      "audio": "audio/SE0001/T0002.flac",
+      "codec": "flac",
+      "sample_rate": 16000,
+      "channels": 1,
+      "duration": 3.0,
+      "recording": { "device_class": "phone", "room_noise": "quiet" },
+      "provenance": ["human:S0002"]
+    }
+  ],
+  "segments": [
+    {
+      "id": "SG0001",
+      "track": "T0001",
+      "speaker": "S0001",
+      "language": "en",
+      "start": 0.0,
+      "end": 1.5,
+      "transcript": {
+        "text": "TRANSCRIPT-PLACEHOLDER-1",
+        "provenance": ["human:R0007"],
+        "review": { "status": "reviewed", "by": "R0008" }
+      },
+      "translation": {
+        "language": "es",
+        "text": "TRANSLATION-PLACEHOLDER-1",
+        "provenance": ["human:R0007"],
+        "review": { "status": "reviewed", "by": "R0008" }
+      }
+    }
+  ],
+  "licence": "CC-BY-4.0",
+  "provenance": ["human:S0001", "human:S0002"]
+}

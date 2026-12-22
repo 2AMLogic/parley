@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "code": "S0001",
+  "split": "train",
+  "first_language": "en",
+  "region": "Placeholder region A",
+  "age_band": "25-34",
+  "licence": "CC-BY-4.0",
+  "provenance": ["human:S0001"]
+}
