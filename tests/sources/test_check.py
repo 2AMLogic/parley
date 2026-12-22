@@ -163,6 +163,8 @@ class TestUnreadableFile:
         [
             ("training/asr/broken.yml", "sources: [unclosed", "not valid YAML"),
             ("training/asr/broken.yaml", "a: b\n  c: d\n", "not valid YAML"),
+            ("training/asr/dated.yml", "date: 2026-02-30\n", "not valid YAML: "),
+            ("training/asr/escape.yml", 'text: "\\UFFFFFFFF"\n', "not valid YAML: "),
             ("datasets/dev/manifest.json", '{"sources": [', "not valid JSON"),
             (
                 "datasets/dev/manifest.json",

@@ -56,17 +56,26 @@ def _compact(error: BaseException) -> str:
     return " ".join(str(error).split())
 
 
+def _reason(error: OSError | UnicodeDecodeError) -> str:
+    """Why the file could not be read, without the path the operating system adds to its error."""
+    if isinstance(error, OSError) and error.strerror:
+        return error.strerror
+    return _compact(error)
+
+
 def read_documents(path: Path) -> list[tuple[str, Any]]:
     """Each value the file holds with its place: ``""``, or ``line N`` for a JSON Lines file."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        raise DataFileError(f"cannot be read: {_compact(error)}") from error
+        raise DataFileError(f"cannot be read: {_reason(error)}") from error
 
     if path.suffix in YAML_SUFFIXES:
         try:
             return [("", document) for document in yaml.load_all(text, Loader=UniqueKeyLoader)]
-        except yaml.YAMLError as error:
+        except (yaml.YAMLError, ValueError, OverflowError) as error:
+            # PyYAML lets Python's own error through for a value it cannot build: a ValueError for
+            # the date 2026-02-30, an OverflowError for the escape "\UFFFFFFFF".
             raise DataFileError(f"not valid YAML: {_compact(error)}") from error
 
     if path.suffix in JSON_SUFFIXES:
