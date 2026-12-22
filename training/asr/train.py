@@ -22,7 +22,7 @@ from torch.utils.data import DataLoader
 
 from training.asr import model as models
 from training.asr.batches import select, training_batches
-from training.asr.checkpoint import save_trained
+from training.asr.checkpoint import CONFIG_FILE, save_trained
 from training.asr.config import Config, load_config
 from training.asr.corpus import SAMPLE_RATE, Utterance, list_stats, read_list
 from training.asr.data import UtteranceDataset, collate
@@ -83,6 +83,66 @@ def _require_training_rows(kept: list[Utterance], dropped: dict[str, int]) -> No
         raise ValueError(f"No usable training utterances after filtering ({counts})")
 
 
+def starting_weights(config: Config) -> dict:
+    """Where a run's weights start, as its report and its training state record it."""
+    return {
+        "mode": config.init.mode,
+        "checkpoint": config.init.checkpoint,
+        "revision": config.init.revision,
+    }
+
+
+def _recorded_start(out: Path, saved: dict) -> dict | None:
+    """The starting weights of a saved training state, or None when nothing records them.
+
+    A state written before it carried the record takes it from the checkpoint saved with it.
+    ``train-config.yml`` cannot stand in: every run rewrites it at its start, including a run
+    that stops before it saves a state.
+    """
+    if "init" in saved:
+        return saved["init"]
+    try:
+        text = (out / "checkpoint" / CONFIG_FILE).read_text(encoding="utf-8")
+        init = yaml.safe_load(text)["init"]
+        return {key: init[key] for key in ("mode", "checkpoint", "revision")}
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        return None
+
+
+def _described(start: dict) -> str:
+    if start["mode"] == "scratch":
+        return "random weights"
+    return f"{start['checkpoint']} at revision {start['revision']}"
+
+
+def resumable_state(out: Path, config: Config, device: torch.device) -> dict | None:
+    """The training state in ``out``, if there is one, to continue ``config`` from.
+
+    A state trained from other starting weights is refused: restoring it would continue those
+    weights while the run's files name the ones ``config`` starts from.
+    """
+    path = out / LAST_FILE
+    if not path.is_file():
+        return None
+    saved = torch.load(path, map_location=device, weights_only=False)
+    recorded, wanted = _recorded_start(out, saved), starting_weights(config)
+    if recorded == wanted:
+        return saved
+    if recorded is None:
+        problem = (
+            f"{path} has no record of the weights it was trained from, so --resume cannot "
+            f"confirm they are {_described(wanted)}"
+        )
+    else:
+        problem = (
+            f"{path} was trained from {_described(recorded)}, but {config.name} starts from "
+            f"{_described(wanted)}; --resume would continue the old weights under the new record"
+        )
+    raise ValueError(
+        f"{problem}. Nothing in {out} was changed. Start a fresh run with another --out."
+    )
+
+
 def train(
     config: Config,
     *,
@@ -107,6 +167,8 @@ def train(
     precision = precision_for(settings.precision, device)
     normaliser = Normaliser(config.language)
     out.mkdir(parents=True, exist_ok=True)
+    # Checked before the first write, so a refused resume leaves the earlier run as it was.
+    saved = resumable_state(out, config, device) if resume else None
     (out / CONFIG_COPY).write_text(yaml.safe_dump(config.to_dict(), allow_unicode=True))
 
     kept, dropped = select(
@@ -166,8 +228,7 @@ def train(
     step, first_epoch, first_batch = 0, 0, 0
     best_dev = last_dev = math.inf
     train_seconds = dev_seconds = 0.0
-    if resume and (out / LAST_FILE).is_file():
-        saved = torch.load(out / LAST_FILE, map_location=device, weights_only=False)
+    if saved is not None:
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         step = saved["step"]
@@ -283,6 +344,7 @@ def train(
                 "last_dev": last_dev,
                 "train_seconds": train_seconds,
                 "dev_seconds": dev_seconds,
+                "init": starting_weights(config),
             },
             out / LAST_FILE,
         )
@@ -290,11 +352,7 @@ def train(
     report = {
         "name": config.name,
         "language": config.language,
-        "init": {
-            "mode": config.init.mode,
-            "checkpoint": config.init.checkpoint,
-            "revision": config.init.revision,
-        },
+        "init": starting_weights(config),
         "sources": list(config.sources),
         "device": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
         "precision": precision,

@@ -126,7 +126,7 @@ A run goes to `runs/<config name>/` (`--out` to change it):
   `vocab.json`, and the config it was trained from, `config.yml`). `best/` has the lowest
   development-set error rate of the evaluated checkpoints; `checkpoint/` is the latest one.
 - `last.pt`: the training state at the latest evaluated checkpoint, including the next epoch
-  and batch to process with `--resume`.
+  and batch to process with `--resume`, and the starting weights the run was trained from.
 - `run.json`: what the run used and what it cost: device, precision, versions, seconds spent
   training and evaluating, and **`gpu_hours`**, the figure to report.
 - `train-config.yml`: the config the run was started with.
@@ -136,6 +136,11 @@ how to estimate a run: training hours equal the training data's hours times the 
 the speed. `--max-steps N` stops after at most N optimizer updates in total, which is the way
 to time one step before committing to a run. The learning-rate schedule covers the configured
 epochs, and `--resume` with a higher cap or without a cap continues at the next unprocessed batch.
+
+`--resume` continues only a run that started from the same weights. If the config's `init` mode,
+checkpoint or revision differs from what `last.pt` was trained from, the command stops before it
+changes anything in the run directory. That is the case for a run of `es-base.yml` made while the
+config still started from random weights: start a fresh run with another `--out`.
 
 On a GPU the run uses bf16 where the card supports it and fp32 otherwise (`train.precision`).
 `--workers` sets how many processes load audio (default 2). On a CPU, `--cpu-threads` bounds the

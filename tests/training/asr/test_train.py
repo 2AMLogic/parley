@@ -4,15 +4,33 @@ import json
 from dataclasses import replace
 
 import pytest
+import yaml
 
 torch = pytest.importorskip("torch")
+from transformers import Wav2Vec2Config, Wav2Vec2ForPreTraining
 
 from tests.sources.support import dump, write_register
-from tests.training.asr.support import config_data, write_audio, write_config
+from tests.training.asr.support import (
+    CHECKPOINT,
+    REVISION,
+    config_data,
+    write_audio,
+    write_config,
+)
 from tests.training.asr.test_config import register_data
 from training.asr import train
-from training.asr.config import load_config
+from training.asr.checkpoint import CONFIG_FILE
+from training.asr.config import InitConfig, ModelConfig, load_config
 from training.asr.corpus import Utterance, write_list
+
+
+def files(directory):
+    """Every file under ``directory`` with its bytes: what a refused run must leave as it was."""
+    return {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
 
 
 class TestSchedule:
@@ -211,7 +229,9 @@ class TestMain:
         saved = torch.load(out / train.LAST_FILE, weights_only=False)
         assert saved["optimizer"]["param_groups"][0]["lr"] > 0
         if legacy:
-            # Older capped checkpoints claimed the epoch was complete and ended at zero LR.
+            # Older capped checkpoints claimed the epoch was complete and ended at zero LR. They
+            # did not name their starting weights either: the checkpoint saved beside them does.
+            saved.pop("init")
             saved.pop("next_batch")
             saved["epoch"] += 1
             saved["optimizer"]["param_groups"][0]["lr"] = 0.0
@@ -252,6 +272,101 @@ class TestMain:
         report = train.train(config, resume=True, max_steps=1, **settings)
         assert report["optimizer_steps"] == 1
         assert (out / train.LAST_FILE).stat().st_mtime_ns == original_checkpoint
+
+    @pytest.mark.parametrize("recorded_in", [train.LAST_FILE, f"checkpoint/{CONFIG_FILE}"])
+    def test_a_run_from_random_weights_does_not_resume_from_a_checkpoint(
+        self, tmp_path, monkeypatch, recorded_in
+    ):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        scratch = load_config(self.scratch_config(tmp_path))
+        scratch = replace(scratch, train=replace(scratch.train, batch_seconds=1.0))
+        out = tmp_path / "runs" / "x"
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+        train.train(scratch, max_steps=1, **settings)
+        if recorded_in != train.LAST_FILE:
+            # A run made before last.pt named its starting weights.
+            saved = torch.load(out / train.LAST_FILE, weights_only=False)
+            del saved["init"]
+            torch.save(saved, out / train.LAST_FILE)
+        before = files(out)
+
+        def fail(*args, **kwargs):
+            pytest.fail("a refused resume must not build a model")
+
+        monkeypatch.setattr(train.models, "build", fail)
+        # The same run name, upgraded to start from the accepted checkpoint.
+        upgraded = replace(
+            scratch, init=InitConfig("pretrained", "ckpt-accepted", CHECKPOINT, REVISION)
+        )
+        with pytest.raises(ValueError, match="random weights.*fresh run") as refusal:
+            train.train(upgraded, resume=True, max_steps=2, **settings)
+
+        assert f"{CHECKPOINT} at revision {REVISION}" in str(refusal.value)
+        assert files(out) == before
+        # A fresh upgraded run that stopped before saving a state has rewritten the config copy.
+        (out / train.CONFIG_COPY).write_text(yaml.safe_dump(upgraded.to_dict()))
+        with pytest.raises(ValueError, match="random weights.*fresh run"):
+            train.train(upgraded, resume=True, max_steps=2, **settings)
+
+    def test_a_run_from_a_checkpoint_resumes_only_from_the_same_one(self, tmp_path):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        checkpoint = tmp_path / "pretrained"
+        Wav2Vec2ForPreTraining(
+            Wav2Vec2Config(
+                hidden_size=16, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32
+            )
+        ).save_pretrained(checkpoint)
+        config = load_config(self.scratch_config(tmp_path))
+        start = InitConfig("pretrained", "ckpt-accepted", str(checkpoint), REVISION)
+        config = replace(
+            config,
+            init=start,
+            model=ModelConfig(),
+            train=replace(config.train, batch_seconds=1.0),
+        )
+        out = tmp_path / "runs" / "x"
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+
+        first = train.train(config, max_steps=1, **settings)
+        before = files(out)
+        for other in (
+            InitConfig("scratch"),
+            replace(start, checkpoint=str(tmp_path / "another")),
+            replace(start, revision="1" * 40),
+        ):
+            with pytest.raises(ValueError, match="fresh run"):
+                train.train(replace(config, init=other), resume=True, **settings)
+            assert files(out) == before
+        final = train.train(config, resume=True, **settings)
+
+        recorded = {"mode": "pretrained", "checkpoint": str(checkpoint), "revision": REVISION}
+        assert first["init"] == final["init"] == recorded
+        assert torch.load(out / train.LAST_FILE, weights_only=False)["init"] == recorded
+        assert (first["optimizer_steps"], final["optimizer_steps"]) == (1, 3)
+
+    def test_a_state_with_no_record_of_its_starting_weights_does_not_resume(self, tmp_path):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        config = load_config(self.scratch_config(tmp_path))
+        config = replace(config, train=replace(config.train, batch_seconds=1.0))
+        out = tmp_path / "runs" / "x"
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+        train.train(config, max_steps=1, **settings)
+        saved = torch.load(out / train.LAST_FILE, weights_only=False)
+        del saved["init"]
+        torch.save(saved, out / train.LAST_FILE)
+        (out / "checkpoint" / CONFIG_FILE).unlink()
+        before = files(out)
+
+        with pytest.raises(ValueError, match="no record.*fresh run"):
+            train.train(config, resume=True, **settings)
+
+        assert files(out) == before
 
     @pytest.mark.parametrize(
         ("filtered_by", "counts"),
