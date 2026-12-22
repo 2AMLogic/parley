@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 
-from training.mt import vocabulary
+from training.mt import quantize, vocabulary
 from training.mt.common import (
     CHECKPOINT_FORMAT,
     PAD,
@@ -191,6 +191,22 @@ def model_arguments(config: Config, vocab_size: int) -> dict[str, Any]:
     return {"vocab_size": vocab_size, **config.model}
 
 
+def detached_weights(weights: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """``weights`` on the CPU, each distinct tensor copied once.
+
+    The embedding and the output layer are one tensor in the model. Copying it once keeps them
+    one tensor in a checkpoint, so its size does not count that matrix twice.
+    """
+    copies: dict[int, torch.Tensor] = {}
+    detached = {}
+    for name, tensor in weights.items():
+        key = tensor.data_ptr()
+        if key not in copies:
+            copies[key] = tensor.detach().to("cpu", copy=True)
+        detached[name] = copies[key]
+    return detached
+
+
 def save_checkpoint(
     path: Path,
     weights: dict[str, torch.Tensor],
@@ -209,7 +225,7 @@ def save_checkpoint(
         "version": CHECKPOINT_VERSION,
         "step": step,
         "model_args": model_args,
-        "model": {name: tensor.detach().cpu().clone() for name, tensor in weights.items()},
+        "model": detached_weights(weights),
         "vocabulary_sha256": run["vocabulary_sha256"],
         "config": config.raw,
         "sources": config.sources,
@@ -223,7 +239,8 @@ def save_checkpoint(
 def load_checkpoint(
     path: Path, device: torch.device | None = None
 ) -> tuple[TinyTransformer, dict[str, Any]]:
-    """The model and provenance in ``path``. A file this pipeline did not train is refused."""
+    """The model and provenance in ``path``, float32 or quantized. A file this pipeline did not
+    train is refused."""
     try:
         state = torch.load(path, map_location="cpu", weights_only=True)
     except OSError as error:
@@ -234,7 +251,7 @@ def load_checkpoint(
             "(CLAUDE.md rule 3: only Parley's own models translate or label)"
         )
     model = TinyTransformer(**state["model_args"])
-    model.load_state_dict(state["model"])
+    model.load_state_dict(quantize.rebuild(state["model"]))
     model.to(device if device is not None else torch.device("cpu"))
     model.eval()
     return model, state
@@ -351,10 +368,7 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
                 log.append({"step": step, "dev_loss": round(dev, 4)})
                 if dev < best:
                     best, best_step = dev, step
-                    best_weights = {
-                        name: tensor.detach().cpu().clone()
-                        for name, tensor in model.state_dict().items()
-                    }
+                    best_weights = detached_weights(model.state_dict())
             if last:
                 break
 

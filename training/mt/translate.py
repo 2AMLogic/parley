@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -34,6 +35,7 @@ class Translator:
         config: Config,
         device: torch.device,
         sources: list[str],
+        state: dict[str, Any] | None = None,
     ):
         self.model = model
         self.tokenizer = tokenizer
@@ -41,9 +43,11 @@ class Translator:
         self.device = device
         self.sources = list(sources)
         self.max_tokens = config.vocab["max_tokens"]
+        self.state = state if state is not None else {}
 
     @classmethod
     def from_checkpoint(cls, path: Path, device: torch.device | None = None) -> Translator:
+        """Bind ``path``, a float32 checkpoint or a quantized one; both load as float32 weights."""
         model, state = load_checkpoint(path, device)
         tokenizer_path = path.parent / vocabulary.VOCABULARY_FILE
         if not tokenizer_path.is_file():
@@ -61,6 +65,7 @@ class Translator:
             Config.from_dict(state["config"]),
             device,
             state["sources"],
+            state,
         )
 
     @torch.no_grad()

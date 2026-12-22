@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from training.mt import backtranslate, card, data, evaluate, train, vocabulary
+from training.mt import backtranslate, card, data, evaluate, quantize, train, vocabulary
 from training.mt.common import MtError
 from training.mt.config import load
 from training.mt.translate import Translator
@@ -120,6 +120,19 @@ def _baseline(args: argparse.Namespace) -> dict:
     return {"runs": len(args.run_dir)}
 
 
+def _quantize(args: argparse.Namespace) -> dict:
+    written = quantize.quantize_checkpoint(
+        Path(args.checkpoint), args.bits, group_size=None if args.bits == 8 else args.group_size
+    )
+    print(f"{written['file']}: {written['bytes']:,} bytes, sha256 {written['sha256']}")
+    return written
+
+
+def _results(args: argparse.Namespace) -> dict:
+    sys.stdout.write(card.results([Path(run_dir) for run_dir in args.run_dir]))
+    return {"runs": len(args.run_dir)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m training.mt", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -169,6 +182,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     command.add_argument("--run-dir", action="append", required=True)
     command.add_argument("--checkpoint", default="best")
+    command = commands.add_parser(
+        "quantize", help="write a checkpoint with 8-bit or 4-bit weights beside a trained one"
+    )
+    command.add_argument(
+        "--checkpoint", required=True, help="path to a float32 .pt file this pipeline trained"
+    )
+    command.add_argument("--bits", type=int, choices=(8, 4), required=True)
+    command.add_argument(
+        "--group-size",
+        type=int,
+        default=quantize.DEFAULT_GROUP_SIZE,
+        help="weights per scale at 4 bits (default: 128); 8 bits uses one scale per row",
+    )
+    command = commands.add_parser(
+        "results", help="write the results table for the given run directories"
+    )
+    command.add_argument("--run-dir", action="append", required=True)
     args = parser.parse_args(argv)
     handlers = {
         "prepare": _stage("prepare"),
@@ -181,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         "backtranslate": _backtranslate,
         "card": _card,
         "baseline": _baseline,
+        "quantize": _quantize,
+        "results": _results,
     }
     try:
         handlers[args.command](args)

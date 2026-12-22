@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from training.mt import quantize
 from training.mt.common import MtError, read_json, register_root
 from training.mt.config import Config, load_register_at
 
@@ -16,6 +17,7 @@ UN_ACKNOWLEDGEMENT = (
 WEIGHTS_LICENCE = "CC-BY 4.0 (LICENSES/CC-BY-4.0.txt)"
 CODE_LICENCE = "Apache-2.0 (LICENSE)"
 CHECKPOINT = "best"
+FLOAT32 = "float32"
 NOT_MEASURED = "Not evaluated yet: run `python -m training.mt evaluate` on this run's checkpoint."
 
 
@@ -194,4 +196,56 @@ def baseline(run_dirs: list[Path], *, checkpoint: str = CHECKPOINT) -> str:
             f"{run.get('steps', 0):,} | {scores.get('chrf', '—')} | {scores.get('bleu', '—')} | "
             f"{median} | {run.get('gpu_hours', 0)} | {test} |"
         )
+    return "\n".join([head, rule, *rows]) + "\n"
+
+
+def _precision(metrics: dict[str, Any]) -> str:
+    """What a record's checkpoint stores its weights as, read from its quantization record."""
+    quantization = metrics.get("quantization")
+    if not quantization:
+        return FLOAT32
+    return quantize.label(quantization["bits"], quantization["group_size"])
+
+
+def _order(path: Path, metrics: dict[str, Any]) -> tuple:
+    """Float32 checkpoints first, then the finer precisions before the coarser ones."""
+    quantization = metrics.get("quantization")
+    if not quantization:
+        return (0, 0, 0, path.name)
+    return (1, -quantization["bits"], -(quantization["group_size"] or 0), path.name)
+
+
+def results(run_dirs: list[Path]) -> str:
+    """One Markdown table row per evaluated checkpoint, from its metrics record.
+
+    Each row gives the precision, the size in bytes, chrF, BLEU, their gap to the checkpoint it
+    was quantized from and the CPU median latency, all as the records have them.
+    """
+    head = (
+        "| Run | Direction | Precision | Checkpoint | Size (bytes) | chrF | BLEU | Δ chrF |"
+        " Δ BLEU | CPU median |"
+    )
+    rule = "|---|---|---|---|---:|---:|---:|---:|---:|---:|"
+    rows = []
+    for run_dir in run_dirs:
+        records = sorted(
+            ((read_json(path), path) for path in run_dir.glob("*.metrics.json")),
+            key=lambda record: _order(record[1], record[0]),
+        )
+        for metrics, _ in records:
+            scores = metrics.get("scores") or {}
+            gap = metrics.get("gap") or {}
+            latency = metrics.get("cpu_latency") or {}
+            checkpoint = metrics.get("checkpoint") or {}
+            median = f"{latency['p50_ms']} ms" if latency.get("sentences") else "—"
+            size = f"{checkpoint['bytes']:,}" if "bytes" in checkpoint else "—"
+            deltas = [
+                f"{gap[metric]:+.2f}" if metric in gap else "—" for metric in ("chrf", "bleu")
+            ]
+            rows.append(
+                f"| {metrics['run']} | {' → '.join(metrics['direction'].split('-'))} | "
+                f"{_precision(metrics)} | {checkpoint.get('file', '—')} | {size} | "
+                f"{scores.get('chrf', '—')} | {scores.get('bleu', '—')} | "
+                f"{deltas[0]} | {deltas[1]} | {median} |"
+            )
     return "\n".join([head, rule, *rows]) + "\n"

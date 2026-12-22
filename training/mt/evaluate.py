@@ -10,7 +10,15 @@ import torch
 from sacrebleu.metrics import BLEU, CHRF
 
 from training.mt import data
-from training.mt.common import MtError, register_root, sha256_file, write_json
+from training.mt.common import (
+    MtError,
+    environment,
+    git_commit,
+    read_json,
+    register_root,
+    sha256_file,
+    write_json,
+)
 from training.mt.config import Config, gate, load_documents
 from training.mt.corpora import TEST_SETS
 from training.mt.translate import Translator
@@ -137,6 +145,48 @@ def cpu_latency(translator: Translator, sentences: list[str], threads: int) -> d
     }
 
 
+def baseline_record(checkpoint: Path, quantization: dict[str, Any]) -> dict[str, Any]:
+    """The record of the checkpoint ``quantization`` was made from, which must sit beside it."""
+    source = checkpoint.parent / quantization["from_checkpoint"]["file"]
+    record = source.with_suffix(".metrics.json")
+    if not record.is_file():
+        raise MtError(
+            f"{record} is missing: run `python -m training.mt evaluate --checkpoint {source}` "
+            f"before {checkpoint.name}, so its gap to {source.name} can be taken"
+        )
+    return read_json(record)
+
+
+def gap(record: dict[str, Any], baseline: dict[str, Any], *, checkpoint: Path) -> dict[str, float]:
+    """``record``'s chrF and BLEU less those of ``baseline``, to two decimals.
+
+    ``baseline`` must score the checkpoint the one at ``checkpoint`` was quantized from, on the
+    same test set, with the same decoding and metric settings; otherwise this refuses and names
+    what to run first.
+    """
+    from_ = record["quantization"]["from_checkpoint"]
+    theirs, mine = baseline.get("scores") or {}, record["scores"]
+    differences = []
+    if (baseline.get("checkpoint") or {}).get("sha256") != from_["sha256"]:
+        differences.append(f"it scores a checkpoint other than {from_['file']}")
+    if baseline.get("test_set") != record["test_set"]:
+        differences.append("it was made on another test set")
+    if baseline.get("decoding") != record["decoding"]:
+        differences.append(f"it used other decoding ({baseline.get('decoding')!r})")
+    for metric in ("bleu", "chrf"):
+        if theirs.get(f"{metric}_signature") != mine[f"{metric}_signature"]:
+            differences.append(f"its {metric.upper()} was computed with other settings")
+    if differences:
+        source = checkpoint.parent / from_["file"]
+        raise MtError(
+            f"the record of {from_['file']} cannot be compared with this one: "
+            + "; ".join(differences)
+            + f". Run `python -m training.mt evaluate --checkpoint {source}` first, then "
+            f"{checkpoint.name} again"
+        )
+    return {metric: round(mine[metric] - theirs[metric], 2) for metric in ("bleu", "chrf")}
+
+
 def evaluate(
     checkpoint: Path,
     *,
@@ -144,24 +194,40 @@ def evaluate(
     device_name: str | None = None,
     with_latency: bool = True,
 ) -> dict[str, Any]:
-    """Score ``checkpoint``; write ``<checkpoint>.metrics.json`` and the hypotheses beside it."""
+    """Score ``checkpoint``; write ``<checkpoint>.metrics.json`` and the hypotheses beside it.
+
+    A quantized checkpoint goes through exactly the same test set, decoding and scoring, and
+    its record also says how it was quantized and how far its scores are behind the record of
+    the checkpoint it was made from.
+    """
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
     translator = Translator.from_checkpoint(checkpoint, device)
     config = translator.config
     work_dir = work_dir if work_dir is not None else checkpoint.parent
     srcs, refs, provenance = test_set(config, work_dir)
+    quantization = translator.state.get("quantization")
+    baseline = baseline_record(checkpoint, quantization) if quantization else None
     started = time.perf_counter()
     hypotheses = translator(srcs, config.evaluation["batch_sentences"])
     metrics: dict[str, Any] = {
         "run": config.name,
         "direction": config.raw["direction"],
-        "checkpoint": {"file": checkpoint.name, "sha256": sha256_file(checkpoint)},
+        "checkpoint": {
+            "file": checkpoint.name,
+            "sha256": sha256_file(checkpoint),
+            "bytes": checkpoint.stat().st_size,
+        },
         "parameters": translator.model.parameter_count(),
         "decoding": "greedy",
         "test_set": provenance,
         "translate_seconds": round(time.perf_counter() - started, 1),
         "scores": score(hypotheses, refs),
+        "git_commit": git_commit(work_dir),
+        "environment": environment(),
     }
+    if quantization:
+        metrics["quantization"] = quantization
+        metrics["gap"] = gap(metrics, baseline, checkpoint=checkpoint)
     count = config.evaluation["latency_sentences"]
     if with_latency and count > 0:
         cpu = Translator.from_checkpoint(checkpoint, torch.device("cpu"))

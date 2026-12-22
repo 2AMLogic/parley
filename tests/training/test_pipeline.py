@@ -1,6 +1,7 @@
 """The whole pipeline end to end on a synthetic corpus, and the rules it enforces."""
 
 import math
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -9,24 +10,20 @@ import pytest
 import torch
 import yaml
 
-from tests.training.support import CONFIG, corpus, install_register, merged, write_config
-from training.mt import backtranslate, card, data, evaluate, train, vocabulary
-from training.mt.common import CHECKPOINT_FORMAT, MtError, read_json, sha256_file
+from tests.training.support import (
+    CHECKPOINT_KEYS,
+    CONFIG,
+    corpus,
+    install_register,
+    merged,
+    write_config,
+)
+from training.mt import backtranslate, card, data, evaluate, quantize, train, vocabulary
+from training.mt.__main__ import main
+from training.mt.common import CHECKPOINT_FORMAT, MtError, read_json, sha256_file, write_json
 from training.mt.config import Config, load
 from training.mt.model import TinyTransformer
 from training.mt.translate import Translator
-
-CHECKPOINT_KEYS = {
-    "format",
-    "version",
-    "step",
-    "model_args",
-    "model",
-    "vocabulary_sha256",
-    "config",
-    "sources",
-    "run",
-}
 
 
 def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[Config, Path]:
@@ -189,6 +186,175 @@ def test_translate_keeps_the_order_and_blank_lines(tmp_path: Path):
     translator = Translator.from_checkpoint(work / "best.pt", torch.device("cpu"))
     assert translator(["the house is very big", "", "hola"])[1] == ""
     assert len(translator(["uno", "dos", "", "tres"])) == 4
+
+
+def test_a_trained_checkpoint_stores_the_tied_matrix_once(tmp_path: Path):
+    install_register(tmp_path)
+    _, work = run_pipeline(tmp_path)
+    for name in ("best.pt", "last.pt"):
+        model = torch.load(work / name, weights_only=True)["model"]
+        assert model["embed.weight"].data_ptr() == model["head.weight"].data_ptr(), name
+
+
+def test_quantized_checkpoints_are_scored_exactly_like_the_float32_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    install_register(tmp_path)
+    _, work = run_pipeline(tmp_path)
+    baseline = evaluate.evaluate(work / "best.pt", work_dir=work, with_latency=False)
+    assert baseline["checkpoint"] == {
+        "file": "best.pt",
+        "sha256": sha256_file(work / "best.pt"),
+        "bytes": (work / "best.pt").stat().st_size,
+    }
+    assert "quantization" not in baseline and "gap" not in baseline
+    assert "git_commit" in baseline and baseline["environment"]["torch"] == torch.__version__
+    int8 = quantize.quantize_checkpoint(work / "best.pt", 8)
+    int4 = quantize.quantize_checkpoint(work / "best.pt", 4, group_size=16)
+    assert int4["bytes"] < int8["bytes"] < baseline["checkpoint"]["bytes"]
+    records = {}
+    for written, bits, group in ((int8, 8, None), (int4, 4, 16)):
+        path = work / written["file"]
+        record = evaluate.evaluate(path, work_dir=work, with_latency=False)
+        assert record["checkpoint"] == {
+            "file": written["file"],
+            "sha256": written["sha256"],
+            "bytes": written["bytes"],
+        }
+        assert record["run"] == baseline["run"] and record["direction"] == baseline["direction"]
+        assert record["test_set"] == baseline["test_set"]
+        assert record["decoding"] == baseline["decoding"]
+        for metric in ("bleu", "chrf"):
+            signature = f"{metric}_signature"
+            assert record["scores"][signature] == baseline["scores"][signature]
+        assert record["quantization"] == {
+            "method": "round-to-nearest",
+            "bits": bits,
+            "group_size": group,
+            "from_checkpoint": {"file": "best.pt", "sha256": baseline["checkpoint"]["sha256"]},
+            "tensors": record["quantization"]["tensors"],
+        }
+        assert record["gap"] == {
+            metric: round(record["scores"][metric] - baseline["scores"][metric], 2)
+            for metric in ("bleu", "chrf")
+        }
+        assert record["git_commit"] == baseline["git_commit"]
+        assert record["environment"] == baseline["environment"]
+        assert read_json(work / f"{path.stem}.metrics.json") == record
+        assert (work / f"{path.stem}.hypotheses.txt").is_file()
+        records[written["file"]] = record
+    translator = Translator.from_checkpoint(work / "best.int8.pt", torch.device("cpu"))
+    assert len(translator(["the house is very big"])) == 1
+    provenance = backtranslate.backtranslate(
+        work / "best.int8.pt", monolingual(tmp_path), tmp_path / "synthetic", device_name="cpu"
+    )
+    assert provenance["model"]["checkpoint_sha256"] == int8["sha256"]
+    table = card.results([work])
+    head = "| Run | Direction | Precision | Checkpoint | Size (bytes) | chrF | BLEU |"
+    lines = table.splitlines()
+    assert len(lines) == 5 and lines[0].startswith(head) and lines[1].startswith("|---")
+    scores = baseline["scores"]
+    assert lines[2] == (
+        f"| tiny-en-es | en → es | float32 | best.pt | {baseline['checkpoint']['bytes']:,} | "
+        f"{scores['chrf']} | {scores['bleu']} | — | — | — |"
+    )
+    for line, (written, precision) in zip(
+        lines[3:], ((int8, "int8"), (int4, "int4-g16")), strict=True
+    ):
+        record = records[written["file"]]
+        scores, gap = record["scores"], record["gap"]
+        assert line == (
+            f"| tiny-en-es | en → es | {precision} | {written['file']} | {written['bytes']:,} | "
+            f"{scores['chrf']} | {scores['bleu']} | {gap['chrf']:+.2f} | {gap['bleu']:+.2f} | — |"
+        )
+    assert main(["results", "--run-dir", str(work)]) == 0
+    assert capsys.readouterr().out == table
+
+
+def test_the_gap_needs_a_record_of_the_float32_checkpoint_scored_the_same_way(
+    tmp_path: Path,
+):
+    install_register(tmp_path)
+    _, work = run_pipeline(tmp_path)
+    quantize.quantize_checkpoint(work / "best.pt", 8)
+    with pytest.raises(MtError, match=rf"evaluate --checkpoint {re.escape(str(work / 'best.pt'))}"):
+        evaluate.evaluate(work / "best.int8.pt", work_dir=work, with_latency=False)
+    assert not (work / "best.int8.metrics.json").exists()
+    evaluate.evaluate(work / "best.pt", work_dir=work, with_latency=False)
+    record = read_json(work / "best.metrics.json")
+    record["test_set"]["sha256"] = "0" * 64
+    write_json(work / "best.metrics.json", record)
+    with pytest.raises(MtError, match="another test set"):
+        evaluate.evaluate(work / "best.int8.pt", work_dir=work, with_latency=False)
+    assert not (work / "best.int8.metrics.json").exists()
+
+
+def metrics_record(**overrides) -> dict:
+    """A metrics record as ``evaluate`` writes one, ``overrides`` replacing its sections."""
+    record = {
+        "run": "tiny-en-es",
+        "direction": "en-es",
+        "checkpoint": {"file": "best.pt", "sha256": "a" * 64, "bytes": 100},
+        "decoding": "greedy",
+        "test_set": {"name": "held-out test split", "pairs": 3, "sha256": "c" * 64},
+        "scores": {
+            "bleu": 10.0,
+            "bleu_signature": "nrefs:1",
+            "chrf": 20.0,
+            "chrf_signature": "nc:6",
+        },
+    }
+    record.update(overrides)
+    return record
+
+
+def quantized_record(**overrides) -> dict:
+    return metrics_record(
+        checkpoint={"file": "best.int8.pt", "sha256": "b" * 64, "bytes": 25},
+        scores={"bleu": 9.5, "bleu_signature": "nrefs:1", "chrf": 19.0, "chrf_signature": "nc:6"},
+        quantization={"from_checkpoint": {"file": "best.pt", "sha256": "a" * 64}},
+        **overrides,
+    )
+
+
+def test_the_gap_is_the_scores_less_the_baseline_scores():
+    assert evaluate.gap(quantized_record(), metrics_record(), checkpoint=Path("runs/q.pt")) == {
+        "chrf": -1.0,
+        "bleu": -0.5,
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            {"checkpoint": {"file": "best.pt", "sha256": "d" * 64, "bytes": 100}},
+            "other than best.pt",
+        ),
+        (
+            {"test_set": {"name": "held-out test split", "pairs": 3, "sha256": "e" * 64}},
+            "another test set",
+        ),
+        ({"decoding": "beam"}, "decoding"),
+        (
+            {
+                "scores": {
+                    "bleu": 10.0,
+                    "bleu_signature": "tok:intl",
+                    "chrf": 20.0,
+                    "chrf_signature": "nc:6",
+                }
+            },
+            "BLEU",
+        ),
+    ],
+)
+def test_the_gap_is_refused_when_the_records_cannot_be_compared(change: dict, reason: str):
+    with pytest.raises(MtError, match=reason) as raised:
+        evaluate.gap(
+            quantized_record(), metrics_record(**change), checkpoint=Path("runs/best.int8.pt")
+        )
+    assert "python -m training.mt evaluate --checkpoint runs/best.pt" in str(raised.value)
 
 
 def monolingual(tmp_path: Path, source: str = "europarl", language: str = "es") -> Path:
