@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/2AMLogic/parley/scenarios/card.schema.json",
+  "title": "A scenario cue card",
+  "description": "One role-play: its setting, two roles, and the invented details each role may see. The rules that need more than one field are checked by scenarios.card and listed in docs/cue-cards.md.",
+  "type": "object",
+  "required": ["id", "version", "status", "setting", "details", "roles"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "The card's stable id. A session record names it as its scenario_id.",
+      "$ref": "#/$defs/slug"
+    },
+    "version": {
+      "description": "The version of the card's text. Raise it by one whenever the text or the details change.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "status": {
+      "description": "example: a placeholder, never used for a recorded session. draft: written by a paid writer, not yet checked. production: written and checked by two paid bilingual writers.",
+      "enum": ["example", "draft", "production"]
+    },
+    "setting": {
+      "description": "Where the role-play takes place, as a short label for writers and operators. Speakers never see it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "written_by": {
+      "description": "The reviewer code of the paid bilingual writer who wrote the text.",
+      "$ref": "#/$defs/reviewer_code"
+    },
+    "checked_by": {
+      "description": "The reviewer code of the paid bilingual writer who checked the text. Another person than written_by.",
+      "$ref": "#/$defs/reviewer_code"
+    },
+    "details": {
+      "description": "The invented details the role-play uses, each filled once per conversation and shown only to the roles listed under it.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/detail" }
+    },
+    "roles": {
+      "description": "The two roles of the role-play.",
+      "type": "object",
+      "required": ["A", "B"],
+      "additionalProperties": false,
+      "properties": {
+        "A": { "$ref": "#/$defs/role" },
+        "B": { "$ref": "#/$defs/role" }
+      }
+    }
+  },
+  "$defs": {
+    "slug": {
+      "description": "A short name made of lower-case letters and digits separated by single hyphens.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "key": {
+      "description": "A detail's name: a lower-case letter, then lower-case letters, digits or underscores. A role's text refers to it in braces, such as {guest_name}.",
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "language": {
+      "description": "The language a role speaks and reads its half in.",
+      "enum": ["en", "es"]
+    },
+    "reviewer_code": {
+      "description": "A reviewer's code: the letter R and four digits, as in the dataset format.",
+      "type": "string",
+      "pattern": "^R[0-9]{4}$"
+    },
+    "text": {
+      "description": "Text written by a person, in the role's language.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "line": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "labels": {
+      "description": "The detail's name as a speaker sees it, by language.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "enum": ["en", "es"] },
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 60 }
+    },
+    "detail": {
+      "description": "One invented detail: what kind of value it is, and how it is labelled. Only a number has a min and a max.",
+      "type": "object",
+      "required": ["kind", "label"],
+      "properties": {
+        "kind": {
+          "enum": ["name", "phone", "address", "date", "time", "amount", "code", "number"]
+        },
+        "label": { "$ref": "#/$defs/labels" }
+      },
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "number" } }, "required": ["kind"] },
+          "then": {
+            "properties": {
+              "min": {
+                "description": "The smallest number the detail may hold. 1 when left out.",
+                "$ref": "#/$defs/bound"
+              },
+              "max": {
+                "description": "The largest number the detail may hold. 999 when left out.",
+                "$ref": "#/$defs/bound"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "bound": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 999999
+    },
+    "role": {
+      "description": "One role's half of the card.",
+      "type": "object",
+      "required": ["language", "goal", "constraints", "details"],
+      "additionalProperties": false,
+      "properties": {
+        "language": { "$ref": "#/$defs/language" },
+        "goal": { "$ref": "#/$defs/text" },
+        "constraints": {
+          "description": "What the role must and must not do.",
+          "type": "array",
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/line" }
+        },
+        "details": {
+          "description": "The details this role may see and use. Each names a key under details.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/key" }
+        }
+      }
+    }
+  }
+}

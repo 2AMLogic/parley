@@ -1,0 +1,90 @@
+"""The command line validates cards, fills one, shows one role's half and builds the preview."""
+
+import json
+
+import pytest
+
+from scenarios.__main__ import main
+from tests.scenarios.support import card, dump, write
+
+
+def run(*argv):
+    return main(list(argv))
+
+
+class TestValidate:
+    def test_the_committed_cards_pass(self, capsys):
+        assert run("validate") == 0
+
+        assert capsys.readouterr().out == "OK: 3 cards checked against card.schema.json\n"
+
+    def test_one_card_passes(self, capsys, tmp_path):
+        path = write(tmp_path, "one.yml", dump(card()))
+
+        assert run("validate", str(path)) == 0
+
+        assert capsys.readouterr().out == "OK: 1 card checked against card.schema.json\n"
+
+    def test_a_bad_card_fails_and_names_the_problem(self, capsys, tmp_path):
+        broken = card()
+        broken["roles"]["A"]["language"] = "fr"
+        path = write(tmp_path, "bad.yml", dump(broken))
+
+        assert run("validate", str(path)) == 1
+
+        err = capsys.readouterr().err
+        assert "$.roles.A.language: 'fr' is not one of ['en', 'es']" in err
+        assert "1 problem found" in err
+
+    def test_a_missing_file_fails(self, capsys, tmp_path):
+        assert run("validate", str(tmp_path / "absent.yml")) == 1
+
+        assert "cannot be read" in capsys.readouterr().err
+
+
+class TestFill:
+    def test_fill_prints_the_record(self, capsys):
+        assert run("fill", "pharmacy-pickup", "--seed", "3", "--today", "2026-12-22") == 0
+
+        data = json.loads(capsys.readouterr().out)
+        assert data["card"] == "pharmacy-pickup"
+        assert set(data["details"]) == set(card("pharmacy-pickup")["details"])
+
+    def test_an_unknown_card_fails(self, capsys):
+        assert run("fill", "no-such-card", "--seed", "3") == 1
+
+        assert "no card with id 'no-such-card'" in capsys.readouterr().err
+
+    def test_a_date_that_is_not_a_day_is_a_usage_error(self, capsys):
+        with pytest.raises(SystemExit) as caught:
+            run("fill", "pharmacy-pickup", "--seed", "3", "--today", "2026-13-40")
+
+        assert caught.value.code == 2
+
+
+class TestHalf:
+    def test_half_prints_one_roles_view(self, capsys):
+        argv = ["half", "front-desk-checkin", "--role", "A", "--seed", "3", "--allow-unchecked"]
+
+        assert run(*argv) == 0
+
+        view = json.loads(capsys.readouterr().out)
+        assert (view["role"], view["language"]) == ("A", "en")
+        assert "booking_ref" in {detail["key"] for detail in view["details"]}
+        assert "room_number" not in {detail["key"] for detail in view["details"]}
+
+    def test_an_example_card_needs_the_flag(self, capsys):
+        assert run("half", "front-desk-checkin", "--role", "A", "--seed", "3") == 1
+
+        assert "example" in capsys.readouterr().err
+
+
+class TestPreview:
+    def test_preview_builds_into_the_given_directory(self, capsys, tmp_path):
+        out = tmp_path / "site"
+
+        assert run("preview", "--out", str(out), "--seed", "11", "--today", "2026-12-22") == 0
+
+        assert (out / "index.html").is_file()
+        assert (out / "pharmacy-pickup" / "a.html").is_file()
+        assert str(out / "index.html") in capsys.readouterr().out

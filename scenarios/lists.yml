@@ -1,0 +1,85 @@
+# Invented values that the detail generator draws on for cue cards (scenarios/details.py).
+#
+# Nothing here is a real person's name, a real phone number or a real address (CLAUDE.md rule 4):
+# a name is a pairing of two common names made afresh at each fill; a phone number is in the
+# 555-0100 to 555-0199 range, which the North American Numbering Plan reserves for fiction; and
+# the streets and towns are made up. Keep it that way when editing: add values, never records.
+
+first_names:
+  - Ana
+  - Andrés
+  - Caleb
+  - Carlos
+  - Clara
+  - Diego
+  - Elena
+  - Ethan
+  - Félix
+  - Hazel
+  - Isabel
+  - Ivy
+  - Javier
+  - Jonah
+  - June
+  - Lucía
+  - Martín
+  - Miles
+  - Nora
+  - Owen
+  - Rafael
+  - Ruby
+  - Sofía
+  - Valeria
+
+last_names:
+  - Aldana
+  - Ashby
+  - Bennett
+  - Campos
+  - Crane
+  - Delgado
+  - Ellery
+  - Ferreira
+  - Fuentes
+  - Ibarra
+  - Lindqvist
+  - Marsh
+  - Molina
+  - Navarro
+  - Okafor
+  - Pineda
+  - Quist
+  - Rojas
+  - Salazar
+  - Serrano
+  - Thornton
+  - Torres
+  - Vargas
+  - Whitaker
+
+streets:
+  - Alder
+  - Birchwood
+  - Cedarvale
+  - Elmridge
+  - Hawthorn
+  - Juniper
+  - Linden
+  - Maplewood
+  - Oakhurst
+  - Rowanfield
+  - Spruceline
+  - Willowbank
+
+# The lists are aligned: the first type of each language names the same kind of street.
+street_types:
+  en: [Street, Avenue, Road, Lane, Drive, Terrace]
+  es: [Calle, Avenida, Camino, Pasaje, Paseo, Plaza]
+
+cities:
+  - Alderbrook
+  - Fairholm
+  - Havenbrook
+  - Larkfield
+  - Millhaven
+  - Wrenville

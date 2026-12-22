@@ -1,0 +1,34 @@
+id: front-desk-checkin
+version: 1
+status: example
+setting: Front desk and appointments
+details:
+  guest_name: {kind: name, label: {en: Guest name, es: Nombre del huésped}}
+  booking_ref: {kind: code, label: {en: Booking reference, es: Código de reserva}}
+  room_number: {kind: number, min: 101, max: 499, label: {en: Room number, es: Número de habitación}}
+  nights: {kind: number, min: 1, max: 7, label: {en: Nights, es: Noches}}
+  rate: {kind: amount, label: {en: Rate per night, es: Precio por noche}}
+  checkout_day: {kind: date, label: {en: Check-out day, es: Día de salida}}
+  phone: {kind: phone, label: {en: Phone number, es: Número de teléfono}}
+roles:
+  A:
+    language: en
+    goal: >-
+      You are a traveller arriving at a small hotel in the evening. You have a booking under
+      {guest_name} and want to check in, confirm the room and the check-out day, and settle one
+      problem with the booking.
+    constraints:
+      - Speak only English.
+      - Give the booking reference {booking_ref} and the phone number {phone} when the clerk asks for them.
+      - Do not give any name, number or address that is not on this card.
+    details: [guest_name, booking_ref, nights, checkout_day, phone]
+  B:
+    language: es
+    goal: >-
+      Eres el recepcionista de un hotel pequeño. Recibe a {guest_name}, busca la reserva,
+      confirma la habitación y el día de salida y resuelve el problema que plantea el cliente.
+    constraints:
+      - Habla solo en español.
+      - Di el número de la habitación solo cuando hayas encontrado la reserva.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [guest_name, room_number, nights, rate, checkout_day]
