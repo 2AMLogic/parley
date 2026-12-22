@@ -3,7 +3,11 @@
 Nothing here is a recording: a "voice" is a buzz of harmonics, written to a temporary directory.
 """
 
+import errno
 import json
+import os
+import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -88,6 +92,33 @@ def upload(directory, tracks=None, *, offsets=None, change=None):
     path = directory / "upload.json"
     path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def no_hard_links(monkeypatch):
+    """Make every hard link fail the way a file system that has none refuses one.
+
+    Returns the refusal, for a test that wraps it.
+    """
+
+    def refuse(source, destination, **_):
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP), source, None, destination)
+
+    monkeypatch.setattr(os, "link", refuse)
+    return refuse
+
+
+@contextmanager
+def umask(mask):
+    """Create files under ``mask`` inside the block, then put the earlier umask back."""
+    earlier = os.umask(mask)
+    try:
+        yield
+    finally:
+        os.umask(earlier)
+
+
+def permissions(path):
+    return stat.S_IMODE(Path(path).stat().st_mode)
 
 
 def spans(result, track):

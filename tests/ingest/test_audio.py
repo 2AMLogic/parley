@@ -1,10 +1,17 @@
 """A track is decoded as it was uploaded, and its copy is one channel at 16 kHz."""
 
+import errno
+import os
+from pathlib import Path
+
 import numpy as np
 import pytest
 import soundfile as sf
 
 from ingest import audio
+from tests.ingest.support import no_hard_links, permissions, umask
+
+HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
 
 
 def tone(frequency, rate, seconds=1.0, level=0.5):
@@ -138,14 +145,85 @@ class TestStoreOriginal:
             audio.store_original(tmp_path / "upload.wav", tmp_path / "kept" / "original.wav")
         assert [path.name for path in (tmp_path / "kept").iterdir()] == ["original.flac"]
 
+    def test_a_store_without_hard_links_keeps_the_original_too(self, tmp_path, monkeypatch):
+        no_hard_links(monkeypatch)
+        (tmp_path / "upload.wav").write_bytes(b"any bytes at all")
+        destination = tmp_path / "kept" / "original.wav"
+
+        digest = audio.store_original(tmp_path / "upload.wav", destination)
+
+        assert destination.read_bytes() == b"any bytes at all"
+        assert digest == audio.sha256(tmp_path / "upload.wav")
+        assert list(destination.parent.iterdir()) == [destination]
+        assert audio.store_original(tmp_path / "upload.wav", destination) == digest
+
+    def test_without_hard_links_a_file_that_got_there_first_is_not_replaced(
+        self, tmp_path, monkeypatch
+    ):
+        # A writer that holds no lock puts its file there as this run goes to put its own.
+        (tmp_path / "upload.wav").write_bytes(b"one upload")
+        destination = tmp_path / "kept" / "original.wav"
+        refuse = no_hard_links(monkeypatch)
+
+        def get_there_first(source, target, **options):
+            Path(target).write_bytes(b"another upload")
+            refuse(source, target, **options)
+
+        monkeypatch.setattr(audio.os, "link", get_there_first)
+        with pytest.raises(audio.AudioError, match="already holds a different original"):
+            audio.store_original(tmp_path / "upload.wav", destination)
+        assert destination.read_bytes() == b"another upload"
+        assert list(destination.parent.iterdir()) == [destination]
+
+    def test_without_hard_links_a_copy_that_cannot_be_moved_leaves_the_track_free(
+        self, tmp_path, monkeypatch
+    ):
+        no_hard_links(monkeypatch)
+        (tmp_path / "upload.wav").write_bytes(b"any bytes at all")
+        destination = tmp_path / "kept" / "original.wav"
+        replace = audio.os.replace
+
+        def fail_for_the_original(source, target, **options):
+            if Path(target) == destination:
+                raise OSError(errno.EIO, os.strerror(errno.EIO), source, None, target)
+            return replace(source, target, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(audio.os, "replace", fail_for_the_original)
+            with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+                audio.store_original(tmp_path / "upload.wav", destination)
+        assert list(destination.parent.iterdir()) == []
+
+        digest = audio.store_original(tmp_path / "upload.wav", destination)
+        assert digest == audio.sha256(destination) == audio.sha256(tmp_path / "upload.wav")
+
+    @HARD_LINKS
+    @pytest.mark.parametrize("mask", [0o027, 0o002], ids=["umask 027", "umask 002"])
+    def test_the_original_has_the_permissions_of_any_new_file(
+        self, tmp_path, monkeypatch, mask, hard_links
+    ):
+        if not hard_links:
+            no_hard_links(monkeypatch)
+        (tmp_path / "upload.wav").write_bytes(b"any bytes at all")
+        destination = tmp_path / "kept" / "original.wav"
+
+        with umask(mask):
+            audio.store_original(tmp_path / "upload.wav", destination)
+            (tmp_path / "new").write_bytes(b"made the usual way")
+
+        assert permissions(destination) == permissions(tmp_path / "new") == 0o666 & ~mask
+
+    @HARD_LINKS
     @pytest.mark.parametrize("extension", [".wav", ".flac"])
     @pytest.mark.parametrize("step", ["check_original", "shutil.copyfile"])
     @pytest.mark.parametrize("other", [b"another upload", b"one upload"], ids=["differs", "same"])
     def test_a_result_is_the_stored_original_when_two_runs_store_at_once(
-        self, tmp_path, monkeypatch, step, other, extension
+        self, tmp_path, monkeypatch, step, other, extension, hard_links
     ):
         # A second run stores its upload while the first is at ``step``: after the first has
         # found the track free, or as it starts to copy.
+        if not hard_links:
+            no_hard_links(monkeypatch)
         (tmp_path / "first.wav").write_bytes(b"one upload")
         (tmp_path / "second.wav").write_bytes(other)
         destination = tmp_path / "kept" / "original.wav"

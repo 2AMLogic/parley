@@ -102,6 +102,9 @@ decoding step in front of ingest.
   it or keep a second one. An original is put in place whole and never over one that is there, and a run reports
   an original only after reading back what the store holds. Concurrent ingests for one session take turns
   checking and storing both tracks and writing the result. Different sessions can be stored at the same time.
+- **The store is an ordinary directory.** Every stored file, the originals included, has the permissions a new
+  file gets from the umask ingest runs with, so an account that can read a result can read the audio it names.
+  The file system does not have to support hard links.
 
 Audio never goes into git (`CLAUDE.md` rule 4). The store is a directory outside the repository.
 

@@ -7,7 +7,7 @@ import glob
 import hashlib
 import os
 import shutil
-import tempfile
+import uuid
 from dataclasses import dataclass
 from math import gcd
 from pathlib import Path
@@ -113,6 +113,38 @@ def check_original(source: Path, destination: Path, digest: str | None = None) -
     return True
 
 
+_NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # fails where a file already is
+
+
+def _put_in_place(copy: Path, destination: Path) -> None:
+    """Make ``copy`` the file at ``destination``, whole, unless a file is already there.
+
+    A hard link does that in one step. A store that cannot make one, as some network and
+    removable file systems cannot, takes two: the name is claimed with an empty file, which
+    fails if a file already has it, and the copy is moved onto that claim. Whether the file
+    now at ``destination`` is this copy is for the caller to read back.
+    """
+    try:
+        os.link(copy, destination)
+        return
+    except FileExistsError:
+        return
+    except OSError:
+        pass  # no hard links here
+    try:
+        os.close(os.open(destination, _NEW_FILE, 0o666))
+    except FileExistsError:
+        return
+    try:
+        os.replace(copy, destination)
+    except OSError:
+        # Take the claim back: left there, it would be taken for a different original.
+        with contextlib.suppress(OSError):
+            if destination.stat().st_size == 0:
+                destination.unlink()
+        raise
+
+
 def store_original(source: Path, destination: Path) -> str:
     """Copy ``source`` to ``destination`` byte for byte and return its SHA-256.
 
@@ -121,17 +153,18 @@ def store_original(source: Path, destination: Path) -> str:
 
     The copy is made beside ``destination`` and put in place whole, and only where nothing
     is: of two runs that store at once, one stores and the other is held to what it stored.
-    The digest is returned only once the file at ``destination`` has been read back and
-    is ``source``.
+    It is created as any file of the store is, so the original has the permissions the
+    umask of the run gives a new file. The digest is returned only once the file at
+    ``destination`` has been read back and is ``source``.
     """
     digest = sha256(source)
     if check_original(source, destination, digest):
         return digest
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(dir=destination.parent, prefix=".", suffix=".part")
-    os.close(handle)
-    copy = Path(name)
+    # Not ``tempfile.mkstemp``: its file is for its owner alone, and this file is the one kept.
+    copy = destination.parent / f".{uuid.uuid4().hex}.part"
+    os.close(os.open(copy, _NEW_FILE, 0o666))
     try:
         shutil.copyfile(source, copy)
         if sha256(copy) != digest:
@@ -140,10 +173,9 @@ def store_original(source: Path, destination: Path) -> str:
         with SoftFileLock(destination.parent / f".{destination.stem}.lock"):
             if check_original(source, destination, digest):
                 return digest
-            with contextlib.suppress(FileExistsError):
-                os.link(copy, destination)
+            _put_in_place(copy, destination)
             if sha256(destination) != digest:
                 raise AudioError(f"{destination}: already holds a different original than {source}")
     finally:
-        copy.unlink()
+        copy.unlink(missing_ok=True)
     return digest

@@ -27,11 +27,15 @@ from tests.ingest.support import (
     T2,
     TOLERANCE,
     flags,
+    no_hard_links,
+    permissions,
     spans,
+    umask,
     upload,
 )
 from tests.schema.support import EXAMPLE, REPO, read, write
 
+HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
 ORIGINALS = {T1: "T0001.flac", T2: "T0002.wav"}
 RELEASE_TRACK_FIELDS = (
     "id",
@@ -261,7 +265,41 @@ class TestRunningAgain:
             ingest_session(again, store)
         assert contents(store) == before
 
-    def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch):
+    def test_a_store_without_hard_links_is_ingested_and_ingested_again(self, tmp_path, monkeypatch):
+        metadata = upload(tmp_path / "upload")
+        expected = ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        no_hard_links(monkeypatch)
+
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+
+    @HARD_LINKS
+    def test_an_original_has_the_permissions_of_the_other_stored_files(
+        self, tmp_path, monkeypatch, hard_links
+    ):
+        if not hard_links:
+            no_hard_links(monkeypatch)
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+
+        with umask(0o027):  # the group reads the store, others do not
+            ingest_session(metadata, store)
+            (tmp_path / "new").write_bytes(b"made the usual way")
+
+        stored = {
+            str(path.relative_to(store)): permissions(path)
+            for path in store.rglob("*")
+            if path.is_file()
+        }
+        assert len(stored) == 5  # two originals, two copies and the result
+        assert stored == dict.fromkeys(stored, permissions(tmp_path / "new"))
+        assert permissions(tmp_path / "new") == 0o640
+
+    @HARD_LINKS
+    def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch, hard_links):
         winner = upload(tmp_path / "winner")
 
         def different_pair(metadata):
@@ -275,13 +313,13 @@ class TestRunningAgain:
         store = tmp_path / "shared"
         publishing = Event()
         resume = Event()
-        real_link = pipeline.audio.os.link
+        link = pipeline.audio.os.link if hard_links else no_hard_links(monkeypatch)
 
         def pause_before_second_original(source, destination):
             if destination.name == "original.wav":
                 publishing.set()
                 assert resume.wait(10)
-            return real_link(source, destination)
+            return link(source, destination)
 
         monkeypatch.setattr(pipeline.audio.os, "link", pause_before_second_original)
         # Release the first writer when the contender hits its lock, or when an
