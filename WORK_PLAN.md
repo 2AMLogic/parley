@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T05:15:40Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T14:18:55Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,21 +18,19 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#2**: Data model and on-disk dataset format
+_None._
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#2**: Data model and on-disk dataset format
-- **#4**: Scenario cue cards: format and tooling
+- **#5**: Contributor sign-up, eligibility and consent records
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#2**: Data model and on-disk dataset format
-- **#33**: An empty encoded dev split records a false best dev loss of 0.0
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,31 +42,34 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#8**: Bootstrap speech recognition models (English, Spanish) from accepted sources
+- **#5**: Contributor sign-up, eligibility and consent records
+- **#7**: Ingest pipeline: audio checks and segmentation
+- **#14**: Personal-data screening before release
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#50**: feat: add ingest pipeline with audio checks and speech segmentation
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#46**: feat: gate contributor recording on eligibility and consent — closes #5
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#2**: Data model and on-disk dataset format *(curated)*
+- **#5**: Contributor sign-up, eligibility and consent records *(curated)*
+- **#7**: Ingest pipeline: audio checks and segmentation *(curated)*
+- **#14**: Personal-data screening before release *(curated)*
 - **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
-- **#33**: An empty encoded dev split records a false best dev loss of 0.0 *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#34**: Remove duplicate parsing from translation licence checks *(hermit)*
+- **#43**: Share source acceptance checks between ASR and the licence gate *(hermit)*
 
 ## Epics
 
@@ -79,14 +80,14 @@ _None._
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 1 |
-| Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 1 |
-| Held, no other bucket | 12 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 3 |
+| Very important | 0 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 11 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 4 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

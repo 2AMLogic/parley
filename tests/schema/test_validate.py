@@ -63,7 +63,6 @@ REJECTED = [
         SPEAKERS + SPEAKERS[:1],
         "is too long",
     ),
-    ("a session has no segment", "session", (), "segments", [], "should be non-empty"),
     ("the audio uses a lossy codec", "session", ("tracks", 0), "codec", "mp3", "is not one of"),
     (
         "the audio is below 16 kHz",
@@ -138,15 +137,6 @@ REJECTED = [
         ["model:parley-asr"],
         "does not match",
     ),
-    (
-        "a text has no producer",
-        "session",
-        (*SEGMENT, "translation"),
-        "provenance",
-        [],
-        "should be non-empty",
-    ),
-    ("a text is empty", "session", (*SEGMENT, "translation"), "text", "", "should be non-empty"),
     ("a segment is in an unknown language", "session", SEGMENT, "language", "fr", "is not one of"),
     (
         "a session licence is not accepted",
@@ -173,8 +163,16 @@ REJECTED = [
         "CC-BY-NC-4.0",
         "is not one of",
     ),
-    ("a manifest lists no session", "manifest", (), "items", [], "should be non-empty"),
     ("a session id has another shape", "manifest", ("items", 0), "id", "SE1", "does not match"),
+]
+
+# jsonschema words the refusal of an empty value differently from one release to the next:
+# "is too short" before 4.21, "should be non-empty" from it. These rows name the field alone.
+EMPTY = [
+    ("a session has no segment", "session", (), "segments", []),
+    ("a text has no producer", "session", (*SEGMENT, "translation"), "provenance", []),
+    ("a text is empty", "session", (*SEGMENT, "translation"), "text", ""),
+    ("a manifest lists no session", "manifest", (), "items", []),
 ]
 
 
@@ -228,3 +226,16 @@ def test_a_record_that_breaks_a_rule_is_rejected(kind, path, field, value, messa
     location, _, detail = errors[0].partition(": ")
     assert location.startswith(json_path(path))
     assert message in detail
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "field", "value"),
+    [pytest.param(kind, path, field, value, id=name) for name, kind, path, field, value in EMPTY],
+)
+def test_an_empty_value_is_rejected_at_its_field(kind, path, field, value):
+    document = changed(example(RECORDS[kind]), ((*path, field), value))
+
+    errors = validate(document, kind)
+
+    assert len(errors) == 1
+    assert errors[0].startswith(f"{json_path((*path, field))}: ")
