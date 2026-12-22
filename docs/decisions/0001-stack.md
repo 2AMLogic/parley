@@ -45,11 +45,12 @@ The contribution site needs four things before any site code lands. The site iss
   expires abandoned multipart uploads after seven days.
 - **The audio bucket stays private.** Reviewers get audio through the Worker or presigned URLs. A public
   `r2.dev` address is rate-limited and not meant for production.
-- **Two databases, one account.** The second D1 database costs nothing. A Worker reaches a database only
-  through a binding to it, so the release export must not get a binding to identity. Work that runs outside
-  Workers uses an API token instead; #5 and #15 must keep those away from the identity database. D1 keeps
-  30 days of point-in-time history on the Paid plan, which #5 should weigh for a withdrawn contributor's
-  record.
+- **Two databases, one account.** The second D1 database costs nothing. The release job (#15) authenticates
+  to a dedicated export Worker with a credential valid only for that endpoint. The Worker's only database
+  binding is to the dataset database, and it serves a fixed, read-only export. Neither the job nor the
+  Worker receives a Cloudflare D1 API token because `D1 Read` covers both databases in the account.
+  D1 keeps 30 days of point-in-time history on the Paid plan, which #5 should weigh for a withdrawn
+  contributor's record.
 - **The Workers Paid plan is required.** On the Free plan, email sending reaches only verified addresses.
 - **Email sending starts slow.** New accounts get a small daily quota that grows with reputation. Ask for
   an increase before a collection drive.
@@ -65,7 +66,7 @@ The contribution site needs four things before any site code lands. The site iss
 | Audio storage | AWS S3, Google Cloud Storage or Azure Blob Storage | They charge for data downloaded beyond a monthly allowance. The dataset is open, so anyone may download all of it. |
 | Audio storage | R2 Infrequent Access | Cheaper per GB ($0.01), but no free tier, $0.01 per GB read and a 30-day minimum. At this size the saving is a few dollars, and ingest and review pay the reading fee. |
 | Database | A managed Postgres service | A second vendor and bill. D1 is included in the Workers plan, and its 10 GB limit per database is far away. |
-| Contributor identity | The same database, with identity left out at export | One wrong query can join the two. Separate databases let access to each be granted separately. |
+| Contributor identity | The same database, with identity left out at export | One wrong query could include identity fields. With a separate identity database, the export Worker's dataset binding cannot reach those fields. |
 | Contributor identity | An identity service such as Auth0 or Clerk | Contributor emails would sit with another company. |
 | Sign-in | Email and password | Passwords to store, hash and reset. A magic link needs none of that. |
 | Sign-in | Social login (Google, GitHub) | It needs a third-party account, which not every contributor has or wants. |
@@ -133,3 +134,8 @@ Cloudflare documentation, checked on 2026-12-21:
 - [Email Service pricing](https://developers.cloudflare.com/email-service/platform/pricing/)
 - [Email Service limits](https://developers.cloudflare.com/email-service/platform/limits/)
 - [Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)
+
+Release access sources from Cloudflare (checked on 2026-12-22)
+
+- [Account API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/#account-permissions)
+- [Build an API to access D1 using a proxy Worker](https://developers.cloudflare.com/d1/tutorials/build-an-api-to-access-d1/)
