@@ -116,7 +116,7 @@ def _list(args: argparse.Namespace) -> int:
         else:
             lines.append(
                 f"{sid}  screened {state.screened_at}  {_count(len(state.flags), 'flag')}, "
-                f"{_count(len(unresolved), 'unresolved')}"
+                f"{_count(len(unresolved), 'unresolved flag')}"
             )
         for flag in state.flags:
             reason = unresolved.get(flag.id)

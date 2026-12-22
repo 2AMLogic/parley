@@ -23,7 +23,6 @@ from screening.state import FIELDS, Partner, SessionState, StateError, load_stat
 
 MASK = "[redacted]"
 MILLISECOND = 1000
-MILLISESECOND = 1000
 
 
 @dataclass

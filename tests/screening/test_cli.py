@@ -72,7 +72,7 @@ class TestList:
 
         lines = capsys.readouterr().out.splitlines()
         assert lines[0].startswith("SE0001  screened ") and lines[0].endswith(
-            "2 flags, 1 unresolved"
+            "2 flags, 1 unresolved flag"
         )
         assert lines[1] == f"  {FIRST}  phone     cleared   {PHONE}"
         assert lines[2] == f"  {SECOND}  phone     open      {PHONE}"

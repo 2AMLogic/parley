@@ -86,3 +86,25 @@ jobs:
       - run: python -m pytest tests/scenarios
       - name: Check every cue card against its schema
         run: python -m scenarios validate
+
+  screening:
+    name: Personal-data screening
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - name: Install the package with the screening group, as a consumer does
+        run: python -m pip install --group screening . "pytest>=8,<9" "ruff==0.17.1"
+      - name: Run the installed screening command from outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: python -m screening --help
+      - run: ruff check screening tests/screening
+      - run: ruff format --check screening tests/screening
+      - run: python -m pytest tests/screening
