@@ -1,0 +1,35 @@
+name: baseline-en-es
+direction: en-es
+seed: 1234
+
+sources:
+  - un-parallel-corpus
+  - europarl
+
+data:
+  max_train_pairs: 2000000
+
+vocab:
+  size: 32000
+  max_tokens: 120
+
+model:
+  d_model: 256
+  layers: 6
+  heads: 8
+  d_ff: 1024
+  dropout: 0.1
+
+train:
+  batch_tokens: 8192
+  max_steps: 60000
+  warmup_steps: 4000
+  lr: 0.0005
+
+eval:
+  test_set: un-test
+  latency_sentences: 400
+
+known_limits:
+  - The training text is formal, United Nations documents and European Parliament debates, never conversation.
+  - The held-out splits share their style with the training documents, so scores there overstate quality on new domains.

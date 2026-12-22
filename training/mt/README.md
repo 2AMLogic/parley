@@ -1,0 +1,117 @@
+# Machine-translation pipeline
+
+`training/mt` trains the small English–Spanish text translation models that bootstrap Parley: on
+sources the licence rule accepts, with the scripts that did it, so a run can be repeated. Run
+everything from the repository root.
+
+```sh
+python -m pip install -r training/mt/requirements.txt
+python -m training.mt --help
+```
+
+## What it builds
+
+| Stage | What it does | Writes (under the run directory) |
+|---|---|---|
+| `prepare` | Fetches each corpus in `sources`, checks it against a pinned SHA-256, normalises, filters, de-duplicates and splits it | `data/train.tsv`, `data/dev.tsv`, `data/test.tsv`, `data/prepare.json` |
+| `vocab` | Learns one byte-level BPE vocabulary from the training pairs | `tokenizer.json` |
+| `encode` | Tokenizes the three splits | `data/<split>.pt`, `data/encode.json` |
+| `train` | Trains in both directions separately, keeping the best checkpoint by dev loss | `best.pt`, `last.pt`, `run.json` |
+| `evaluate` | chrF and BLEU on the test set, CPU latency one sentence at a time | `best.metrics.json`, `best.hypotheses.txt` |
+| `card` | Writes the model card from the run record | `card.md` |
+| `backtranslate` | Turns accepted monolingual text into synthetic pairs with our own model | `pairs.tsv`, `provenance.json`, `manifest.yml` |
+
+`all` runs the first five and writes the card. Runs live in `training/mt/.work/<config name>` (not
+committed) unless `--work-dir` says otherwise.
+
+## Configurations
+
+`configs/baseline-en-es.yml` and `configs/baseline-es-en.yml` are the two baseline runs;
+`configs/smoke-en-es.yml` is a small run for checking that the pipeline works.
+
+Every config names its external inputs under `sources`. The licence gate (`python -m sources.check`,
+run in CI) refuses a config that names a source the register has not accepted, and
+`python -m training.mt` runs the same gate before any stage starts.
+
+A config is strict: an unknown key, a wrong type or an out-of-range value stops the run with the
+reason. `docs/sources.md` says how to get a new source accepted.
+
+## Running
+
+A quick check on a CPU, on the Europarl corpus only:
+
+```sh
+python -m training.mt all --config training/mt/configs/smoke-en-es.yml --device cpu
+```
+
+A baseline run. It downloads about 2.3 GB and wants a GPU; `--device cuda` is the default when one
+is present, and the run records its GPU hours in `run.json`:
+
+```sh
+python -m training.mt all --config training/mt/configs/baseline-en-es.yml
+python -m training.mt all --config training/mt/configs/baseline-es-en.yml
+python -m training.mt baseline --run-dir training/mt/.work/baseline-en-es \
+    --run-dir training/mt/.work/baseline-es-en
+```
+
+`baseline` prints the table of runs so far: parameters, steps, chrF, BLEU, CPU latency and GPU
+hours. Put a model card and the table in `models/mt/` when a run is published.
+
+To translate text with a checkpoint:
+
+```sh
+printf 'Hello, how are you?\n' | python -m training.mt translate --checkpoint training/mt/.work/smoke-en-es/best.pt
+```
+
+## Data
+
+| Source | What is used | Licence |
+|---|---|---|
+| UN Parallel Corpus v1.0 | Plain-text English–Spanish bitext (about 11 million pairs) and its 4,000-sentence test set | The United Nations' disclaimer: no restrictions, but the United Nations must be acknowledged as the source. |
+| Europarl v7 | The Spanish–English bitext (about 2 million pairs) | The source declares no licence; it asks for a citation. |
+
+Both were accepted by the operator (see `sources.yml`). Every model card repeats the acknowledgement.
+The corpora are formal text, which is not how people talk; the plan is to fine-tune on Parley's
+conversation pairs as they arrive.
+
+Cleaning drops empty, very short, very long and badly matched pairs, and exact repeats. The split is
+by document (United Nations) or by block of 200 lines (Europarl), decided by a stable hash, so the
+same inputs always give the same splits and a document never appears in two of them.
+
+The default test set is the UN test set (`eval.test_set: un-test`). `heldout` uses the held-out split
+of the corpora instead, and `{'manifest': path.yml}` names another test set; that manifest must
+pass the licence gate too and lists a file for each language.
+
+## Back-translation
+
+```sh
+python -m training.mt backtranslate --checkpoint training/mt/.work/baseline-en-es/best.pt \
+    --manifest mono.yml --out training/mt/.work/backtranslated-es
+```
+
+`mono.yml` names the text's `source` (an accepted id), its `language` and its `files`, one sentence
+per line. Only a checkpoint this pipeline trained is accepted: an outside model's output may never
+enter the data (CLAUDE.md rule 3), and the pipeline enforces it rather than trusting the author.
+The output records the source, the input digests, the checkpoint digest and the decoding settings
+in `provenance.json`, and its `manifest.yml` names the source so the gate reads it too.
+
+No monolingual English or Spanish source is accepted yet, so there is nothing to back-translate
+until the operator rules on one.
+
+## Fine-tuning on Parley pairs
+
+A fine-tune is a new run whose config sets `train.init_from` to the name of an earlier run and
+whose `data/` holds the Parley pairs as `train.tsv`, `dev.tsv` and `test.tsv` (a source sentence, a
+tab, a target sentence). The vocabulary must be the one the earlier run used. The model card then
+says which run it started from.
+
+## Tests
+
+```sh
+python -m pytest tests/training
+```
+
+They run the whole pipeline on a small synthetic corpus and check the rules above: the licence
+gate, checksum-pinned downloads, the split, that cached decoding equals uncached decoding, that
+two runs of the same inputs give the same weights, and that back-translation refuses a rejected
+source or a foreign checkpoint.
