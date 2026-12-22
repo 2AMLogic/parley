@@ -14,7 +14,7 @@ from typing import Any
 
 from sources.check import check_documents
 from sources.datafiles import DataFileError, read_documents
-from sources.register import ACCEPTED, REGISTER_FILE, Register, RegisterError, load_register
+from sources.register import REGISTER_FILE, Register, RegisterError, load_register
 from training.mt.common import MtError, register_root
 
 DIRECTIONS = ("en-es", "es-en")
@@ -207,6 +207,10 @@ def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
     for ref in sources:
         if not isinstance(ref, str) or not ref.strip():
             raise MtError(f"{where}: 'sources' must list source ids as text, not {ref!r}")
+        if ref != ref.strip():
+            raise MtError(
+                f"{where}: 'sources' must list source ids without surrounding spaces, not {ref!r}"
+            )
     filled["sources"] = list(dict.fromkeys(sources))
     limits = raw.get("known_limits", [])
     if not isinstance(limits, list) or not all(
@@ -247,7 +251,7 @@ def load(path: Path, *, root: Path | None = None) -> Config:
     if len(documents) != 1:
         raise MtError(f"{path} must hold exactly one YAML document")
     config = _from_dict(documents[0][1], path=path)
-    gate(path, documents, config.sources, root if root is not None else register_root(path.parent))
+    gate(path, documents, root if root is not None else register_root(path.parent))
     return config
 
 
@@ -266,27 +270,13 @@ def load_register_at(root: Path) -> Register:
         raise MtError(f"{REGISTER_FILE}: " + "; ".join(error.errors)) from None
 
 
-def gate(path: Path, documents: Sequence[tuple[str, Any]], sources: list[str], root: Path) -> None:
+def gate(path: Path, documents: Sequence[tuple[str, Any]], root: Path) -> None:
     """Refuse the ``documents`` read from ``path`` unless the register in ``root`` accepts them.
 
     Every id under a ``source`` or ``sources`` key in the documents is checked as the file gate
-    checks it; each id in ``sources`` must also be listed exactly as written.
+    checks it.
     """
     register = load_register_at(root)
     problems = check_documents(documents, register, label=str(path))
-    problems += accepted(sources, register)
     if problems:
         raise MtError(f"{path} is refused by the licence gate:\n" + "\n".join(problems))
-
-
-def accepted(sources: list[str], register: Register) -> list[str]:
-    """Problems in ``sources``, for a configuration held in memory rather than in a file."""
-    problems = []
-    for ref in sources:
-        source = register.get(ref)
-        if source is None:
-            problems.append(f"{ref!r} is not listed in {REGISTER_FILE}")
-        elif source.status != ACCEPTED:
-            reason = source.rejected_reason or "it needs an operator ruling"
-            problems.append(f"{ref!r} is {source.status} in {REGISTER_FILE}: {reason}")
-    return problems

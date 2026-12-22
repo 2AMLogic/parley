@@ -26,7 +26,7 @@ PAIRS_FILE = "pairs.tsv"
 def read_manifest(path: Path) -> dict[str, Any]:
     """The monolingual text a manifest describes: its source id, language and files."""
     documents = load_documents(path)
-    gate(path, documents, [], register_root(path.parent))
+    gate(path, documents, register_root(path.parent))
     if len(documents) != 1 or not isinstance(documents[0][1], dict):
         raise MtError(f"{path} must hold exactly one YAML document")
     manifest = documents[0][1]
