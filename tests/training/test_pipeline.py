@@ -1,6 +1,7 @@
 """The whole pipeline end to end on a synthetic corpus, and the rules it enforces."""
 
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,35 @@ def test_a_trained_run_can_seed_a_fine_tune(tmp_path: Path):
     assert record["steps"] == 2
     text = card.model_card(fine)
     assert "Initialised from" in text and "has not been fine-tuned" not in text
+
+
+def test_training_is_refused_when_encoding_leaves_no_training_pairs(tmp_path: Path):
+    install_register(tmp_path)
+    config = load(write_config(tmp_path, merged(CONFIG, vocab={"max_tokens": 8})))
+    work = tmp_path / config.name
+    data.prepare(config, work, corpus(tmp_path))
+    vocabulary.train(
+        work / "data" / "train.tsv",
+        config.vocab["size"],
+        config.vocab["sample_pairs"],
+        work / vocabulary.VOCABULARY_FILE,
+    )
+    summary = train.encode(config, work)
+    assert summary["train"]["pairs"] == 0 and summary["train"]["dropped_truncated"] > 0
+    raised: list[MtError] = []
+
+    def attempt():
+        try:
+            train.run(config, work, "cpu")
+        except MtError as error:
+            raised.append(error)
+
+    worker = threading.Thread(target=attempt, daemon=True)
+    worker.start()
+    worker.join(timeout=60)
+    assert not worker.is_alive(), "training did not stop on an empty training split"
+    assert raised and "no pairs" in str(raised[0])
+    assert not (work / "run.json").exists() and not (work / "last.pt").exists()
 
 
 def test_a_fine_tune_seeded_from_a_different_vocabulary_is_refused(tmp_path: Path):
