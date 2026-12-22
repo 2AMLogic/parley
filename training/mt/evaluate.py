@@ -55,7 +55,7 @@ def _un_test(config: Config, work_dir: Path) -> tuple[list[str], list[str], dict
 def _manifest_test(config: Config, path: Path) -> tuple[list[str], list[str], dict[str, Any]]:
     """A test set described by a manifest that names an accepted source and a file per language."""
     documents = load_documents(path)
-    gate(path, documents, [], register_root(path.parent))
+    gate(path, documents, register_root(path.parent))
     if len(documents) != 1 or not isinstance(documents[0][1], dict):
         raise MtError(f"{path} must hold exactly one YAML document describing the test set")
     manifest = documents[0][1]
