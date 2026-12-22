@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T23:43:47Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T00:58:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,12 +24,14 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#1**: Decision: site stack, hosting and audio storage *(held)*
+- **#1**: Decision: site stack, hosting and audio storage
+- **#2**: Data model and on-disk dataset format
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
+- **#2**: Data model and on-disk dataset format
 - **#3**: Source licence register with a CI check
 - **#12**: Bootstrap English-Spanish translation model
 
@@ -43,13 +45,15 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#2**: Data model and on-disk dataset format
+- **#1**: Decision: site stack, hosting and audio storage
+- **#20**: Recruit and pay contributors through Prolific
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#19**: docs: add stack decision record for the contribution site
+- **#22**: feat: add Prolific researcher API client and pairing proposal
 
 ## Approved (Awaiting Merge)
 
@@ -77,11 +81,11 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 1 |
-| Held, no other bucket | 5 |
-| PRs awaiting review | 0 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
+| In Progress (`loom:building`) | 2 |
+| Held, no other bucket | 10 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 1 |
 | Architect / Hermit proposals | 0 |
