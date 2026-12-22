@@ -103,8 +103,10 @@ decoding step in front of ingest.
   an original only after reading back what the store holds. Concurrent ingests for one session take turns
   checking and storing both tracks and writing the result. Different sessions can be stored at the same time.
 - **An ingest that dies does not hold up the next one.** An ingest takes its turn by locking
-  `audio/<session>/.ingest.lock`, and `.original.lock` beside an original while it stores it. It removes each
-  file as it lets go. The lock belongs to the running process, not to the file: the operating system ends it
+  `audio/<session>/.ingest.lock`. Before publishing either original, it takes the `.original.lock` beside
+  each original it needs to add and checks again for conflicts. A standalone track writer takes the same
+  track lock. Ingest releases these locks after publishing the originals and removes each lock file as it
+  lets go. The lock belongs to the running process, not to the file: the operating system ends it
   when the process ends, whether it finished, was interrupted or was killed. A lock file found after a kill or
   a crash therefore holds nothing and never needs deleting by hand. The next ingest that takes that lock
   removes the file. A killed ingest can also leave the copy it was making of an upload, a hidden file ending

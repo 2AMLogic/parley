@@ -11,8 +11,8 @@ import shutil
 import sys
 import time
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from math import gcd
 from pathlib import Path
@@ -104,9 +104,6 @@ def check_original(source: Path, destination: Path, digest: str | None = None) -
 
     A track keeps one original, whatever its container: one stored beside ``destination``
     under another extension is a different original, as one with other bytes is.
-
-    Call it for every track of a session before ``store_original`` for any of them: a
-    stored original that differs then stops the run before anything of the session is written.
     """
     for original in destination.parent.glob(f"{glob.escape(destination.stem)}.*"):
         if original != destination:
@@ -227,22 +224,9 @@ def _put_in_place(copy: Path, destination: Path) -> None:
         raise
 
 
-def store_original(source: Path, destination: Path) -> str:
-    """Copy ``source`` to ``destination`` byte for byte and return its SHA-256.
-
-    An original already stored for the track is left alone: the same bytes are accepted, and
-    different bytes are an error, so a second upload never silently replaces the first.
-
-    The copy is made beside ``destination`` and put in place whole, and only where nothing
-    is: of two runs that store at once, one stores and the other is held to what it stored.
-    It is created as any file of the store is, so the original has the permissions the
-    umask of the run gives a new file. The digest is returned only once the file at
-    ``destination`` has been read back and is ``source``.
-    """
-    digest = sha256(source)
-    if check_original(source, destination, digest):
-        return digest
-
+@contextmanager
+def _staged_copy(source: Path, destination: Path, digest: str) -> Iterator[Path]:
+    """Yield a verified copy beside the destination, with the store's usual permissions."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Not ``tempfile.mkstemp``: its file is for its owner alone, and this file is the one kept.
     copy = destination.parent / f".{uuid.uuid4().hex}.part"
@@ -251,13 +235,41 @@ def store_original(source: Path, destination: Path) -> str:
         shutil.copyfile(source, copy)
         if sha256(copy) != digest:
             raise AudioError(f"{destination}: the stored copy differs from {source}")
-        # Standalone writers of original.wav and original.flac share this lock too.
-        with exclusive(destination.parent / f".{destination.stem}.lock"):
-            if check_original(source, destination, digest):
-                return digest
+        yield copy
+    finally:
+        copy.unlink(missing_ok=True)
+
+
+def store_originals(files: Sequence[tuple[Path, Path]]) -> list[str]:
+    """Store (source, destination) pairs for distinct tracks and return digests in input order.
+
+    Existing originals are immutable. For each missing one, hold its publication lock from
+    the final conflict check until all originals have been published. A conflict or a lock
+    timeout on any track therefore refuses the whole pair before publishing either track.
+    """
+    digests = []
+    missing = []
+    for source, destination in files:
+        digest = sha256(source)
+        digests.append(digest)
+        if not check_original(source, destination, digest):
+            missing.append((destination, source, digest))
+
+    with ExitStack() as stack:
+        ready = []
+        for destination, source, digest in sorted(missing):  # consistent track lock order
+            copy = stack.enter_context(_staged_copy(source, destination, digest))
+            stack.enter_context(exclusive(destination.parent / f".{destination.stem}.lock"))
+            if not check_original(source, destination, digest):
+                ready.append((copy, destination, source, digest))
+
+        for copy, destination, source, digest in ready:
             _put_in_place(copy, destination)
             if sha256(destination) != digest:
                 raise AudioError(f"{destination}: already holds a different original than {source}")
-    finally:
-        copy.unlink(missing_ok=True)
-    return digest
+    return digests
+
+
+def store_original(source: Path, destination: Path) -> str:
+    """Store or reuse one byte-identical original and return its verified SHA-256."""
+    return store_originals([(source, destination)])[0]

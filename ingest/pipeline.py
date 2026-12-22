@@ -206,12 +206,12 @@ def _store(session: str, tracks: Sequence[Analysed], out: Path) -> list[dict[str
         f"{prefix}/original.{analysed.track.container}"
         for prefix, analysed in zip(prefixes, tracks, strict=True)
     ]
-    for original, analysed in zip(originals, tracks, strict=True):
-        audio.check_original(analysed.track.source, out / original)
-    digests = [
-        audio.store_original(analysed.track.source, out / original)
-        for original, analysed in zip(originals, tracks, strict=True)
-    ]
+    digests = audio.store_originals(
+        [
+            (analysed.track.source, out / path)
+            for analysed, path in zip(tracks, originals, strict=True)
+        ]
+    )
     records = []
     for prefix, original, digest, analysed in zip(
         prefixes, originals, digests, tracks, strict=True

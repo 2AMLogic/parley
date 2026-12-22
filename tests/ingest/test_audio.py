@@ -2,7 +2,6 @@
 
 import errno
 import os
-import signal
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -376,7 +375,7 @@ class TestExclusive:
             assert lock.exists()
         assert not lock.exists()
 
-    @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+    @pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])
     def test_the_lock_of_a_killed_process_ends_with_it(self, tmp_path, how):
         lock = tmp_path / ".original.lock"
         killed(HOLDING, lock, how=how)

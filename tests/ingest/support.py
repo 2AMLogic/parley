@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 from tests.schema.support import REPO, example
@@ -110,11 +111,14 @@ def no_hard_links(monkeypatch):
     return refuse
 
 
-def killed(script, *arguments, how=signal.SIGKILL):
+def killed(script, *arguments, how):
     """Run ``script`` in another Python process and end it with ``how`` once it prints a line.
 
     The script prints its line at the point the test wants the process to die at.
     """
+    if os.name != "posix" or not hasattr(signal, how):
+        pytest.skip(f"requires POSIX {how} termination")
+    signum = getattr(signal, how)
     process = subprocess.Popen(
         [sys.executable, "-c", script, *map(str, arguments)],
         cwd=REPO,
@@ -123,11 +127,12 @@ def killed(script, *arguments, how=signal.SIGKILL):
     )
     try:
         assert process.stdout.readline() != "", "the process ended before it got that far"
-        process.send_signal(how)
-        assert process.wait(30) == -how
+        process.send_signal(signum)
+        assert process.wait(30) == -signum
     finally:
-        process.kill()
-        process.wait()
+        if process.poll() is None:
+            process.send_signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+            process.wait(30)
         process.stdout.close()
 
 

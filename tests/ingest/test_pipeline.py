@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -52,7 +51,7 @@ def stall(*_):
     time.sleep(600)
 
 
-audio.store_original = stall
+audio.store_originals = stall
 pipeline.main(sys.argv[1:])
 """
 RELEASE_TRACK_FIELDS = (
@@ -338,6 +337,57 @@ class TestRunningAgain:
         assert stored == dict.fromkeys(stored, permissions(tmp_path / "new"))
         assert permissions(tmp_path / "new") == 0o640
 
+    @pytest.mark.parametrize("timeout", [False, True], ids=["publication conflict", "lock timeout"])
+    def test_a_standalone_second_track_writer_keeps_the_refused_pair_out(
+        self, tmp_path, monkeypatch, timeout
+    ):
+        winner = upload(tmp_path / "winner")
+        contender = upload(
+            tmp_path / "contender",
+            {T1: ([0.25, -0.25] * 8000, 16000)},
+            change=put(("tracks", 1, "audio"), "other.flac"),
+        )
+        sf.write(contender.parent / "other.flac", [0.1, -0.1] * 8000, 16000)
+        store = tmp_path / "store"
+        source = winner.parent / ORIGINALS[T2]
+        destination = store / "audio" / "SE0001" / T2 / "original.wav"
+        publishing, resume = Event(), Event()
+        publish = pipeline.audio._put_in_place
+        take = pipeline.audio._take
+
+        def pause_writer(copy, target):
+            if target == destination:
+                publishing.set()
+                assert resume.wait(10)
+            publish(copy, target)
+
+        def take_lock(path):
+            descriptor = take(path)
+            if descriptor is None and path == destination.parent / ".original.lock" and not timeout:
+                resume.set()
+            return descriptor
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+            patch.setattr(pipeline.audio, "_put_in_place", pause_writer)
+            patch.setattr(pipeline.audio, "_take", take_lock)
+            if timeout:
+                patch.setattr(pipeline.audio, "LOCK_WAIT", 0)
+            writer = pool.submit(pipeline.audio.store_original, source, destination)
+            try:
+                assert publishing.wait(10)
+                reason = "another ingest still holds" if timeout else "already holds a different"
+                with pytest.raises(IngestError, match=f"T0002.*{reason}"):
+                    ingest_session(contender, store)
+            finally:
+                resume.set()
+            assert writer.result() == pipeline.audio.sha256(source)
+
+        assert [path for path in store.rglob("*") if path.is_file()] == [destination]
+        assert destination.read_bytes() == source.read_bytes()
+        expected_store = tmp_path / "expected"
+        assert ingest_session(winner, store) == ingest_session(winner, expected_store)
+        assert contents(store) == contents(expected_store)
+
     @HARD_LINKS
     def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch, hard_links):
         winner = upload(tmp_path / "winner")
@@ -418,7 +468,7 @@ class TestARunThatDied:
         assert (done.returncode, done.stderr) == (0, "")
         assert contents(store) == contents(tmp_path / "expected")
 
-    @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+    @pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])
     def test_the_same_command_ingests_after_the_first_was_killed(self, tmp_path, how):
         metadata = upload(tmp_path / "upload")
         ingest_session(metadata, tmp_path / "expected")
