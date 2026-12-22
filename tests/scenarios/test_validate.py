@@ -14,7 +14,7 @@ from scenarios.card import (
     read_cards,
     validate,
 )
-from tests.scenarios.support import EXAMPLE_IDS, card, changed, dump, without, write
+from tests.scenarios.support import EXAMPLE_IDS, card, changed, dump, json_path, without, write
 
 A = ("roles", "A")
 B = ("roles", "B")
@@ -49,9 +49,7 @@ REJECTED = [
     ("a field of its own", (), "notes", "x", "Additional properties are not"),
     ("version zero", (), "version", 0, "less than the minimum"),
     ("a status off the list", (), "status", "final", "is not one of"),
-    ("an empty setting", (), "setting", "", "should be non-empty"),
     ("a writer code of another shape", (), "written_by", "R1", "does not match"),
-    ("no detail at all", (), "details", {}, "should be non-empty"),
     ("a detail of an unknown kind", NUMBER, "kind", "reference", "'reference' is not one of"),
     (
         "a code detail with a range",
@@ -72,9 +70,6 @@ REJECTED = [
         {"fr": "Articles"},
         "'fr' is not one of",
     ),
-    ("an empty label", NUMBER, "label", {"en": ""}, "should be non-empty"),
-    ("a role's goal that is empty", A, "goal", "", "should be non-empty"),
-    ("a constraint that is empty", ("roles", "A", "constraints"), 0, "", "should be non-empty"),
     ("eleven constraints", A, "constraints", ["Habla."] * 11, "is too long"),
     (
         "a detail listed twice by one role",
@@ -84,6 +79,16 @@ REJECTED = [
         "non-unique",
     ),
     ("a detail key of another shape", A, "details", ["Customer Name"], "does not match"),
+]
+
+# jsonschema words the refusal of an empty value differently from one release to the next:
+# "is too short" before 4.21, "should be non-empty" from it. These rows name the field alone.
+EMPTY = [
+    ("an empty setting", (), "setting", ""),
+    ("no detail at all", (), "details", {}),
+    ("an empty label", (*NUMBER, "label"), "en", ""),
+    ("a role's goal that is empty", A, "goal", ""),
+    ("a constraint that is empty", (*A, "constraints"), 0, ""),
 ]
 
 RULES = [
@@ -216,6 +221,13 @@ class TestRejectedCards:
         problems = validate(changed(card(), (path, field, value)))
 
         assert fragment in "\n".join(problems), why
+
+    @pytest.mark.parametrize(("why", "path", "field", "value"), EMPTY)
+    def test_the_schema_refuses_an_empty_value_at_its_field(self, why, path, field, value):
+        problems = validate(changed(card(), (path, field, value)))
+
+        assert len(problems) == 1, why
+        assert problems[0].startswith(f"card: {json_path((*path, field))}: "), why
 
     def test_a_problem_names_the_card_and_the_field(self):
         broken = changed(card(), (A, "language", "fr"))
