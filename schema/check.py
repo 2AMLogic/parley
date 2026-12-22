@@ -94,9 +94,12 @@ def _label(path: Path) -> str:
 def _read(path: Path) -> tuple[Any, str | None]:
     """The JSON value ``path`` holds, or a problem that says why it could not be read."""
     try:
-        return read_documents(path)[0][1], None
+        documents = read_documents(path)
     except DataFileError as error:
         return None, f"{_label(path)}: {error}"
+    if not documents:
+        return None, f"{_label(path)}: holds no record"
+    return documents[0][1], None
 
 
 def _count(count: int, noun: str) -> str:
@@ -322,7 +325,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         valid: list[str] = []
         for path in args.paths:
             document, problem = _read(path)
-            errors = [problem] if problem is not None else validate(document, args.kind)
+            if problem is not None:
+                problems.append(problem)
+                continue
+            errors = validate(document, args.kind)
             problems.extend(f"{_label(path)}: {error}" for error in errors)
             if not errors:
                 valid.append(f"OK: {path} is a valid {args.kind}")
