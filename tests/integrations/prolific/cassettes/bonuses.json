@@ -1,0 +1,79 @@
+{
+  "note": "Synthetic replay fixtures for the Prolific researcher API. Shapes and field names follow Prolific's published API reference and OpenAPI 3.1 definition (https://docs.prolific.com/openapi.json, read 2026-12-22). They were NOT recorded from a live account: every id and amount is invented, and no figure here states Prolific's current fees. Never put a real participant id or demographic export in this directory.",
+  "interactions": [
+    {
+      "name": "set up bonuses",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/submissions/bonus-payments/",
+        "query": {},
+        "json": {
+          "study_id": "60d9aadeb86739de712faee0",
+          "csv_bonuses": "aaaaaaaaaaaaaaaaaaaaaaaa,1.50\nbbbbbbbbbbbbbbbbbbbbbbbb,2.00"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "621014cb8e9e0f81e387021f",
+          "total_amount": 462.5,
+          "study": "60d9aadeb86739de712faee0",
+          "amount": 350,
+          "fees": 112.5,
+          "vat": 0
+        }
+      }
+    },
+    {
+      "name": "pay the bonuses",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/bulk-bonus-payments/621014cb8e9e0f81e387021f/pay/",
+        "query": {}
+      },
+      "response": {
+        "status": 202,
+        "json": "Bonus payments are being processed."
+      }
+    },
+    {
+      "name": "the API rejects an id that did not take part in the study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/submissions/bonus-payments/",
+        "query": {},
+        "json": {
+          "study_id": "60d9aadeb86739de712faee0",
+          "csv_bonuses": "000000000000000000000000,1.00"
+        }
+      },
+      "response": {
+        "status": 400,
+        "json": {
+          "error": {
+            "status": 400,
+            "error_code": 4003,
+            "title": "Invalid participant or submission ids",
+            "detail": "These ids did not take part in the study: 000000000000000000000000",
+            "traceback": "placeholder"
+          }
+        }
+      }
+    },
+    {
+      "name": "the pay request fails after the bonus was set up",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/bulk-bonus-payments/621014cb8e9e0f81e387021f/pay/",
+        "query": {}
+      },
+      "response": {
+        "status": 502,
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "text": "Bad gateway"
+      }
+    }
+  ]
+}

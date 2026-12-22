@@ -1,0 +1,424 @@
+{
+  "note": "Synthetic replay fixtures for the Prolific researcher API. Shapes and field names follow Prolific's published API reference and OpenAPI 3.1 definition (https://docs.prolific.com/openapi.json, read 2026-12-22). They were NOT recorded from a live account: every id, amount and URL is invented, and no figure here states Prolific's current fees or minimum reward. Never put a real participant id or demographic export in this directory.",
+  "interactions": [
+    {
+      "name": "retrieve the authenticated researcher",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/users/me/",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "5e0000000000000000000001",
+          "email": "researcher@example.com"
+        }
+      }
+    },
+    {
+      "name": "create a draft study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/",
+        "query": {},
+        "json": {
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "internal_name": "parley-en-2026-12",
+          "maximum_allowed_time": 75,
+          "completion_codes": [
+            {
+              "code": "PARLEYCOMPLETED",
+              "code_type": "COMPLETED",
+              "actions": [
+                {
+                  "action": "MANUALLY_REVIEW"
+                }
+              ]
+            },
+            {
+              "code": "PARLEYNOPARTNER",
+              "code_type": "OTHER",
+              "actions": [
+                {
+                  "action": "AUTOMATICALLY_APPROVE"
+                }
+              ]
+            }
+          ],
+          "filters": [
+            {
+              "filter_id": "first_language",
+              "selected_values": [
+                "e00000000000000000000001"
+              ]
+            }
+          ],
+          "device_compatibility": [
+            "desktop"
+          ],
+          "peripheral_requirements": [
+            "audio",
+            "microphone"
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "internal_name": "parley-en-2026-12",
+          "maximum_allowed_time": 75,
+          "status": "UNPUBLISHED",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM",
+          "project": "644eb3ac6f5e6c6b7f8f9c9d",
+          "filter_set_id": null,
+          "filter_set_version": null,
+          "study_labels": [
+            "interview"
+          ],
+          "content_warnings": [],
+          "content_warning_details": "",
+          "completion_codes": [
+            {
+              "code": "PARLEYCOMPLETED",
+              "code_type": "COMPLETED",
+              "actions": [
+                {
+                  "action": "MANUALLY_REVIEW"
+                }
+              ]
+            },
+            {
+              "code": "PARLEYNOPARTNER",
+              "code_type": "OTHER",
+              "actions": [
+                {
+                  "action": "AUTOMATICALLY_APPROVE"
+                }
+              ]
+            }
+          ],
+          "filters": [
+            {
+              "filter_id": "first_language",
+              "selected_values": [
+                "e00000000000000000000001"
+              ]
+            }
+          ],
+          "device_compatibility": [
+            "desktop"
+          ],
+          "peripheral_requirements": [
+            "audio",
+            "microphone"
+          ]
+        }
+      }
+    },
+    {
+      "name": "retrieve the draft study",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "internal_name": "parley-en-2026-12",
+          "maximum_allowed_time": 75,
+          "status": "UNPUBLISHED",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM"
+        }
+      }
+    },
+    {
+      "name": "publish the study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/transition/",
+        "query": {},
+        "json": {
+          "action": "PUBLISH"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "internal_name": "parley-en-2026-12",
+          "maximum_allowed_time": 75,
+          "status": "ACTIVE",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM"
+        }
+      }
+    },
+    {
+      "name": "schedule the study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/transition/",
+        "query": {},
+        "json": {
+          "action": "SCHEDULE_PUBLISH",
+          "publish_at": "2026-12-23T12:00:00Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "status": "SCHEDULED",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM"
+        }
+      }
+    },
+    {
+      "name": "pause the study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/transition/",
+        "query": {},
+        "json": {
+          "action": "PAUSE"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "status": "PAUSED",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM"
+        }
+      }
+    },
+    {
+      "name": "resume the study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/transition/",
+        "query": {},
+        "json": {
+          "action": "START"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "status": "ACTIVE",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM"
+        }
+      }
+    },
+    {
+      "name": "stop the study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/transition/",
+        "query": {},
+        "json": {
+          "action": "STOP"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "60d9aadeb86739de712faee0",
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "status": "COMPLETED",
+          "is_ready_to_publish": true,
+          "minimum_reward_per_hour": 500,
+          "minimum_reward_per_hour_source": "PLATFORM"
+        }
+      }
+    },
+    {
+      "name": "show the incurred study cost",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/cost/",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "rewards": {
+            "rewards": {
+              "amount": 900,
+              "currency": "USD"
+            },
+            "fees": {
+              "amount": 33,
+              "currency": "USD"
+            },
+            "tax": {
+              "amount": 7,
+              "currency": "USD"
+            }
+          },
+          "bonuses": {
+            "rewards": {
+              "amount": 0,
+              "currency": "USD"
+            },
+            "fees": {
+              "amount": 0,
+              "currency": "USD"
+            },
+            "tax": {
+              "amount": 0,
+              "currency": "USD"
+            }
+          },
+          "_links": {}
+        }
+      }
+    },
+    {
+      "name": "show the projected study cost",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/cost/",
+        "query": {
+          "is_projected": "true"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "rewards": {
+            "rewards": {
+              "amount": 3000,
+              "currency": "USD"
+            },
+            "fees": {
+              "amount": 111,
+              "currency": "USD"
+            },
+            "tax": {
+              "amount": 22,
+              "currency": "USD"
+            }
+          },
+          "bonuses": {
+            "rewards": {
+              "amount": 0,
+              "currency": "USD"
+            },
+            "fees": {
+              "amount": 0,
+              "currency": "USD"
+            },
+            "tax": {
+              "amount": 0,
+              "currency": "USD"
+            }
+          },
+          "_links": {}
+        }
+      }
+    },
+    {
+      "name": "create a test participant",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/researchers/participants/",
+        "query": {},
+        "json": {
+          "email": "parley-test-participant@example.com"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "participant_id": "e00000000000000000000042"
+        }
+      }
+    },
+    {
+      "name": "create a test study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/test-study",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "study_id": "60d9aadeb86739de712faee1",
+          "study_url": "https://app.prolific.com/studies/placeholder-test-study-url"
+        }
+      }
+    }
+  ]
+}
