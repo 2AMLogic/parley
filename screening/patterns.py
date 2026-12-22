@@ -328,6 +328,9 @@ ES_ADDRESS = re.compile(
     re.IGNORECASE,
 )
 PO_BOX = re.compile(r"\b(?:p\.?\s?o\.?\s)?box\s+\d{1,6}\b", re.IGNORECASE)
+# Words that cannot be part of a street name: "5 miles down the road" is not an address. A Spanish
+# street name keeps its articles and prepositions ("Calle del Carmen"), so only the words that would
+# make it a sentence are refused there.
 NOT_STREET_NAMES = {
     "the",
     "a",
@@ -396,28 +399,22 @@ NOT_STREET_NAMES = {
     "meters",
     "metres",
     "kms",
-    "el",
-    "la",
-    "los",
-    "las",
-    "un",
-    "una",
-    "de",
-    "del",
-    "en",
-    "y",
-    "o",
-    "por",
-    "para",
-    "con",
-    "sin",
-    "mi",
-    "tu",
-    "su",
+}
+NOT_SPANISH_STREET_NAMES = {
+    "que",
+    "va",
     "es",
     "esta",
     "está",
     "hay",
+    "y",
+    "o",
+    "a",
+    "en",
+    "por",
+    "para",
+    "con",
+    "sin",
     "kilómetros",
     "minutos",
     "manzanas",
@@ -427,16 +424,19 @@ NOT_STREET_NAMES = {
 }
 
 
-def _address(found: re.Match) -> Match | None:
-    if any(_fold(word) in NOT_STREET_NAMES for word in WORD.findall(found.group("name"))):
+def _address(found: re.Match, refused: Collection[str]) -> Match | None:
+    if any(_fold(word) in refused for word in WORD.findall(found.group("name"))):
         return None
     return Match(ADDRESS, found.start(), found.end())
 
 
 def _addresses(text: str) -> list[Match]:
     found = []
-    for pattern in (EN_ADDRESS, ES_ADDRESS):
-        found += [match for hit in pattern.finditer(text) if (match := _address(hit))]
+    for pattern, refused in (
+        (EN_ADDRESS, NOT_STREET_NAMES),
+        (ES_ADDRESS, NOT_SPANISH_STREET_NAMES),
+    ):
+        found += [match for hit in pattern.finditer(text) if (match := _address(hit, refused))]
     found += [Match(ADDRESS, hit.start(), hit.end()) for hit in PO_BOX.finditer(text)]
     return found
 
