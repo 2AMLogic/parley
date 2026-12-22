@@ -1,0 +1,175 @@
+{
+  "note": "Synthetic replay fixtures for the Prolific researcher API's error responses. Shapes and field names follow Prolific's published API reference and OpenAPI 3.1 definition (https://docs.prolific.com/openapi.json, read 2026-12-22): some endpoints return the error detail at the top level, others nest it under `error`. The messages and codes are invented placeholders.",
+  "interactions": [
+    {
+      "name": "the API rejects an invalid draft study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/",
+        "query": {},
+        "json": {
+          "name": "Parley conversation (English first language)",
+          "description": "Placeholder study description supplied by the operator.",
+          "external_study_url": "https://parley.example/enter?PROLIFIC_PID={{%PROLIFIC_PID%}}&STUDY_ID={{%STUDY_ID%}}&SESSION_ID={{%SESSION_ID%}}",
+          "prolific_id_option": "url_parameters",
+          "total_available_places": 10,
+          "estimated_completion_time": 30,
+          "reward": 300,
+          "internal_name": "parley-en-2026-12",
+          "maximum_allowed_time": 60,
+          "completion_codes": [
+            {
+              "code": "PARLEYCOMPLETED",
+              "code_type": "COMPLETED",
+              "actions": [
+                {
+                  "action": "MANUALLY_REVIEW"
+                }
+              ]
+            },
+            {
+              "code": "PARLEYNOPARTNER",
+              "code_type": "OTHER",
+              "actions": [
+                {
+                  "action": "AUTOMATICALLY_APPROVE"
+                }
+              ]
+            }
+          ],
+          "filters": [
+            {
+              "filter_id": "first_language",
+              "selected_values": [
+                "e00000000000000000000001"
+              ]
+            }
+          ],
+          "device_compatibility": [
+            "desktop"
+          ],
+          "peripheral_requirements": [
+            "audio",
+            "microphone"
+          ]
+        }
+      },
+      "response": {
+        "status": 400,
+        "json": {
+          "status": 400,
+          "error_code": 4001,
+          "title": "Validation failed",
+          "detail": {
+            "reward": [
+              "Placeholder validation message: the reward is below the minimum for this study."
+            ]
+          },
+          "traceback": "placeholder"
+        }
+      }
+    },
+    {
+      "name": "the API refuses to publish an unready study",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/transition/",
+        "query": {},
+        "json": {
+          "action": "PUBLISH"
+        }
+      },
+      "response": {
+        "status": 400,
+        "json": {
+          "error": {
+            "status": 400,
+            "error_code": 4012,
+            "title": "Study is not ready to publish",
+            "detail": "Placeholder message: complete the required study fields first.",
+            "additional_information": "placeholder",
+            "traceback": "placeholder"
+          }
+        }
+      }
+    },
+    {
+      "name": "the token is invalid",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/users/me/",
+        "query": {}
+      },
+      "response": {
+        "status": 401,
+        "json": {
+          "detail": "Invalid token."
+        }
+      }
+    },
+    {
+      "name": "the token may not use this endpoint",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/users/me/",
+        "query": {}
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "error": {
+            "status": 403,
+            "error_code": 4030,
+            "title": "Permission denied",
+            "detail": "Placeholder message."
+          }
+        }
+      }
+    },
+    {
+      "name": "the account is rate limited",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/",
+        "query": {}
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Content-Type": "text/plain",
+          "Retry-After": "1"
+        },
+        "text": ""
+      }
+    },
+    {
+      "name": "the study does not exist",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/ffffffffffffffffffffffff/",
+        "query": {}
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "detail": "Not found."
+        }
+      }
+    },
+    {
+      "name": "the server fails",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/",
+        "query": {}
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "Content-Type": "text/html"
+        },
+        "text": "<html><body><h1>Server Error (500)</h1></body></html>"
+      }
+    }
+  ]
+}

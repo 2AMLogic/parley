@@ -1,0 +1,66 @@
+{
+  "note": "Synthetic replay fixtures for the Prolific researcher API. Shapes and field names follow Prolific's published API reference and OpenAPI 3.1 definition (https://docs.prolific.com/openapi.json, read 2026-12-22). The filter catalogue is account- and workspace-specific: the ids and choice ids here are invented placeholders, not the values any real account returns.",
+  "interactions": [
+    {
+      "name": "list the filter catalogue",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/filters/",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "filter_id": "first_language",
+              "title": "First Language",
+              "description": "Placeholder description of the first-language filter.",
+              "question": "What is your first language?",
+              "type": "select",
+              "data_type": "ChoiceID",
+              "choices": {
+                "e00000000000000000000001": "English",
+                "e00000000000000000000002": "Spanish",
+                "e00000000000000000000003": "Other"
+              }
+            },
+            {
+              "filter_id": "current-country-of-residence",
+              "title": "Current Country of Residence",
+              "description": "Placeholder description of the residence filter.",
+              "question": "Where do you currently live?",
+              "type": "select",
+              "data_type": "ChoiceID",
+              "choices": {
+                "e00000000000000000000011": "United States",
+                "e00000000000000000000012": "United Kingdom",
+                "e00000000000000000000013": "Spain"
+              }
+            },
+            {
+              "filter_id": "age",
+              "title": "Age",
+              "description": "",
+              "question": "How old are you?",
+              "type": "range",
+              "data_type": "integer",
+              "min": 18,
+              "max": 100
+            },
+            {
+              "filter_id": "approval_rate",
+              "title": "Approval Rate",
+              "description": "Placeholder description of the approval-rate filter.",
+              "question": "",
+              "type": "range",
+              "data_type": "integer",
+              "min": 0,
+              "max": 100
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

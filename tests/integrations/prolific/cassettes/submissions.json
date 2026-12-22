@@ -1,0 +1,259 @@
+{
+  "note": "Synthetic replay fixtures for the Prolific researcher API. Shapes and field names follow Prolific's published API reference and OpenAPI 3.1 definition (https://docs.prolific.com/openapi.json, read 2026-12-22). They were NOT recorded from a live account: every id is invented. Never put a real participant id or demographic export in this directory.",
+  "interactions": [
+    {
+      "name": "list the study's submissions",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/submissions/",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "1a1a1a1a1a1a1a1a1a1a1a1a",
+              "participant_id": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "status": "AWAITING REVIEW",
+              "started_at": "2026-12-22T10:00:00Z",
+              "has_siblings": false,
+              "completed_at": "2026-12-22T10:31:00Z",
+              "study_code": "PARLEYCOMPLETED",
+              "return_requested": null,
+              "payment_info": null
+            },
+            {
+              "id": "2b2b2b2b2b2b2b2b2b2b2b2b",
+              "participant_id": "bbbbbbbbbbbbbbbbbbbbbbbb",
+              "status": "APPROVED",
+              "started_at": "2026-12-22T10:00:00Z",
+              "has_siblings": false,
+              "completed_at": "2026-12-22T10:12:00Z",
+              "study_code": "PARLEYNOPARTNER",
+              "return_requested": null,
+              "payment_info": {
+                "status": "paid"
+              }
+            },
+            {
+              "id": "3c3c3c3c3c3c3c3c3c3c3c3c",
+              "participant_id": "cccccccccccccccccccccccc",
+              "status": "TIMED-OUT",
+              "started_at": "2026-12-22T09:00:00Z",
+              "has_siblings": false,
+              "completed_at": null,
+              "study_code": null,
+              "return_requested": null,
+              "payment_info": null
+            },
+            {
+              "id": "4d4d4d4d4d4d4d4d4d4d4d4d",
+              "participant_id": "dddddddddddddddddddddddd",
+              "status": "ACTIVE",
+              "started_at": "2026-12-22T10:30:00Z",
+              "has_siblings": false,
+              "completed_at": null,
+              "study_code": null,
+              "return_requested": null,
+              "payment_info": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "awaiting-review submissions, page 1",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/submissions/",
+        "query": {
+          "study": "60d9aadeb86739de712faee0",
+          "status": "AWAITING_REVIEW",
+          "page": "1",
+          "page_size": "2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "1a1a1a1a1a1a1a1a1a1a1a1a",
+              "participant": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "status": "AWAITING REVIEW",
+              "started_at": "2026-12-22T10:00:00Z",
+              "completed_at": "2026-12-22T10:31:00Z",
+              "entered_code": "PARLEYCOMPLETED",
+              "study_id": "60d9aadeb86739de712faee0",
+              "payment_info": null
+            },
+            {
+              "id": "5e5e5e5e5e5e5e5e5e5e5e5e",
+              "participant": "eeeeeeeeeeeeeeeeeeeeeeee",
+              "status": "AWAITING REVIEW",
+              "started_at": "2026-12-22T11:00:00Z",
+              "completed_at": "2026-12-22T11:31:00Z",
+              "entered_code": "PARLEYCOMPLETED",
+              "study_id": "60d9aadeb86739de712faee0",
+              "payment_info": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "awaiting-review submissions, page 2 (short page ends the listing)",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/submissions/",
+        "query": {
+          "study": "60d9aadeb86739de712faee0",
+          "status": "AWAITING_REVIEW",
+          "page": "2",
+          "page_size": "2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "6f6f6f6f6f6f6f6f6f6f6f6f",
+              "participant": "ffffffffffffffffffffffff",
+              "status": "AWAITING REVIEW",
+              "started_at": "2026-12-22T12:00:00Z",
+              "completed_at": "2026-12-22T12:31:00Z",
+              "entered_code": "PARLEYCOMPLETED",
+              "study_id": "60d9aadeb86739de712faee0",
+              "payment_info": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "retrieve a submission",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/submissions/1a1a1a1a1a1a1a1a1a1a1a1a/",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "1a1a1a1a1a1a1a1a1a1a1a1a",
+          "participant": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "status": "AWAITING REVIEW",
+          "started_at": "2026-12-22T10:00:00Z",
+          "completed_at": "2026-12-22T10:31:00Z",
+          "entered_code": "PARLEYCOMPLETED",
+          "study_id": "60d9aadeb86739de712faee0",
+          "parent_study_id": null,
+          "bonus_payments": [],
+          "return_requested": null,
+          "payment_info": null
+        }
+      }
+    },
+    {
+      "name": "approve a submission",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/submissions/1a1a1a1a1a1a1a1a1a1a1a1a/transition/",
+        "query": {},
+        "json": {
+          "action": "APPROVE"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "1a1a1a1a1a1a1a1a1a1a1a1a",
+          "participant": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "status": "APPROVED",
+          "started_at": "2026-12-22T10:00:00Z",
+          "completed_at": "2026-12-22T10:31:00Z",
+          "entered_code": "PARLEYCOMPLETED",
+          "study_id": "60d9aadeb86739de712faee0",
+          "payment_info": {
+            "status": "pending"
+          }
+        }
+      }
+    },
+    {
+      "name": "reject a submission",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/submissions/1a1a1a1a1a1a1a1a1a1a1a1a/transition/",
+        "query": {},
+        "json": {
+          "action": "REJECT",
+          "message": "Placeholder rejection message written by the operator: it must explain the decision in at least one hundred characters.",
+          "rejection_category": "FAILED_CHECK"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "1a1a1a1a1a1a1a1a1a1a1a1a",
+          "participant": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "status": "REJECTED",
+          "started_at": "2026-12-22T10:00:00Z",
+          "completed_at": "2026-12-22T10:31:00Z",
+          "entered_code": "PARLEYCOMPLETED",
+          "study_id": "60d9aadeb86739de712faee0",
+          "payment_info": null
+        }
+      }
+    },
+    {
+      "name": "the API refuses a too-short rejection message",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/submissions/1a1a1a1a1a1a1a1a1a1a1a1a/transition/",
+        "query": {},
+        "json": {
+          "action": "REJECT",
+          "message": "too short",
+          "rejection_category": "FAILED_CHECK"
+        }
+      },
+      "response": {
+        "status": 400,
+        "json": {
+          "error": {
+            "status": 400,
+            "error_code": 4001,
+            "title": "Invalid transition",
+            "detail": {
+              "message": [
+                "Message must be at least 100 characters long."
+              ]
+            },
+            "traceback": "placeholder"
+          }
+        }
+      }
+    },
+    {
+      "name": "bulk approve submissions",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/submissions/bulk-approve/",
+        "query": {},
+        "json": {
+          "submission_ids": [
+            "1a1a1a1a1a1a1a1a1a1a1a1a",
+            "5e5e5e5e5e5e5e5e5e5e5e5e"
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": "The request to bulk approve has been made successfully."
+      }
+    }
+  ]
+}
