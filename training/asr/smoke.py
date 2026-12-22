@@ -38,7 +38,7 @@ WORDS = {
     "es": ["uno", "dos", "tres", "cuatro", "cinco", "gato", "perro", "pájaro", "corre", "canta"],
 }
 SPLITS = {"train": 24, "dev": 6, "test": 6}
-ENGLISH_CONFIG = Path(__file__).resolve().parent / "configs" / "en-base.yml"
+CONFIG_DIR = Path(__file__).resolve().parent / "configs"
 
 
 def synthesise(root: Path, language: str, split: str, count: int, seed: int) -> list[Utterance]:
@@ -87,9 +87,9 @@ def smoke_config(language: str, pretrained: bool) -> Config:
         hidden_size=32, num_hidden_layers=2, num_attention_heads=2, intermediate_size=64
     )
     settings = TrainConfig(epochs=1, learning_rate=1.0e-3, batch_seconds=60.0, warmup_ratio=0.0)
-    if pretrained and language == "en":
-        config = load_config(ENGLISH_CONFIG)
-        return dataclasses.replace(config, name="smoke-en", data=data, train=settings)
+    if pretrained:
+        config = load_config(CONFIG_DIR / f"{language}-base.yml")
+        return dataclasses.replace(config, name=f"smoke-{language}", data=data, train=settings)
     return Config(
         Path(f"smoke-{language}.yml"),
         f"smoke-{language}",
@@ -166,7 +166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parse.add_argument(
         "--pretrained",
         action="store_true",
-        help="start the English model from the accepted checkpoint (downloads it)",
+        help="download each language's accepted checkpoint and train from it",
     )
     parse.add_argument("--cpu-threads", type=int)
     args = parse.parse_args(argv)

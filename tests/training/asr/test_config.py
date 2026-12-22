@@ -10,6 +10,20 @@ from tests.sources.support import ACCEPTED, PENDING, REJECTED, dump, record, wri
 from tests.training.asr.support import REVISION, config_data, write_config
 from training.asr.config import ConfigError, InitConfig, load_config
 
+CONFIGS = Path(__file__).resolve().parents[3] / "training/asr/configs"
+
+
+@pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yml")), ids=lambda path: path.name)
+def test_committed_asr_config_loads(path):
+    config = load_config(path)
+    if path.name == "es-base.yml":
+        assert config.init == InitConfig(
+            "pretrained",
+            "wav2vec2-base",
+            "facebook/wav2vec2-base",
+            "0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8",
+        )
+
 
 def register_data():
     data = {"version": 1, "sources": {}}

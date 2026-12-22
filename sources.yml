@@ -114,11 +114,13 @@ sources:
       audio."
     licence_url: https://huggingface.co/facebook/wav2vec2-base/blob/main/README.md
     licence_read_on: 2026-12-22
-    status: pending
+    status: accepted
+    accepted_by: >-
+      Operator ruling, 2026-12-22, issue #8:
+      https://github.com/2AMLogic/parley/issues/8#issuecomment-7959476554
     notes: >-
-      Proposed as the starting point of the Spanish model (issue #8), which otherwise trains from random
-      weights. The model card names LibriSpeech as its dataset and says the model was pretrained on audio
-      alone, so BABEL (part of XLSR-53 and XLS-R) is not in its training. Awaiting the operator's ruling.
+      The starting encoder for Spanish (training/asr/configs/es-base.yml). Meta pretrained it
+      on LibriSpeech audio alone. Parley trains a new output layer on Spanish transcripts.
 
   paracrawl:
     name: ParaCrawl

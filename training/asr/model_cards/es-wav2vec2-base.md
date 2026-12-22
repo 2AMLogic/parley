@@ -4,8 +4,8 @@
 |---|---|
 | Config | [`../configs/es-base.yml`](../configs/es-base.yml) |
 | Model | wav2vec 2.0 base, 95 million parameters, CTC head, greedy decoding, no language model |
-| Starting weights | none: random initialisation (see [Why it starts from random weights](#why-it-starts-from-random-weights)) |
-| Licence of the weights | CC-BY 4.0 |
+| Starting weights | `facebook/wav2vec2-base`, Hugging Face Hub revision `0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8` |
+| Licence of the weights | Parley's fine-tuned weights are CC-BY 4.0 and derive from Meta AI's Apache-2.0 checkpoint |
 | Trained by | Parley's own scripts in [`training/asr`](../README.md); no outside model produced any of its data |
 | Metrics | Not yet measured on the full training run (see [Metrics](#metrics)) |
 
@@ -27,19 +27,14 @@ VoxPopuli Spanish holds, by its annotation file of 2026-12-22: 50,922 training u
 hours, 137 speakers), 1,631 development utterances (5 hours) and 1,528 test utterances (5 hours, 96
 speakers). Utterances longer than 30 seconds (under 1% of VoxPopuli) are left out of training.
 
-The vocabulary is the set of characters in the normalised training text: lower-case `a` to `z`
-with `á é í ó ú ü ñ`, built by the training script and saved with the checkpoint as `vocab.json`.
+## Starting weights and vocabulary
 
-## Why it starts from random weights
+Meta AI pretrained the encoder on English LibriSpeech audio. The operator accepted this checkpoint
+for Spanish on 2026-12-22. [Operator ruling](https://github.com/2AMLogic/parley/issues/8#issuecomment-7959476554)
 
-The issue asks for a starting point that passes the licence rule, including its pretraining data.
-The large multilingual checkpoints (XLSR-53, XLS-R) were pretrained partly on BABEL, which is not
-an accepted source, and VoxPopuli's own Spanish checkpoints are CC BY-NC 4.0. The one candidate
-that passes on its model card, `facebook/wav2vec2-base` (pretrained on LibriSpeech audio alone), is
-recorded in `sources.yml` as `pending` for the operator's ruling. Training from random weights
-satisfies the rule by construction, so that is what the config does until the ruling comes; it costs
-more epochs and scores worse than a fine-tuned pretrained model would. With an accepted checkpoint,
-`init` in the config changes to the pretrained form of `en-base.yml`.
+Training creates a Spanish CTC output layer with one row per vocabulary entry. The alphabet comes
+from the normalised training transcripts, preserving lower-case letters and any `á é í ó ú ü ñ`
+that occur. The blank, unknown symbol and word delimiter also have entries in the saved `vocab.json`.
 
 ## How it is trained
 
@@ -47,9 +42,10 @@ more epochs and scores worse than a fine-tuned pretrained model would. With an a
 python -m training.asr.train --config training/asr/configs/es-base.yml --root data
 ```
 
-The config holds every setting: 30 epochs, learning rate 1.0e-4 with a 10% warm-up, batches of 120
-seconds of audio, time and feature masking 0.1 each, nothing frozen, seed 42. The run writes its
-report, with the GPU hours, to `runs/asr-es-base/run.json`.
+The first full run is configured for 10 epochs at a peak learning rate of 5.0e-5 with a 10%
+warm-up, 120 seconds of audio per batch and seed 42. The convolutional feature encoder stays
+frozen while the transformer and the new Spanish head train. Time masking is 0.05 and feature
+masking is off. The run writes its report, including GPU hours, to `runs/asr-es-base/run.json`.
 
 ## Evaluation
 
@@ -75,9 +71,8 @@ measurement.
 
 ## Known limits
 
-- **Trained from random weights** on about 390 hours, against the thousands of hours a pretrained
-  encoder has seen. This is the largest limit, and the one an accepted starting checkpoint would
-  remove.
+- **English-only pretraining.** The encoder first encounters Spanish during supervised fine-tuning.
+  Its accuracy on Spanish conversation still needs measurement.
 - **Read and parliamentary speech only.** Multilingual LibriSpeech is read audiobooks; VoxPopuli is
   European Parliament debate, much of it through interpreters' booths. Neither is conversation.
 - **No language model.** Decoding is greedy; no text source has been accepted for a language model.
@@ -92,11 +87,12 @@ measurement.
   speaker said them.
 - **Up to 30 seconds.** Longer utterances are not trained on; long audio needs segmenting first.
 
-## Licence
+## Licence and attribution
 
-Parley releases the weights it trains under [CC-BY 4.0](../../../LICENSES/CC-BY-4.0.txt). Nothing
-of another party's weights is in this model: it starts from random initialisation and trains only
-on the two accepted corpora.
+Parley releases its fine-tuned weights under CC-BY 4.0. They are a modified version of Meta AI's
+Apache-2.0 checkpoint `facebook/wav2vec2-base`. Include the original checkpoint attribution,
+notices and Apache-2.0 licence with any release. [CC-BY 4.0](../../../LICENSES/CC-BY-4.0.txt) ·
+[Apache-2.0](../../../LICENSE) · [Original checkpoint](https://huggingface.co/facebook/wav2vec2-base/tree/0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8)
 
 ## Version
 

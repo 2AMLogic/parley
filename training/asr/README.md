@@ -1,17 +1,16 @@
 # Speech recognition: training, evaluation and transcription
 
 Parley's own speech-to-text, in English and in Spanish, so the site can draft transcripts for people
-to correct. No outside model takes any part in it ([`CLAUDE.md`](../../CLAUDE.md), rule 3): the
-weights are trained by the scripts here, on sources whose licences allow commercial use, and the
-one pretrained checkpoint used as a starting point is registered and accepted in
-[`sources.yml`](../../sources.yml).
+to correct. Parley's scripts fine-tune two accepted checkpoints on human transcripts. The source
+register records each starting checkpoint and training corpus.
+[Training data rules](../../CLAUDE.md) · [Source register](../../sources.yml)
 
 Two models share one pipeline:
 
 | Config | Language | Starting weights | Training data |
 |---|---|---|---|
 | [`configs/en-base.yml`](configs/en-base.yml) | English | `facebook/wav2vec2-base-960h` (Apache-2.0, trained on LibriSpeech) | LibriSpeech train-960, VoxPopuli English |
-| [`configs/es-base.yml`](configs/es-base.yml) | Spanish | none: random initialisation | Multilingual LibriSpeech Spanish, VoxPopuli Spanish |
+| [`configs/es-base.yml`](configs/es-base.yml) | Spanish | `facebook/wav2vec2-base` (Apache-2.0, pretrained on LibriSpeech audio) | Multilingual LibriSpeech Spanish, VoxPopuli Spanish |
 
 Both are wav2vec 2.0 base models (95 million parameters) with a CTC head, about 360 MB of weights,
 which train on one consumer GPU and transcribe on a CPU. Their cards are in
@@ -40,10 +39,10 @@ python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu --g
 `--group` needs pip 25.1 or later (`python -m pip install --upgrade pip`). The versions pinned in
 `pyproject.toml` are the ones the smoke runs were checked with.
 
-## Smoke run, no downloads
+## CPU smoke runs
 
 A few utterances of tones, a few training steps, a score, a checkpoint, a transcription, for both
-languages, on the CPU in under a minute:
+languages, on the CPU in under a minute with no downloads:
 
 ```sh
 python -m training.asr.smoke --out runs/smoke
@@ -51,6 +50,10 @@ python -m training.asr.smoke --out runs/smoke
 
 It proves the code runs on the machine. It says nothing about accuracy: the audio is synthetic and
 the models are tiny. `pytest` runs the same path in `tests/training/asr/test_pipeline.py`.
+
+To exercise the two registered checkpoints on the same synthetic audio, run
+`python -m training.asr.smoke --pretrained --steps 1 --out runs/smoke-pretrained`.
+The first run downloads the pinned weights.
 
 ## Preparing the data
 
@@ -123,7 +126,8 @@ A run goes to `runs/<config name>/` (`--out` to change it):
   `vocab.json`, and the config it was trained from, `config.yml`). `best/` has the lowest
   development-set error rate of the evaluated checkpoints; `checkpoint/` is the latest one.
 - `last.pt`: the training state at the latest evaluated checkpoint, including the next epoch
-  and batch to process with `--resume`.
+  and batch to process with `--resume`, the starting weights the run was trained from, and the
+  vocabulary its output layer writes, in ID order.
 - `run.json`: what the run used and what it cost: device, precision, versions, seconds spent
   training and evaluating, and **`gpu_hours`**, the figure to report.
 - `train-config.yml`: the config the run was started with.
@@ -133,6 +137,23 @@ how to estimate a run: training hours equal the training data's hours times the 
 the speed. `--max-steps N` stops after at most N optimizer updates in total, which is the way
 to time one step before committing to a run. The learning-rate schedule covers the configured
 epochs, and `--resume` with a higher cap or without a cap continues at the next unprocessed batch.
+
+`--resume` continues only a run that started from the same weights. If the config's `init` mode,
+checkpoint or revision differs from what `last.pt` was trained from, the command stops before it
+changes anything in the run directory. That is the case for a run of `es-base.yml` made while the
+config still started from random weights: start a fresh run with another `--out`.
+
+`--resume` also keeps each output row on the symbol it was trained for. A model with a new output
+layer takes its vocabulary from the training transcripts, so correcting a transcript can add or
+remove a character and move the others to different IDs. If the vocabulary differs from the one
+in `last.pt`, in its symbols or in their order, the command names the difference and stops before
+it changes anything in the run directory. Continue with transcripts that give the saved
+vocabulary, or start a fresh run with another `--out`.
+
+Older `last.pt` files lack these two records. For these files, `--resume` uses
+`checkpoint/config.yml` and `checkpoint/vocab.json` only after it verifies that every saved model
+tensor matches across the two checkpoints. If a fresh run replaced `checkpoint/` and stopped
+before replacing `last.pt`, use a different `--out` to start again.
 
 On a GPU the run uses bf16 where the card supports it and fp32 otherwise (`train.precision`).
 `--workers` sets how many processes load audio (default 2). On a CPU, `--cpu-threads` bounds the
@@ -190,20 +211,17 @@ is not accepted in the register. Loading a config repeats that check, so a confi
 or rejected source cannot be run, and the loader also refuses a starting point that is not listed
 under `sources`. Write small numbers as `1.0e-4`, not `1e-4`, which YAML reads as text.
 
-### Spanish starts from random weights
+### Spanish starting checkpoint
 
-No pretrained checkpoint is accepted as a starting point for Spanish. `facebook/wav2vec2-base`
-(pretrained on LibriSpeech audio only) passes the licence rule on its model card and is proposed in
-`sources.yml` as `pending`; until the operator rules on it, `es-base.yml` trains from scratch, which
-satisfies the rule by construction but needs more epochs and will score worse. When the ruling
-comes, `init` changes to the pretrained form of `en-base.yml` and `train` takes the English file's
-finer settings. The checkpoints pretrained on many languages (XLSR-53, XLS-R) include BABEL, which
-is not an accepted source, and VoxPopuli's own checkpoints are CC BY-NC 4.0.
+The Spanish run loads the encoder from `facebook/wav2vec2-base`, pretrained on LibriSpeech audio.
+It builds its vocabulary from the normalised Spanish training transcripts and gives the new CTC
+output layer one row per symbol. The English checkpoint already has a trained CTC layer and keeps
+its original token IDs. [Operator ruling on the Spanish checkpoint](https://github.com/2AMLogic/parley/issues/8#issuecomment-7959476554)
 
 ## Tests
 
 ```sh
-python -m pytest tests/training/asr          # includes the real English checkpoint
+python -m pytest tests/training/asr          # includes both registered checkpoints
 python -m pytest tests/training/asr -m "not network"
 ```
 

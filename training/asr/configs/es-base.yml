@@ -1,11 +1,14 @@
-# Spanish: train wav2vec 2.0 base from random weights on Multilingual LibriSpeech and VoxPopuli Spanish,
-# because no pretrained checkpoint has been accepted as a starting point for Spanish yet.
+# Fine-tune the accepted wav2vec 2.0 encoder with a new Spanish CTC head.
 # python -m sources.check reads this file, so every id under `sources` must be accepted in sources.yml.
 name: asr-es-base
 language: es
 init:
-  mode: scratch
+  mode: pretrained
+  source: wav2vec2-base
+  checkpoint: facebook/wav2vec2-base
+  revision: 0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8
 sources:
+  - wav2vec2-base
   - multilingual-librispeech
   - voxpopuli
 data:
@@ -17,20 +20,15 @@ data:
     - voxpopuli/es/dev.jsonl
   max_seconds: 30.0
   min_seconds: 1.0
-model:
-  hidden_size: 768
-  num_hidden_layers: 12
-  num_attention_heads: 12
-  intermediate_size: 3072
 train:
-  epochs: 30
-  learning_rate: 1.0e-4
+  epochs: 10
+  learning_rate: 5.0e-5
   warmup_ratio: 0.1
   weight_decay: 0.01
   batch_seconds: 120.0
   grad_accumulation_steps: 1
-  mask_time_prob: 0.1
-  mask_feature_prob: 0.1
-  freeze_feature_encoder: false
+  mask_time_prob: 0.05
+  mask_feature_prob: 0.0
+  freeze_feature_encoder: true
   ctc_zero_infinity: true
   precision: auto

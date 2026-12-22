@@ -9,8 +9,11 @@ torch = pytest.importorskip("torch")
 from tests.training.asr.support import run_main, write_audio
 from training.asr import evaluate, transcribe
 from training.asr.checkpoint import load_trained
+from training.asr.corpus import read_list
+from training.asr.normalise import Normaliser
 from training.asr.prepare import librispeech
 from training.asr.smoke import run_smoke
+from training.asr.vocabulary import Vocabulary
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +57,7 @@ class TestTheSmoke:
 
 
 @pytest.mark.network
-def test_the_pretrained_smoke_loads_the_real_checkpoint(tmp_path):
+def test_the_pretrained_smoke_loads_both_pinned_checkpoints(tmp_path):
     out = tmp_path / "smoke"
 
     summary = run_smoke(out, steps=1, pretrained=True, log=lambda line: None)
@@ -64,7 +67,21 @@ def test_the_pretrained_smoke_loads_the_real_checkpoint(tmp_path):
     assert report["init"]["checkpoint"] == "facebook/wav2vec2-base-960h"
     assert len(trained.vocab) == 32
     assert trained.vocab.encode("HELLO") == [11, 5, 15, 15, 8]
-    assert summary["es"]["steps"] >= 1
+
+    spanish = load_trained(out / "es" / "best")
+    report = json.loads((out / "es" / "run.json").read_text())
+    assert report["init"] == {
+        "mode": "pretrained",
+        "checkpoint": "facebook/wav2vec2-base",
+        "revision": "0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8",
+    }
+    assert summary["es"]["steps"] == 1
+    normalise = Normaliser("es")
+    texts = [normalise(row.text) for row in read_list(out / "data/es/train.jsonl")]
+    assert spanish.vocab == Vocabulary.from_text(texts)
+    assert "á" in spanish.vocab.symbols
+    assert all(spanish.vocab.unk not in spanish.vocab.encode(text) for text in texts)
+    assert spanish.model.lm_head.out_features == len(spanish.vocab)
 
 
 class TestEvaluateMain:

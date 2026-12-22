@@ -1,7 +1,7 @@
 """A CTC vocabulary: normalised text in, model ids out, and back.
 
-The ids of a fine-tuned model follow its checkpoint; a from-scratch model puts the blank at
-id 0. The word delimiter ``|`` is the space between words.
+An existing CTC head keeps its checkpoint's ids. A new head uses the training alphabet with
+the blank at id 0. The word delimiter ``|`` is the space between words.
 """
 
 from __future__ import annotations
