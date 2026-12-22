@@ -1,5 +1,6 @@
 """The whole pipeline end to end on a synthetic corpus, and the rules it enforces."""
 
+import math
 import shutil
 import threading
 from pathlib import Path
@@ -88,6 +89,18 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     assert text.startswith("# Model card: tiny-en-es\n")
     assert "Europarl" in text and "**chrF:**" in text and "## Known limits" in text
     assert "| tiny-en-es | en → es |" in card.baseline([work])
+
+
+def test_a_training_step_runs_under_bf16_autocast_on_the_cpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_register(tmp_path)
+    monkeypatch.setattr(train, "uses_bf16", lambda device: True)
+    _, work = run_pipeline(tmp_path, train={"max_steps": 1})
+    run = read_json(work / "run.json")
+    losses = [entry["loss"] for entry in run["log"] if "loss" in entry]
+    assert run["steps"] == 1 and run["precision"] == "bf16"
+    assert len(losses) == 1 and math.isfinite(losses[0])
 
 
 def test_a_non_default_architecture_is_rebuilt_from_its_checkpoint(tmp_path: Path):

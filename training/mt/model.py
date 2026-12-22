@@ -15,8 +15,6 @@ from torch import nn
 
 from training.mt.common import BOS, EOS, PAD
 
-MASK_VALUE = torch.finfo(torch.float32).min
-
 
 @dataclass
 class Cache:
@@ -69,7 +67,7 @@ class Attention(nn.Module):
             cache.self_key, cache.self_value = key, value
         scores = q @ key.transpose(-2, -1) / math.sqrt(self.d_head)
         if mask is not None:
-            scores = scores.masked_fill(mask, MASK_VALUE)
+            scores = scores.masked_fill(mask, torch.finfo(scores.dtype).min)
         weights = self.dropout(F.softmax(scores, dim=-1))
         joined = (weights @ value).transpose(1, 2)
         return self.output(joined.reshape(query.shape))
@@ -215,7 +213,7 @@ class TinyTransformer(nn.Module):
         outputs = []
         for step in range(max_new_tokens):
             logits = self.decode(token, memory, padding, caches, offset=step)[:, -1]
-            logits[:, self.pad_id] = MASK_VALUE
+            logits[:, self.pad_id] = torch.finfo(logits.dtype).min
             chosen = logits.argmax(-1, keepdim=True)
             token = torch.where(finished[:, None], self.pad_id, chosen)
             outputs.append(token)

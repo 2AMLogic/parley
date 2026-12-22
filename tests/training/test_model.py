@@ -82,6 +82,26 @@ def test_generation_ends_at_eos_or_the_limit_and_pads_the_rest():
     assert PAD not in row[: row.index(EOS)] if EOS in row else PAD not in row
 
 
+def test_generation_under_bf16_autocast_masks_the_pad_logit():
+    """With the final norm holding the decoder output at ones and the pad row of the shared head set
+    to ones, the pad logit is ``d_model`` against about N(0, 1) for the rest: only the mask on the
+    pad logit keeps it out of a bf16 autocast generation."""
+    torch.manual_seed(0)
+    model = tiny(vocab=30)
+    with torch.no_grad():
+        model.norm.weight.zero_()
+        model.norm.bias.fill_(1)
+        model.embed.weight[PAD].fill_(1)
+    source = torch.tensor([[5, 6, 7, 3, PAD], [8, 9, 3, PAD, PAD], [4, 5, 6, 7, 3]])
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        output = model.generate(source, 6)
+    rows = output.tolist()
+    assert output.dtype == source.dtype and len(rows) == source.shape[0]
+    for row in rows:
+        generated = row[: row.index(EOS) + 1] if EOS in row else row
+        assert PAD not in generated
+
+
 def test_training_moves_the_loss_down():
     torch.manual_seed(0)
     model = tiny(vocab=20, dropout=0.0)
