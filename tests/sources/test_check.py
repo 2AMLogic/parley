@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sources.check import check_documents, check_file, find_data_files, main
+from sources.check import check_documents, check_file, find_data_files, main, source_problem
 from sources.register import parse_register
 from tests.sources.support import (
     ACCEPTED,
@@ -204,6 +204,25 @@ class TestUnreadableFile:
 
         assert run(tmp_path) == 1
         assert capsys.readouterr().err.startswith("training/en.yml: cannot be read: ")
+
+
+class TestOneId:
+    @pytest.mark.parametrize(
+        ("ref", "problem"),
+        [
+            (ACCEPTED, None),
+            (f"  {ACCEPTED}\n", None),
+            (PENDING, PENDING_LINE),
+            (REJECTED, REJECTED_LINE),
+            ("fleurs", UNLISTED),
+            (3, f"{NOT_AN_ID}, not 3"),
+            ("  ", f"{NOT_AN_ID}, not '  '"),
+        ],
+    )
+    def test_why_one_id_is_refused_or_nothing_when_it_is_accepted(self, ref, problem):
+        register = parse_register(register_data())
+
+        assert source_problem(register, ref) == problem
 
 
 class TestDocumentsAlreadyRead:

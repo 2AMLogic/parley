@@ -1,11 +1,14 @@
 """A training config names its model, every source it draws on, its data and its settings."""
 
+from pathlib import Path
+
 import pytest
 
+from sources.check import check
 from sources.register import parse_register
 from tests.sources.support import ACCEPTED, PENDING, REJECTED, dump, record, write_register
 from tests.training.asr.support import REVISION, config_data, write_config
-from training.asr.config import InitConfig, load_config
+from training.asr.config import ConfigError, InitConfig, load_config
 
 
 def register_data():
@@ -91,6 +94,45 @@ class TestSources:
 
         with pytest.raises(ValueError, match="text"):
             load_config(write_config(tmp_path, data), register())
+
+    @pytest.mark.parametrize(
+        ("source", "reason"),
+        [
+            (
+                PENDING,
+                f"'{PENDING}' is pending in sources.yml, not accepted: it needs an operator ruling",
+            ),
+            (REJECTED, f"'{REJECTED}' is rejected in sources.yml: Non-commercial licence."),
+            ("fleurs", "'fleurs' is not listed in sources.yml"),
+        ],
+    )
+    def test_the_loader_refuses_what_the_gate_refuses_for_the_same_reason(
+        self, tmp_path, source, reason
+    ):
+        write_register(tmp_path, text=dump(register_data()))
+        relative = Path("training/asr/model.yml")
+        path = write_config(tmp_path / relative.parent, config_data(sources=[ACCEPTED, source]))
+
+        assert check(tmp_path).problems == [f"{relative}: $.sources[1]: {reason}"]
+
+        with pytest.raises(ConfigError) as refused:
+            load_config(path)
+
+        assert str(refused.value) == f"{path}: {reason}"
+
+    @pytest.mark.parametrize("padding", ["", "  "], ids=["exact", "padded"])
+    def test_the_loader_accepts_what_the_gate_accepts_and_returns_the_trimmed_id(
+        self, tmp_path, padding
+    ):
+        write_register(tmp_path, text=dump(register_data()))
+        relative = Path("training/asr/model.yml")
+        path = write_config(
+            tmp_path / relative.parent,
+            config_data(sources=["ckpt-accepted", f"{padding}{ACCEPTED}{padding}"]),
+        )
+
+        assert check(tmp_path).problems == []
+        assert load_config(path).sources == ("ckpt-accepted", ACCEPTED)
 
     def test_the_starting_point_must_also_be_listed_as_a_source(self, tmp_path):
         data = config_data(sources=[ACCEPTED])

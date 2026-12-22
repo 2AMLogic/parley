@@ -17,7 +17,6 @@ from sources.register import (
     REJECTED,
     Register,
     RegisterError,
-    Source,
     load_register,
 )
 
@@ -84,10 +83,16 @@ def named_sources(document: Any, where: str = "$") -> Iterator[tuple[str, Any]]:
             yield from named_sources(element, f"{where}[{index}]")
 
 
-def _problem(source: Source | None, ref: Any) -> str | None:
+def source_problem(register: Register, ref: Any) -> str | None:
+    """Why the register does not accept ``ref`` as a source id; ``None`` when it does.
+
+    ``ref`` is trimmed before the lookup, so a padded id names its source. The gate and every
+    loader that judges ids one at a time take their wording from here.
+    """
     if not isinstance(ref, str) or not ref.strip():
         return f"must name a source id from {REGISTER_FILE} as text, not {ref!r}"
     ref = ref.strip()
+    source = register.get(ref)
     if source is None:
         return f"{ref!r} is not listed in {REGISTER_FILE}"
     if source.status == ACCEPTED:
@@ -108,8 +113,7 @@ def check_documents(
     problems = []
     for where, document in documents:
         for at, ref in named_sources(document):
-            source = register.get(ref.strip()) if isinstance(ref, str) else None
-            problem = _problem(source, ref)
+            problem = source_problem(register, ref)
             if problem is not None:
                 place = f"{where}: {at}" if where else at
                 problems.append(f"{label}: {place}: {problem}")
