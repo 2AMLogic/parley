@@ -9,19 +9,23 @@ import hashlib
 import os
 import shutil
 import sys
+import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from math import gcd
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from filelock import SoftFileLock
+from filelock import lock_descriptor
 from scipy.signal import resample_poly
 
 RATE = 16000  # samples per second of every normalised copy
 CODEC = "flac"
 SUBTYPE = "PCM_16"
+LOCK_WAIT = 60.0  # seconds a run waits for a lock another run holds, before it gives up
 
 
 class AudioError(Exception):
@@ -115,6 +119,67 @@ def check_original(source: Path, destination: Path, digest: str | None = None) -
     return True
 
 
+_NO_LOCKS = (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK)
+
+
+def _is_at(path: Path, descriptor: int) -> bool:
+    """Whether the open file ``descriptor`` is the file that ``path`` names now."""
+    try:
+        return os.path.samestat(os.fstat(descriptor), os.stat(path))
+    except FileNotFoundError:
+        return False
+
+
+def _take(path: Path) -> int | None:
+    """Lock the file at ``path`` and return it open, or return None while another run holds it."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    held = False
+    try:
+        # A holder removes the file as it lets go. A lock on a file that has lost its name
+        # keeps no one out, since the next run makes a new file there: that is not the lock.
+        held = lock_descriptor(descriptor, blocking=False) and _is_at(path, descriptor)
+    except OSError as error:
+        if error.errno in _NO_LOCKS:
+            raise AudioError(f"{path}: the store needs file locks: {error.strerror}") from error
+        raise
+    finally:
+        if not held:
+            os.close(descriptor)
+    return descriptor if held else None
+
+
+@contextmanager
+def exclusive(path: Path, wait: float | None = None) -> Iterator[None]:
+    """Hold the lock file ``path`` for the block, so that one run at a time is inside it.
+
+    The lock is the operating system's lock on the open file, not the presence of the file. It
+    ends with the process that holds it, however that process ends, so a run that was killed
+    holds nothing: the file it left is taken like a new one. A holder removes the file as it
+    lets go, while it still holds the lock.
+
+    A run waits ``wait`` seconds for its turn, ``LOCK_WAIT`` unless given, and then raises
+    rather than wait on.
+    """
+    wait = LOCK_WAIT if wait is None else wait
+    give_up = time.monotonic() + wait
+    while (descriptor := _take(path)) is None:
+        if time.monotonic() >= give_up:
+            raise AudioError(
+                f"{path}: another ingest still holds this lock after {wait:g} s; "
+                "run this one again when that one has finished"
+            )
+        time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            with suppress(OSError):  # a file that cannot be removed stays, and holds nothing
+                if _is_at(path, descriptor):
+                    path.unlink()
+        finally:
+            os.close(descriptor)
+
+
 _NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # fails where a file already is
 
 
@@ -187,7 +252,7 @@ def store_original(source: Path, destination: Path) -> str:
         if sha256(copy) != digest:
             raise AudioError(f"{destination}: the stored copy differs from {source}")
         # Standalone writers of original.wav and original.flac share this lock too.
-        with SoftFileLock(destination.parent / f".{destination.stem}.lock"):
+        with exclusive(destination.parent / f".{destination.stem}.lock"):
             if check_original(source, destination, digest):
                 return digest
             _put_in_place(copy, destination)

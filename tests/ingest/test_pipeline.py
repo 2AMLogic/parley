@@ -1,9 +1,12 @@
 """The worked example session goes through ingest: originals kept, copies made, segments saved."""
 
+import errno
 import hashlib
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +15,6 @@ from threading import Event
 
 import pytest
 import soundfile as sf
-from filelock import SoftFileLock
 
 from ingest import pipeline
 from ingest.pipeline import IngestError, ingest_session, main
@@ -27,6 +29,7 @@ from tests.ingest.support import (
     T2,
     TOLERANCE,
     flags,
+    killed,
     no_hard_links,
     permissions,
     spans,
@@ -37,6 +40,21 @@ from tests.schema.support import EXAMPLE, REPO, read, write
 
 HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
 ORIGINALS = {T1: "T0001.flac", T2: "T0002.wav"}
+SESSION_LOCK = Path("audio", "SE0001", ".ingest.lock")
+# An ingest that gets as far as storing the first original, inside its turn, and stays there.
+STALLED = """
+import sys, time
+from ingest import audio, pipeline
+
+
+def stall(*_):
+    print("storing", flush=True)
+    time.sleep(600)
+
+
+audio.store_original = stall
+pipeline.main(sys.argv[1:])
+"""
 RELEASE_TRACK_FIELDS = (
     "id",
     "speaker",
@@ -346,14 +364,14 @@ class TestRunningAgain:
         monkeypatch.setattr(pipeline.audio.os, "link", pause_before_second_original)
         # Release the first writer when the contender hits its lock, or when an
         # uncoordinated contender finishes. Neither order depends on a sleep.
-        acquire = SoftFileLock.acquire
+        lock = pipeline.audio.lock_descriptor
 
-        def observe_contention(lock, *args, **kwargs):
-            if publishing.is_set() and Path(lock.lock_file).exists():
+        def observe_contention(descriptor, **how):
+            if publishing.is_set() and (store / SESSION_LOCK).exists():
                 resume.set()
-            return acquire(lock, *args, **kwargs)
+            return lock(descriptor, **how)
 
-        monkeypatch.setattr(SoftFileLock, "acquire", observe_contention)
+        monkeypatch.setattr(pipeline.audio, "lock_descriptor", observe_contention)
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(ingest_session, winner, store)
             try:
@@ -367,6 +385,85 @@ class TestRunningAgain:
         assert contents(store) == contents(expected_store)
         assert ingest_session(winner, store) == expected
         assert contents(store) == contents(expected_store)
+
+
+def command(metadata, store):
+    """Ingest through the command, in a process of its own. One that waits on fails the test."""
+    return subprocess.run(
+        [sys.executable, "-m", "ingest", str(metadata), "--out", str(store)],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+class TestARunThatDied:
+    """An ingest that was killed in its turn leaves a lock file. It does not hold up the next."""
+
+    def test_lock_files_left_behind_do_not_stop_an_ingest(self, tmp_path):
+        metadata = upload(tmp_path / "upload")
+        ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        for left in (
+            SESSION_LOCK,
+            *(Path("audio", "SE0001", t, ".original.lock") for t in (T1, T2)),
+        ):
+            (store / left).parent.mkdir(parents=True, exist_ok=True)
+            (store / left).write_bytes(b"")
+
+        done = command(metadata, store)
+
+        assert (done.returncode, done.stderr) == (0, "")
+        assert contents(store) == contents(tmp_path / "expected")
+
+    @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+    def test_the_same_command_ingests_after_the_first_was_killed(self, tmp_path, how):
+        metadata = upload(tmp_path / "upload")
+        ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+
+        killed(STALLED, metadata, "--out", store, how=how)
+        assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
+        done = command(metadata, store)
+
+        assert (done.returncode, done.stderr) == (0, "")
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_an_ingest_that_cannot_take_its_turn_says_so_and_stores_nothing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        metadata = upload(tmp_path / "upload")
+        expected = ingest_session(metadata, tmp_path / "expected")
+        store = tmp_path / "store"
+        (store / SESSION_LOCK).parent.mkdir(parents=True)
+        monkeypatch.setattr(pipeline.audio, "LOCK_WAIT", 0.2)
+
+        with pipeline.audio.exclusive(store / SESSION_LOCK):  # an ingest that is still running
+            assert main([str(metadata), "--out", str(store)]) == 1
+            assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert re.search(
+            r"\.ingest\.lock: another ingest still holds this lock after 0\.2 s", printed.err
+        )
+
+        assert ingest_session(metadata, store) == expected
+        assert contents(store) == contents(tmp_path / "expected")
+
+    def test_a_store_that_cannot_lock_a_file_is_refused(self, tmp_path, monkeypatch, capsys):
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+
+        def no_locks(descriptor, **how):
+            raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+
+        monkeypatch.setattr(pipeline.audio, "lock_descriptor", no_locks)
+
+        assert main([str(metadata), "--out", str(store)]) == 1
+        assert re.search(r"\.ingest\.lock: the store needs file locks", capsys.readouterr().err)
+        assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
 
 
 def drop(path):

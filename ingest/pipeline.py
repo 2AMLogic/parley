@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from filelock import SoftFileLock
-
 from ingest import audio, quality, vad
 from sources.datafiles import DataFileError, read_documents
 
@@ -244,6 +242,9 @@ def ingest_session(metadata: Path, out: Path) -> dict[str, Any]:
 
     Nothing is written when the metadata or either upload is refused. A track that fails a
     quality check is flagged in the result and stored like any other.
+
+    One ingest of a session stores at a time. Another waits for its turn, and is refused if it
+    has none after ``audio.LOCK_WAIT`` seconds.
     """
     metadata, out = Path(metadata), Path(out)
     upload = read_upload(metadata)
@@ -279,36 +280,38 @@ def ingest_session(metadata: Path, out: Path) -> dict[str, Any]:
     # One writer per session, from the two-original preflight through the saved result.
     session_dir = out / AUDIO / upload.session
     session_dir.mkdir(parents=True, exist_ok=True)
-    with SoftFileLock(session_dir / ".ingest.lock"):
-        try:
+    try:
+        with audio.exclusive(session_dir / ".ingest.lock"):
             records = _store(upload.session, (first, second), out)
-        except audio.AudioError as error:
-            raise IngestError(str(error)) from error
-        result = {
-            "ingest_version": VERSION,
-            "session": upload.session,
-            "licence": upload.licence,
-            "tracks": records,
-            "segments": [
-                {
-                    "id": segment_id(number),
-                    "track": track.id,
-                    "speaker": track.speaker,
-                    "language": track.language,
-                    "start": start,
-                    "end": end,
-                }
-                for number, (_, _, track, start, end) in enumerate(spans, start=1)
-            ],
-            "qc": {
-                "status": "needs-review" if any(c["flags"] for c in checks.values()) else "clean",
-                "tracks": checks,
-                "thresholds": quality.thresholds(),
-            },
-        }
-        path = result_path(out, upload.session)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            result = {
+                "ingest_version": VERSION,
+                "session": upload.session,
+                "licence": upload.licence,
+                "tracks": records,
+                "segments": [
+                    {
+                        "id": segment_id(number),
+                        "track": track.id,
+                        "speaker": track.speaker,
+                        "language": track.language,
+                        "start": start,
+                        "end": end,
+                    }
+                    for number, (_, _, track, start, end) in enumerate(spans, start=1)
+                ],
+                "qc": {
+                    "status": (
+                        "needs-review" if any(c["flags"] for c in checks.values()) else "clean"
+                    ),
+                    "tracks": checks,
+                    "thresholds": quality.thresholds(),
+                },
+            }
+            path = result_path(out, upload.session)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except audio.AudioError as error:  # a different original, or no turn at the session
+        raise IngestError(str(error)) from error
     return result
 
 

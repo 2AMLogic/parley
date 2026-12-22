@@ -102,10 +102,21 @@ decoding step in front of ingest.
   it or keep a second one. An original is put in place whole and never over one that is there, and a run reports
   an original only after reading back what the store holds. Concurrent ingests for one session take turns
   checking and storing both tracks and writing the result. Different sessions can be stored at the same time.
+- **An ingest that dies does not hold up the next one.** An ingest takes its turn by locking
+  `audio/<session>/.ingest.lock`, and `.original.lock` beside an original while it stores it. It removes each
+  file as it lets go. The lock belongs to the running process, not to the file: the operating system ends it
+  when the process ends, whether it finished, was interrupted or was killed. A lock file found after a kill or
+  a crash therefore holds nothing and never needs deleting by hand. The next ingest that takes that lock
+  removes the file. A killed ingest can also leave the copy it was making of an upload, a hidden file ending
+  in `.part` beside the original. Nothing reads it, and it can be deleted once no ingest of the session is
+  running. An ingest that finds another one still running waits up to 60 seconds for its turn. Then it stops
+  with a message that names the lock file, having stored nothing. Run it again when the other has finished.
 - **The store is an ordinary directory.** Every stored file, the originals included, has the permissions a new
   file gets from the umask ingest runs with, so an account that can read a result can read the audio it names.
   Ingest publishes a verified original with a hard link or an atomic rename that refuses an occupied name.
   If the store supports neither operation, ingest reports the error and leaves the original path free.
+  Taking turns needs a file system with file locks (`flock` on Linux and macOS). On a store without them
+  ingest reports that and stores no audio.
 
 Audio never goes into git (`CLAUDE.md` rule 4). The store is a directory outside the repository.
 

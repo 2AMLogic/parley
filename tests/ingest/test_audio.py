@@ -2,6 +2,7 @@
 
 import errno
 import os
+import signal
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -10,9 +11,19 @@ import pytest
 import soundfile as sf
 
 from ingest import audio
-from tests.ingest.support import no_hard_links, permissions, umask
+from tests.ingest.support import killed, no_hard_links, permissions, umask
 
 HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
+# A process that takes a lock file and keeps it until it is killed.
+HOLDING = """
+import sys, time
+from pathlib import Path
+from ingest import audio
+
+with audio.exclusive(Path(sys.argv[1])):
+    print("held", flush=True)
+    time.sleep(600)
+"""
 
 
 def tone(frequency, rate, seconds=1.0, level=0.5):
@@ -186,20 +197,20 @@ class TestStoreOriginal:
         destination = tmp_path / "kept" / "original.wav"
         publishing, resume = Event(), Event()
         rename = audio._rename_noreplace
-        acquire = audio.SoftFileLock.acquire
+        lock = audio.lock_descriptor
 
         def pause_before_publish(copy, target):
             publishing.set()
             assert resume.wait(10)
             return rename(copy, target)
 
-        def resume_when_contender_reaches_lock(lock, *args, **kwargs):
+        def resume_when_contender_reaches_lock(descriptor, **how):
             if publishing.is_set():
                 resume.set()
-            return acquire(lock, *args, **kwargs)
+            return lock(descriptor, **how)
 
         monkeypatch.setattr(audio, "_rename_noreplace", pause_before_publish)
-        monkeypatch.setattr(audio.SoftFileLock, "acquire", resume_when_contender_reaches_lock)
+        monkeypatch.setattr(audio, "lock_descriptor", resume_when_contender_reaches_lock)
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(audio.store_original, source, destination)
             try:
@@ -302,3 +313,130 @@ class TestStoreOriginal:
         assert set(returned.values()) == {audio.sha256(second_destination)}
         assert second_destination.read_bytes() == other
         assert list(destination.parent.iterdir()) == [second_destination]
+
+
+class TestExclusive:
+    """One run at a time is inside a lock, and a run that died is not counted as one."""
+
+    def test_the_lock_file_is_there_only_while_the_lock_is_held(self, tmp_path):
+        lock = tmp_path / ".original.lock"
+
+        with audio.exclusive(lock):
+            assert lock.exists()
+        assert not lock.exists()
+
+    def test_a_run_waits_for_the_one_before_it(self, tmp_path, monkeypatch):
+        lock = tmp_path / ".original.lock"
+        take = audio.lock_descriptor
+        waiting = Event()
+        turns = []
+
+        def notice_a_wait(descriptor, **how):
+            taken = take(descriptor, **how)
+            if not taken:
+                waiting.set()
+            return taken
+
+        def second():
+            with audio.exclusive(lock, wait=30):
+                turns.append("second")
+
+        monkeypatch.setattr(audio, "lock_descriptor", notice_a_wait)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with audio.exclusive(lock):
+                waiter = pool.submit(second)
+                assert waiting.wait(10)
+                turns.append("first")
+            waiter.result(30)
+        assert turns == ["first", "second"]
+        assert not lock.exists()
+
+    def test_a_run_that_does_not_get_its_turn_in_time_says_so(self, tmp_path):
+        lock = tmp_path / ".original.lock"
+
+        with audio.exclusive(lock):
+            with (
+                pytest.raises(audio.AudioError, match=r"\.original\.lock: another ingest still"),
+                audio.exclusive(lock, wait=0.05),
+            ):
+                pass
+            assert lock.exists()  # the refused run left the holder's lock alone
+            with (
+                pytest.raises(audio.AudioError, match="another ingest still"),
+                audio.exclusive(lock, wait=0),
+            ):
+                pass
+        assert not lock.exists()
+
+    def test_a_file_left_behind_holds_nothing(self, tmp_path):
+        lock = tmp_path / ".original.lock"
+        lock.write_bytes(b"")
+
+        with audio.exclusive(lock, wait=0):
+            assert lock.exists()
+        assert not lock.exists()
+
+    @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+    def test_the_lock_of_a_killed_process_ends_with_it(self, tmp_path, how):
+        lock = tmp_path / ".original.lock"
+        killed(HOLDING, lock, how=how)
+        assert lock.exists()  # the process had no chance to remove it
+
+        with audio.exclusive(lock, wait=0):
+            pass
+        assert not lock.exists()
+
+    def test_a_lock_on_a_file_that_lost_its_name_is_not_the_lock(self, tmp_path, monkeypatch):
+        # The run before this one removes the lock file as it lets go, after this run opened
+        # it. Locking that file keeps no one out: the next run makes a new one.
+        lock = tmp_path / ".original.lock"
+        take = audio.lock_descriptor
+        taken = []
+
+        def removed_before_it_is_locked(descriptor, **how):
+            if not taken:
+                lock.unlink()
+            taken.append(descriptor)
+            return take(descriptor, **how)
+
+        monkeypatch.setattr(audio, "lock_descriptor", removed_before_it_is_locked)
+        with audio.exclusive(lock, wait=5):
+            assert len(taken) == 2
+            with (
+                pytest.raises(audio.AudioError, match="another ingest still"),
+                audio.exclusive(lock, wait=0),
+            ):
+                pass
+        assert not lock.exists()
+
+    @pytest.mark.parametrize("error", [errno.ENOSYS, errno.ENOLCK, errno.EOPNOTSUPP])
+    def test_a_store_that_cannot_lock_a_file_is_an_error(self, tmp_path, monkeypatch, error):
+        (tmp_path / "upload.wav").write_bytes(b"any bytes at all")
+        destination = tmp_path / "kept" / "original.wav"
+
+        def no_locks(descriptor, **how):
+            raise OSError(error, os.strerror(error))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(audio, "lock_descriptor", no_locks)
+            with pytest.raises(
+                audio.AudioError, match=r"\.original\.lock: the store needs file locks"
+            ):
+                audio.store_original(tmp_path / "upload.wav", destination)
+        # Nothing of the upload is kept. The lock file stays, and it holds nothing.
+        assert [path.name for path in destination.parent.iterdir()] == [".original.lock"]
+
+        digest = audio.store_original(tmp_path / "upload.wav", destination)
+        assert digest == audio.sha256(destination)
+        assert list(destination.parent.iterdir()) == [destination]
+
+    def test_an_error_that_is_not_about_locks_is_passed_on(self, tmp_path, monkeypatch):
+        def fail(descriptor, **how):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        monkeypatch.setattr(audio, "lock_descriptor", fail)
+        with (
+            pytest.raises(OSError, match=os.strerror(errno.EIO)),
+            audio.exclusive(tmp_path / "lock"),
+        ):
+            pass

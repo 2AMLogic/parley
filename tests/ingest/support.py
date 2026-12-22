@@ -6,14 +6,17 @@ Nothing here is a recording: a "voice" is a buzz of harmonics, written to a temp
 import errno
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from tests.schema.support import example
+from tests.schema.support import REPO, example
 
 SESSION = example("sessions/SE0001.json")
 T1, T2 = (track["id"] for track in SESSION["tracks"])
@@ -105,6 +108,27 @@ def no_hard_links(monkeypatch):
 
     monkeypatch.setattr(os, "link", refuse)
     return refuse
+
+
+def killed(script, *arguments, how=signal.SIGKILL):
+    """Run ``script`` in another Python process and end it with ``how`` once it prints a line.
+
+    The script prints its line at the point the test wants the process to die at.
+    """
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, *map(str, arguments)],
+        cwd=REPO,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout.readline() != "", "the process ended before it got that far"
+        process.send_signal(how)
+        assert process.wait(30) == -how
+    finally:
+        process.kill()
+        process.wait()
+        process.stdout.close()
 
 
 @contextmanager
