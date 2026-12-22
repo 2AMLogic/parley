@@ -9,7 +9,7 @@ release check refuses any session that is not settled.
 |---|---|
 | [`screening/patterns.py`](../screening/patterns.py) | The rules: what the screen looks for, in English and in Spanish |
 | [`screening/screen.py`](../screening/screen.py) | Screening a session and keeping what was found |
-| [`screening/state.py`](../screening/state.py) | The private review record: flags and the reviewer's dispositions |
+| [`screening/state.py`](../screening/state.py) | The private review record: flags and the reviewer's dispositions, and the lock that guards a change to it |
 | [`screening/apply.py`](../screening/apply.py) | Writing a release copy with the decisions applied: masks, drops, exclusions |
 | [`screening/release.py`](../screening/release.py) | The release check |
 | [`tests/screening/`](../tests/screening/) | The tests, on generated audio |
@@ -81,6 +81,8 @@ record holds:
 
 - a digest of each text field as screened, so a later edit can be told from the text that was screened;
 - the flags: the segment, the field, the character offsets of the match and its category;
+- how many flag ids each text field has given out, so that an id is never given to a second match
+  (see [Flag ids](#flag-ids));
 - each flag's disposition with the reviewer's code and the time;
 - any decision to exclude the recording, along with who made it and when. This survives edits,
   changes to the saved fill, and removal of the flag that prompted the decision;
@@ -92,6 +94,33 @@ record holds:
 
 It never holds the matched text, a transcript, or anything from the audio. `list` reads the text at
 the offsets from the originals when it shows a flag.
+
+### Flag ids
+
+A reviewer decides by id, from a listing, so an id has to go on meaning what the listing showed. A
+flag id is `SE0001/SG0001/transcript#0`: the session, the segment, the field, and a number that
+field gives out once. The first screen numbers a field's matches from 0 in text order. A field whose
+text and saved fill are unchanged keeps its flags and their ids at the next screen. A field that is
+screened afresh, because its text or the fill changed or its segment came back, gets the next
+numbers that field has never used, even for a match that looks the same as before.
+
+So after a correction, the id from the earlier listing names no flag, and never the match that took
+its place. `resolve` with such an id decides nothing, says that the field was screened afresh, and
+exits 1. The new flag stays open and the check fails on it until a reviewer lists the flags again
+and decides on the id it has now.
+
+### Two commands at once
+
+`screen` and `resolve` each read a session's record, change it and write all of it back. Each holds
+that session's lock, `<session id>.lock` beside the record, from the read to the write, and the
+record is replaced in one step. Two reviewers who resolve different flags of one session at the
+same moment both keep their decisions, and a recording excluded while a screen runs stays excluded:
+the second command waits for the first and then works on the record the first one left.
+
+A command waits up to 30 seconds for the lock. After that it stops with `another command is
+changing this review record`, exits 1 and has changed nothing; run it again. The lock is released
+when its command ends, also when it is killed. The `.lock` files stay in the directory and hold
+nothing. `list`, `apply` and `check` only read, take no lock, and always find a whole record.
 
 The `review` status of a transcript or translation says that a second person checked the words. The
 screen does not read it: a reviewed text is screened like any other, and a reviewed text with an open
@@ -177,8 +206,9 @@ python -m screening check RELEASE_COPY --originals ORIGINALS --state STATE [--fi
 ```
 
 `ORIGINALS` is a release directory as [`docs/dataset-format.md`](dataset-format.md) describes. A flag
-id is `SE0001/SG0001/transcript#0`: the session, the segment, the field, and the place of the match in
-that field. To exclude an entire recording, use its session id even if the screen found no flags.
+id is `SE0001/SG0001/transcript#0`: the session, the segment, the field, and a number that names one
+match for good (see [Flag ids](#flag-ids)). Take it from `list`, and list again after any screen.
+To exclude an entire recording, use its session id even if the screen found no flags.
 A held decision is settled by its own id, `SE0001/SG0001/audio#0`, as `list` prints it.
 For each build, give `--out` a new directory outside the originals and private review directories.
 The commands exit 0 when all is well, 1 when they found problems, 2 on a usage error.
@@ -194,6 +224,12 @@ The commands exit 0 when all is well, 1 when they found problems, 2 on a usage e
 
 Segment intervals are used whole, because the format has no word timings. A drop of one flag covers
 the other flags of its segment.
+
+A track is written back in the encoding it was recorded in, and every sample outside a silenced or
+cut span is the one that was read. FLAC is read at 8, 16 and 24 bits. WAV is read as unsigned 8-bit,
+16, 24 and 32-bit PCM, as 32 and 64-bit float, and as A-law and µ-law. Silence is the encoding's own
+zero level, which for unsigned 8-bit samples is the middle value, 128. A session with a track in any
+other encoding, or with more than one channel, is reported and not written.
 
 A cut removes whole samples, every one the dropped interval touches. Each time on the track, whether
 a start, an end or the track's duration, is then carried to its place in the audio that remains and
@@ -239,8 +275,9 @@ or a segment drop is for other flagged content the reviewer wants removed.
 - unlisted session records or audio anywhere in the release copy, including files left over from
   a previous manifest.
 
-After a text is corrected, screen the session again, resolve the new flags, apply and check. A
-re-screen keeps the dispositions of every field whose text and fill are unchanged, and holds any mask
+After a text is corrected, screen the session again, list the flags again, resolve the new ones
+by the ids they now have, apply and check. A re-screen keeps the flags, ids and dispositions of every
+field whose text and fill are unchanged, gives the flags of any other field new ids, and holds any mask
 or drop the correction took from its flag. The problems name the session, segment and field, or the
 flag or held decision, and are printed to standard error; nothing of the text itself is printed.
 From Python, `screening.release.check_release(candidate, originals, state_dir, fills_dir=None)`

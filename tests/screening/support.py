@@ -174,9 +174,19 @@ def samples(record, track):
     return data
 
 
-def write_audio(path, data, rate):
+def eight_bit(data):
+    """``data`` as an 8-bit track holds it: every sample a whole step of 256, and none clipped."""
+    return (data // 16 * 256).astype(np.int16)
+
+
+def write_audio(path, data, rate, subtype="PCM_16"):
     path.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(path), data, rate, subtype="PCM_16")
+    sf.write(
+        str(path),
+        eight_bit(data) if subtype in ("PCM_S8", "PCM_U8") else data,
+        rate,
+        subtype=subtype,
+    )
 
 
 def read_audio(path):
@@ -195,8 +205,11 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def write_release(root, sessions, codes=("S0001", "S0002")):
-    """Write a release holding ``sessions`` with generated audio, and return its directory."""
+def write_release(root, sessions, codes=("S0001", "S0002"), subtypes=None):
+    """Write a release holding ``sessions`` with generated audio, and return its directory.
+
+    ``subtypes`` names the sample encoding of a track by its id; any other track is 16-bit.
+    """
     root = Path(root)
     items = [
         {key: s[key] for key in ("id", "split", "licence", "provenance")}
@@ -219,7 +232,12 @@ def write_release(root, sessions, codes=("S0001", "S0002")):
     for one in sessions:
         write_json(root / "sessions" / f"{one['id']}.json", one)
         for track in one["tracks"]:
-            write_audio(root / track["audio"], samples(one, track["id"]), track["sample_rate"])
+            write_audio(
+                root / track["audio"],
+                samples(one, track["id"]),
+                track["sample_rate"],
+                (subtypes or {}).get(track["id"], "PCM_16"),
+            )
     return root
 
 
@@ -292,12 +310,12 @@ def settle(state, disposition, partner=None, by=REVIEWER, at=STAMP):
     return state
 
 
-def build(root, record, kept_record=DEFAULT_FILL, decide=None):
+def build(root, record, kept_record=DEFAULT_FILL, decide=None, subtypes=None):
     """Screen ``record`` against ``kept_record``, let ``decide`` resolve its flags, and apply them.
 
     Returns ``(originals, state dir, candidate, problems)``, each written under ``root``.
     """
-    originals = write_release(Path(root) / "originals", [record])
+    originals = write_release(Path(root) / "originals", [record], subtypes=subtypes)
     state = screen_session(record, kept_record)
     if decide:
         decide(state)

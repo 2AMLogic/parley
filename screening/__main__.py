@@ -32,6 +32,7 @@ from screening.state import (
     StateError,
     digest,
     load_state,
+    locked,
     now,
     parse_flag_id,
     save_state,
@@ -191,12 +192,35 @@ def _resolve(args: argparse.Namespace) -> int:
             return 2
     path = state_path(args.state, session)
     try:
-        state = load_state(path)
+        if not path.is_file():
+            # Nothing to decide on. Reading says why, and unlike taking the lock creates nothing.
+            load_state(path)
+        with locked(path):
+            return _decide(args, path, segment)
     except StateError as error:
         return _report([str(error)], "")
+
+
+def _decide(args: argparse.Namespace, path: Path, segment: str | None) -> int:
+    """Record the decision of ``args`` in the review record at ``path``, whose lock is held.
+
+    The record is read here, under the lock, so the decision is made on the flags as they now
+    are: a decision another command recorded a moment ago is kept, and an id from a listing made
+    before the last screen names no flag.
+    """
+    state = load_state(path)
     flag = next((f for f in state.flags if f.id == args.flag), None)
     hold = next((h for h in state.holds if h.id == args.flag), None)
     if segment is not None and flag is None and hold is None:
+        if state.replaced(args.flag):
+            return _report(
+                [
+                    f"{args.flag}: no such flag in {path} any more: its field was screened "
+                    "afresh since this id was listed, and a match found there now has another "
+                    "id. Nothing was decided; list the flags again"
+                ],
+                "",
+            )
         return _report([f"{args.flag}: no such flag in {path}"], "")
     if args.partner is not None and args.disposition not in (MASKED, DROPPED):
         return _report([f"{args.flag}: the other track matters only for a mask or a drop"], "")

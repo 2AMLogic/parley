@@ -4,8 +4,9 @@ import json
 
 import pytest
 
+from screening import state as state_module
 from screening.__main__ import main
-from screening.state import CLEARED, MASKED, NO_PICKUP, OFFSET, load_state
+from screening.state import CLEARED, MASKED, NO_PICKUP, OFFSET, load_state, locked
 from tests.screening.support import (
     DEFAULT_SEGMENTS,
     changed,
@@ -22,6 +23,12 @@ FIRST = "SE0001/SG0001/transcript#0"
 SECOND = "SE0001/SG0001/translation#0"
 HELD = "SE0001/SG0001/audio#0"
 PHONE = '"555-0164"'
+REPLACEMENT = "SE0001/SG0001/transcript#1"
+EMAIL = '"ethan.salazar@example.invalid"'
+EMAIL_INSTEAD = (
+    ("segments", 0, "transcript", "text"),
+    "Hi, I'm Ethan Salazar. Write to ethan.salazar@example.invalid if you need me.",
+)
 
 
 def run(*argv):
@@ -313,6 +320,31 @@ class TestResolve:
         err = capsys.readouterr().err
         assert "no such flag" in err and "not a flag id" in err
 
+    def test_a_session_without_a_record_fails_and_nothing_is_written(self, tmp_path, capsys):
+        state = tmp_path / "state"
+
+        assert decide(state, FIRST, "cleared") == 1
+
+        assert "SE0001.json: cannot be read" in capsys.readouterr().err
+        assert not state.exists()
+
+    def test_a_record_another_command_is_changing_is_left_as_it_is(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        originals, fills, state = setup(tmp_path)
+        before = (state / "SE0001.json").read_bytes()
+        monkeypatch.setattr(state_module, "LOCK_WAIT", 0.1)
+        capsys.readouterr()
+
+        with locked(state / "SE0001.json"):
+            assert decide(state, FIRST, "cleared") == 1
+            assert run("screen", originals, "--state", state, "--fills", fills) == 1
+
+        err = capsys.readouterr().err
+        assert err.count("SE0001: another command is changing this review record") == 2
+        assert (state / "SE0001.json").read_bytes() == before
+        assert decide(state, FIRST, "cleared") == 0
+
     def test_a_bad_reviewer_or_partner_is_a_usage_error(self, tmp_path):
         _, _, state = setup(tmp_path)
 
@@ -349,6 +381,68 @@ class TestResolve:
             )
             == 1
         )
+
+
+class TestStaleListing:
+    """A reviewer listed the flags, then the text was corrected and screened again."""
+
+    def corrected(self, tmp_path, capsys):
+        originals, fills, state = setup(tmp_path)
+        capsys.readouterr()
+        assert run("list", "--state", state, "--originals", originals) == 0
+        assert f"  {FIRST}  phone     open      {PHONE}" in capsys.readouterr().out.splitlines()
+        write_json(originals / "sessions" / "SE0001.json", changed(session(), EMAIL_INSTEAD))
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        capsys.readouterr()
+        return originals, fills, state
+
+    def test_the_match_that_took_its_place_has_another_id(self, tmp_path, capsys):
+        originals, _, state = self.corrected(tmp_path, capsys)
+
+        assert run("list", "--state", state, "--originals", originals) == 0
+
+        lines = capsys.readouterr().out.splitlines()
+        assert f"  {REPLACEMENT}  email     open      {EMAIL}" in lines
+        assert not any(line.startswith(f"  {FIRST} ") for line in lines)
+
+    @pytest.mark.parametrize("disposition", ["cleared", "masked", "dropped", "excluded"])
+    def test_a_decision_by_the_old_id_decides_nothing(self, tmp_path, capsys, disposition):
+        originals, fills, state = self.corrected(tmp_path, capsys)
+        before = (state / "SE0001.json").read_bytes()
+
+        assert decide(state, FIRST, disposition) == 1
+
+        err = capsys.readouterr().err
+        assert f"{FIRST}: no such flag" in err and "Nothing was decided" in err
+        assert "list the flags again" in err
+        assert (state / "SE0001.json").read_bytes() == before
+        replacement = load_state(state / "SE0001.json").flags[0]
+        assert (replacement.id, replacement.category) == (REPLACEMENT, "email")
+        assert replacement.disposition is None
+        candidate = tmp_path / "candidate"
+        run("apply", originals, "--state", state, "--out", candidate)
+        capsys.readouterr()
+        assert (
+            run("check", candidate, "--originals", originals, "--state", state, "--fills", fills)
+            == 1
+        )
+        assert f"{REPLACEMENT}: open flag (email)" in capsys.readouterr().err
+
+    def test_listed_again_the_new_match_is_decided_by_its_own_id(self, tmp_path, capsys):
+        _, _, state = self.corrected(tmp_path, capsys)
+
+        assert decide(state, REPLACEMENT, "cleared") == 0
+
+        flag = load_state(state / "SE0001.json").flags[0]
+        assert (flag.id, flag.disposition, flag.by) == (REPLACEMENT, CLEARED, "R0007")
+
+    def test_an_id_no_screen_ever_gave_is_only_unknown(self, tmp_path, capsys):
+        _, _, state = self.corrected(tmp_path, capsys)
+
+        assert decide(state, "SE0001/SG0001/transcript#7", "cleared") == 1
+
+        err = capsys.readouterr().err
+        assert "no such flag" in err and "list the flags again" not in err
 
 
 class TestHeldDecision:

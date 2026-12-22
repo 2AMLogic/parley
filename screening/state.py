@@ -4,21 +4,40 @@ The record is kept in a file beside the session's private originals and never en
 holds where each flag sits, not what it matched: a digest of each text field, and character offsets.
 It also holds the track and interval each segment had when it was screened, so a mask or a drop
 stays tied to the speech the reviewer decided on when the record is edited afterwards.
+
+A flag's id is given once. When a field is screened afresh its matches get ids no earlier flag of
+that field had, so a decision made from an old listing never lands on a match nobody looked at.
+Every command that changes a record holds the session's lock from reading it to replacing it, and
+the file is replaced in one step, so two commands at once cannot lose each other's decisions.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
+import os
 import re
+import secrets
+import stat
+import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from sources.datafiles import DataFileError, read_documents
 
-STATE_VERSION = 3
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no fcntl
+    fcntl = None
+    import msvcrt
+
+STATE_VERSION = 4
+LOCK_WAIT = 30.0
+LOCK_POLL = 0.05
 FIELDS = ("transcript", "translation")
 CLEARED = "cleared"
 MASKED = "masked"
@@ -39,6 +58,10 @@ class StateError(ValueError):
     """A review record cannot be read or does not follow its format."""
 
 
+class StateBusy(StateError):
+    """Another command held a session's lock for as long as this one was willing to wait."""
+
+
 def now() -> str:
     """This moment in UTC, as the records write a time."""
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -50,6 +73,7 @@ def digest(text: str) -> str:
 
 
 def flag_id(session: str, segment: str, field_name: str, index: int) -> str:
+    """The id of the flag that was given ``index`` among those of one text field of a segment."""
     return f"{session}/{segment}/{field_name}#{index}"
 
 
@@ -177,6 +201,35 @@ class SessionState:
     exclusion: Exclusion | None = None
     places: dict[str, Place] = field(default_factory=dict)
     holds: list[Hold] = field(default_factory=list)
+    issued: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Count every flag the record holds among the ids its field has given out."""
+        for flag in self.flags:
+            by_field = self.issued.setdefault(flag.segment, {})
+            index = parse_flag_id(flag.id)[3]
+            by_field[flag.field] = max(by_field.get(flag.field, 0), index + 1)
+
+    def next_index(self, segment: str, field_name: str) -> int:
+        """The index for a new flag of one text field: one no other match of it was ever given.
+
+        ``issued`` counts the ids each field has given out and only grows, also across the screens
+        that drop a field's flags or its segment. An id therefore names one match for good.
+        """
+        by_field = self.issued.setdefault(segment, {})
+        index = by_field.get(field_name, 0)
+        by_field[field_name] = index + 1
+        return index
+
+    def replaced(self, value: str) -> bool:
+        """Whether ``value`` is the id of a flag this record gave out and no longer holds."""
+        try:
+            _, segment, field_name, index = parse_flag_id(value)
+        except ValueError:
+            return False
+        return index < self.issued.get(segment, {}).get(field_name, 0) and all(
+            flag.id != value for flag in self.flags
+        )
 
     def flags_of(self, segment: str, field_name: str | None = None) -> list[Flag]:
         """The flags of one segment, or of one text field of it, in text order."""
@@ -393,15 +446,38 @@ def _hold(item: Any, session: str) -> Hold:
     return found
 
 
+def _issued(data: Any, session: str) -> dict[str, dict[str, int]]:
+    if not isinstance(data, dict):
+        raise StateError(f"{session}: issued is not a count of flag ids for each text field")
+    issued: dict[str, dict[str, int]] = {}
+    for segment, by_field in data.items():
+        if not isinstance(by_field, dict):
+            raise StateError(f"{session}/{segment}: issued is not a count for each text field")
+        issued[segment] = {}
+        for field_name, count in by_field.items():
+            if (
+                field_name not in FIELDS
+                or isinstance(count, bool)
+                or not isinstance(count, int)
+                or count < 0
+            ):
+                raise StateError(
+                    f"{session}/{segment}.{field_name}: issued is not a count of flag ids"
+                )
+            issued[segment][field_name] = count
+    return issued
+
+
 def from_json(data: Any, session: str) -> SessionState:
     """The record in ``data``, which must be a supported record of ``session``.
 
     A record older than version 3 kept no intervals: it reads with no places, so the release check
-    asks for another screen of its session.
+    asks for another screen of its session. One older than version 4 did not count the flag ids it
+    gave out: the count starts after the flags it holds.
     """
     if (
         not isinstance(data, dict)
-        or data.get("version") not in (1, 2, STATE_VERSION)
+        or data.get("version") not in (1, 2, 3, STATE_VERSION)
         or data.get("session") != session
     ):
         raise StateError(f"{session}: unsupported version or wrong session in review record")
@@ -416,8 +492,9 @@ def from_json(data: Any, session: str) -> SessionState:
                     )
                 fields[segment][field_name] = value
         exclusion = data["exclusion"] if data["version"] >= 2 else None
-        placed = data["version"] == STATE_VERSION
+        placed = data["version"] >= 3
         state = SessionState(
+            issued=_issued(data["issued"], session) if data["version"] >= 4 else {},
             places={
                 segment: _place(value, f"{session}/{segment}")
                 for segment, value in (data["places"].items() if placed else ())
@@ -443,6 +520,8 @@ def from_json(data: Any, session: str) -> SessionState:
         raise StateError(f"{session}: fill is not a digest")
     if len({hold.id for hold in state.holds}) != len(state.holds):
         raise StateError(f"{session}: two held decisions share an id")
+    if len({flag.id for flag in state.flags}) != len(state.flags):
+        raise StateError(f"{session}: two flags share an id")
     state.exclusion = state.excluded
     return state
 
@@ -467,6 +546,7 @@ def to_json(state: SessionState) -> dict[str, Any]:
         "fill": state.fill,
         "fill_problem": state.fill_problem,
         "fields": {segment: dict(by_field) for segment, by_field in sorted(state.fields.items())},
+        "issued": {segment: dict(by_field) for segment, by_field in sorted(state.issued.items())},
         "flags": [
             {
                 "id": flag.id,
@@ -518,10 +598,93 @@ def load_state(path: Path) -> SessionState:
 
 
 def save_state(state: SessionState, path: Path) -> Path:
-    """Write ``state`` to ``path`` as JSON, creating its directory."""
+    """Write ``state`` to ``path`` as JSON, creating its directory.
+
+    The record is written beside ``path`` and put in its place in one step, so a reader finds the
+    record as it was or as it is now, never part of one, and a write that fails leaves it as it
+    was. A record that exists keeps its permissions. To change a record that is already there,
+    hold ``locked(path)`` from reading it to saving it.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(to_json(state), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    text = json.dumps(to_json(state), indent=2, ensure_ascii=False) + "\n"
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+        os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            temporary.unlink()
     return path
+
+
+def lock_path(path: Path) -> Path:
+    """The lock file of the review record at ``path``: ``SE0001.lock`` beside ``SE0001.json``."""
+    return Path(path).with_suffix(".lock")
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Take the lock if nobody holds it. Any other failure is the caller's to report."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:  # pragma: no cover - Windows
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
+
+
+def _unlock(descriptor: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    else:  # pragma: no cover - Windows
+        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+
+
+@contextlib.contextmanager
+def locked(path: Path, wait: float | None = None) -> Iterator[None]:
+    """Hold the lock of the review record at ``path`` for the length of the block.
+
+    Whoever changes a record reads it, changes it and saves it under this lock, so the change is
+    made to the record as it then is and no other command's change is lost between the read and
+    the write. The lock is on a file of its own beside the record, which is left in place: the
+    record itself is replaced on every save, and a lock on it would go with the old file. The
+    system lets go of the lock when the command ends, however it ends.
+
+    A second command waits for the first, up to ``wait`` seconds or else ``LOCK_WAIT``, then gives
+    up with ``StateBusy`` and has changed nothing.
+    """
+    path = Path(path)
+    lock = lock_path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o666)
+    except OSError as error:
+        raise StateError(f"{lock}: the lock cannot be opened: {error.strerror or error}") from error
+    try:
+        deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
+        try:
+            while not _try_lock(descriptor):
+                if time.monotonic() >= deadline:
+                    raise StateBusy(
+                        f"{path.stem}: another command is changing this review record; nothing "
+                        "was changed here, so run the command again"
+                    )
+                time.sleep(LOCK_POLL)
+        except OSError as error:
+            raise StateError(
+                f"{lock}: the lock cannot be taken: {error.strerror or error}"
+            ) from error
+        try:
+            yield
+        finally:
+            _unlock(descriptor)
+    finally:
+        os.close(descriptor)

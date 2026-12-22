@@ -1,7 +1,12 @@
 """The private review record: flag ids, the file it is kept in, and what keeps a flag unresolved."""
 
+import os
+import stat
+import threading
+
 import pytest
 
+from screening import state as state_module
 from screening.state import (
     CLEARED,
     DROPPED,
@@ -16,11 +21,15 @@ from screening.state import (
     Partner,
     Place,
     SessionState,
+    StateBusy,
     StateError,
     digest,
     flag_id,
+    from_json,
     hold_id,
     load_state,
+    lock_path,
+    locked,
     now,
     parse_flag_id,
     parse_hold_id,
@@ -100,6 +109,50 @@ class TestFlagIds:
             parse_hold_id("SE0001/SG0002/transcript#1")
 
 
+class TestIdsAreGivenOnce:
+    """An id names one match for good: a field never gives a number out twice."""
+
+    def test_a_field_numbers_its_flags_from_where_it_left_off(self):
+        record = state()
+
+        assert [record.next_index("SG0001", "transcript") for _ in range(3)] == [0, 1, 2]
+        assert record.next_index("SG0001", "translation") == 0
+        assert record.issued == {"SG0001": {"transcript": 3, "translation": 1}}
+
+    def test_the_flags_a_record_holds_are_counted(self):
+        record = state(flag(index=4), flag(segment="SG0002", field="translation", index=0))
+
+        assert record.issued == {"SG0001": {"transcript": 5}, "SG0002": {"translation": 1}}
+        assert record.next_index("SG0001", "transcript") == 5
+
+    def test_the_count_survives_the_file_when_the_flags_are_gone(self, tmp_path):
+        record = state()
+        record.next_index("SG0001", "transcript")
+        record.next_index("SG0009", "translation")
+
+        loaded = load_state(save_state(record, tmp_path / "SE0001.json"))
+
+        assert loaded.flags == [] and loaded.issued == record.issued
+        assert loaded.next_index("SG0001", "transcript") == 1
+
+    def test_a_record_from_before_ids_were_counted_starts_after_its_flags(self):
+        data = to_json(state(flag(index=1), places={"SG0001": HEARD}))
+        del data["issued"]
+
+        loaded = from_json({**data, "version": 3}, "SE0001")
+
+        assert loaded.issued == {"SG0001": {"transcript": 2}}
+
+    def test_an_id_that_was_given_and_is_gone_was_replaced(self):
+        record = state(flag(index=1))
+
+        assert record.replaced("SE0001/SG0001/transcript#0")
+        assert not record.replaced("SE0001/SG0001/transcript#1")  # still a flag
+        assert not record.replaced("SE0001/SG0001/transcript#2")  # never given
+        assert not record.replaced("SE0001/SG0001/translation#0")
+        assert not record.replaced("SE0001/SG0001/audio#0")
+
+
 class TestRecord:
     def test_a_record_survives_its_file(self, tmp_path):
         original = state(
@@ -119,7 +172,7 @@ class TestRecord:
         loaded = load_state(path)
 
         assert loaded == original
-        assert read_json(path)["version"] == 3
+        assert read_json(path)["version"] == 4
         assert "private field text" not in path.read_text(encoding="utf-8")
 
     def test_a_record_from_before_intervals_were_kept_reads_without_them(self, tmp_path):
@@ -138,7 +191,14 @@ class TestRecord:
     @pytest.mark.parametrize(
         "breaks",
         [
-            lambda data: data.update(version=4),
+            lambda data: data.update(version=5),
+            lambda data: data.pop("issued"),
+            lambda data: data.update(issued=[]),
+            lambda data: data["issued"].update(SG0001=3),
+            lambda data: data["issued"].update(SG0001={"transcript": -1}),
+            lambda data: data["issued"].update(SG0001={"transcript": True}),
+            lambda data: data["issued"].update(SG0001={"name": 1}),
+            lambda data: data["flags"].append(dict(data["flags"][0])),
             lambda data: data.pop("places"),
             lambda data: data["places"].update(SG0001={"track": "T0001", "start": "soon"}),
             lambda data: data.pop("holds"),
@@ -173,6 +233,109 @@ class TestRecord:
 
     def test_now_is_utc(self):
         assert now().endswith("Z") and "T" in now()
+
+
+class TestSave:
+    """A record is replaced in one step, or not at all."""
+
+    def test_a_save_leaves_the_record_and_nothing_else(self, tmp_path):
+        path = save_state(state(flag()), tmp_path / "state" / "SE0001.json")
+        save_state(state(flag(disposition=CLEARED)), path)
+
+        assert [found.name for found in path.parent.iterdir()] == ["SE0001.json"]
+        assert load_state(path).flags[0].disposition == CLEARED
+
+    def test_a_save_that_fails_leaves_the_record_as_it_was(self, tmp_path, monkeypatch):
+        path = save_state(state(flag()), tmp_path / "SE0001.json")
+        before = path.read_bytes()
+
+        def refuse(source, target):
+            raise OSError("no room")
+
+        monkeypatch.setattr(state_module.os, "replace", refuse)
+
+        with pytest.raises(OSError, match="no room"):
+            save_state(state(flag(disposition=CLEARED)), path)
+
+        assert path.read_bytes() == before
+        assert [found.name for found in tmp_path.iterdir()] == ["SE0001.json"]
+
+    @pytest.mark.skipif(os.name != "posix", reason="permission bits")
+    def test_a_record_keeps_its_permissions_and_a_new_one_follows_the_umask(self, tmp_path):
+        umask = os.umask(0)
+        os.umask(umask)
+        path = save_state(state(), tmp_path / "SE0001.json")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o666 & ~umask
+
+        path.chmod(0o640)
+        save_state(state(flag()), path)
+
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
+class TestLock:
+    """One command at a time reads, changes and saves a session's record."""
+
+    def test_a_second_holder_waits_then_gives_up_and_the_lock_comes_free(self, tmp_path):
+        path = tmp_path / "state" / "SE0001.json"
+
+        with locked(path):
+            with pytest.raises(StateBusy, match="SE0001: another command is changing"):
+                with locked(path, wait=0.1):
+                    pytest.fail("two holders at once")
+        with locked(path, wait=0):
+            pass
+
+        assert lock_path(path) == tmp_path / "state" / "SE0001.lock"
+        assert not path.exists()
+
+    def test_each_session_has_its_own_lock(self, tmp_path):
+        with locked(tmp_path / "SE0001.json"), locked(tmp_path / "SE0002.json", wait=0):
+            pass
+
+    def test_a_block_that_fails_lets_go_of_the_lock(self, tmp_path):
+        path = tmp_path / "SE0001.json"
+
+        with pytest.raises(RuntimeError):
+            with locked(path):
+                raise RuntimeError("stopped")
+
+        with locked(path, wait=0):
+            pass
+
+    def test_a_waiting_holder_gets_the_lock_when_the_first_lets_go(self, tmp_path):
+        path = tmp_path / "SE0001.json"
+        order = []
+        holding, release = threading.Event(), threading.Event()
+
+        def first():
+            with locked(path):
+                holding.set()
+                release.wait(10)
+                order.append("first")
+
+        def second():
+            with locked(path, wait=10):
+                order.append("second")
+
+        threads = [threading.Thread(target=first), threading.Thread(target=second)]
+        threads[0].start()
+        assert holding.wait(10)
+        threads[1].start()
+        threads[1].join(0.3)
+        assert threads[1].is_alive() and order == []
+        release.set()
+        for thread in threads:
+            thread.join(10)
+
+        assert order == ["first", "second"]
+
+    def test_a_lock_that_cannot_be_opened_is_a_problem_with_the_record(self, tmp_path):
+        (tmp_path / "state").write_text("a file where the directory should be", encoding="utf-8")
+
+        with pytest.raises(StateError, match="the lock cannot be opened"):
+            with locked(tmp_path / "state" / "SE0001.json"):
+                pytest.fail("held a lock that does not exist")
 
 
 class TestUnresolved:

@@ -24,6 +24,7 @@ from screening.state import (
     flag_id,
     hold_id,
     load_state,
+    locked,
     now,
     save_state,
     state_path,
@@ -75,6 +76,10 @@ def screen_session(
     names are not screened and the record says so. A field whose text and fill are unchanged since
     ``previous`` keeps its flags and their dispositions; any other is screened afresh.
 
+    A flag of a field screened afresh gets an id no flag of that field had before. The id a
+    reviewer read in an earlier listing then names nothing, and never the match that took its
+    place, so a decision made from that listing cannot settle a match the reviewer did not see.
+
     A mask or a drop is a decision about speech at one place in the recording. It stays with its
     flag only while the segment keeps the track and interval it was screened with. Where an edit
     took such a decision from its segment, it is held for a reviewer: see ``held``.
@@ -89,6 +94,10 @@ def screen_session(
         exclusion=previous.excluded if previous else None,
         fill=fill,
         fill_problem=None if kept else fill_problem or "the saved fill is unavailable",
+        issued={
+            segment: dict(by_field)
+            for segment, by_field in (previous.issued.items() if previous else ())
+        },
     )
     for segment in session["segments"]:
         state.fields[segment["id"]] = {}
@@ -114,14 +123,19 @@ def screen_session(
             else:
                 state.flags += [
                     Flag(
-                        flag_id(sid, segment["id"], field_name, index),
+                        flag_id(
+                            sid,
+                            segment["id"],
+                            field_name,
+                            state.next_index(segment["id"], field_name),
+                        ),
                         segment["id"],
                         field_name,
                         found.start,
                         found.end,
                         found.category,
                     )
-                    for index, found in enumerate(screen_text(text, names))
+                    for found in screen_text(text, names)
                 ]
     if previous is not None:
         state.partners = {
@@ -171,7 +185,9 @@ def screen_release(
     """Screen every session of the release at ``originals`` into ``state_dir``; the problems found.
 
     A record that cannot be read is reported and takes no further part. Each session's record is
-    written as the screen goes, so a later problem loses nothing.
+    written as the screen goes, so a later problem loses nothing. A session's review record is
+    read, screened against and replaced under its lock, so a decision recorded while the screen
+    runs is either carried into the new record or made on it.
     """
     manifest, problem = read_manifest(originals)
     if problem:
@@ -186,10 +202,10 @@ def screen_release(
         kept, fill_problem = load_fill(fills_dir, record)
         path = state_path(state_dir, sid)
         try:
-            previous = load_state(path) if path.is_file() else None
+            with locked(path):
+                previous = load_state(path) if path.is_file() else None
+                state = screen_session(record, kept, previous, fill_problem=fill_problem)
+                save_state(state, path)
         except StateError as error:
             problems.append(f"{path}: {error}")
-            continue
-        state = screen_session(record, kept, previous, fill_problem=fill_problem)
-        save_state(state, path)
     return problems

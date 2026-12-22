@@ -343,6 +343,106 @@ class TestDecisionsStayWithTheSpeech:
         assert len(resolve(second, MASKED, partner=PICKUP).outstanding({})) == 1
 
 
+FIRST_ID = "SE0001/SG0001/transcript#0"
+EMAIL_INSTEAD = (
+    ("segments", 0, "transcript", "text"),
+    "Hi, I'm Ethan Salazar. Write to ethan.salazar@example.invalid if you need me.",
+)
+
+
+def identified(record, state):
+    """``{flag id: (category, matched text)}`` of every flag, read from the record."""
+    return {
+        f.id: (f.category, texts(record)[f.segment][f.field][f.start : f.end]) for f in state.flags
+    }
+
+
+class TestAnIdNamesOneMatch:
+    """A reviewer decides by id, from a listing. The id must still mean what the listing showed."""
+
+    def test_a_match_in_a_corrected_text_does_not_take_the_id_of_the_one_it_replaced(self):
+        record = session()
+        first = screen_session(record, kept())
+        assert identified(record, first)[FIRST_ID] == ("phone", "555-0164")
+        corrected = changed(record, EMAIL_INSTEAD)
+
+        second = screen_session(corrected, kept(), first)
+
+        assert identified(corrected, second) == {
+            "SE0001/SG0001/transcript#1": ("email", "ethan.salazar@example.invalid"),
+            "SE0001/SG0001/translation#0": ("phone", "555-0164"),
+        }
+        assert second.replaced(FIRST_ID)
+        assert second.flags[0].disposition is None
+
+    def test_a_text_put_back_as_it_was_is_still_a_new_screening(self):
+        record = session()
+        first = screen_session(record, kept())
+        second = screen_session(changed(record, EMAIL_INSTEAD), kept(), first)
+
+        third = screen_session(record, kept(), second)
+
+        assert identified(record, third)["SE0001/SG0001/transcript#2"] == ("phone", "555-0164")
+        assert third.replaced(FIRST_ID) and third.replaced("SE0001/SG0001/transcript#1")
+
+    def test_an_unchanged_field_keeps_the_ids_it_had(self):
+        record = session()
+        first = screen_session(record, kept())
+        edited = changed(record, (("segments", 1, "transcript", "text"), "Muchas gracias."))
+
+        second = screen_session(edited, kept(), first)
+
+        assert [f.id for f in second.flags] == [f.id for f in first.flags]
+        assert second.issued == first.issued
+
+    def test_a_field_that_lost_its_flags_does_not_start_again_from_the_first_id(self):
+        record = session()
+        first = screen_session(record, kept())
+        second = screen_session(changed(record, *NO_NUMBER), kept(), first)
+        assert second.flags == [] and second.replaced(FIRST_ID)
+
+        third = screen_session(changed(record, EMAIL_INSTEAD), kept(), second)
+
+        assert [f.id for f in third.flags] == [
+            "SE0001/SG0001/transcript#1",
+            "SE0001/SG0001/translation#1",
+        ]
+
+    def test_a_segment_that_comes_back_does_not_start_again_from_the_first_id(self):
+        record = session()
+        first = screen_session(record, kept())
+        second = screen_session(MOVES["removed"](record), kept(), first)
+        assert second.replaced(FIRST_ID)
+
+        third = screen_session(record, kept(), second)
+
+        assert [f.id for f in third.flags] == [
+            "SE0001/SG0001/transcript#1",
+            "SE0001/SG0001/translation#1",
+        ]
+
+    def test_a_changed_fill_gives_every_flag_a_new_id(self):
+        record = session()
+        first = screen_session(record, kept())
+
+        second = screen_session(record, kept(seed=4), first)
+
+        assert not {f.id for f in first.flags} & {f.id for f in second.flags}
+        assert all(second.replaced(f.id) for f in first.flags)
+
+    def test_a_record_from_before_ids_were_counted_gives_new_ids_after_its_flags(self):
+        record = session()
+        old = to_json(screen_session(record, kept()))
+        del old["issued"]
+        first = from_json({**old, "version": 3}, "SE0001")
+        corrected = changed(record, EMAIL_INSTEAD)
+
+        second = screen_session(corrected, kept(), first)
+
+        assert identified(corrected, second)["SE0001/SG0001/transcript#1"][0] == "email"
+        assert second.replaced(FIRST_ID)
+
+
 class TestLoadFill:
     def test_the_sessions_own_fill_is_used(self, tmp_path):
         fills = write_fills(tmp_path, {"SE0001": kept()})

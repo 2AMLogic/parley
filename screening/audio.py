@@ -26,8 +26,12 @@ class AudioError(ValueError):
 
 
 # The sample type each uncompressed subtype is read as, so that reading and writing it back loses
-# nothing. A compressed subtype is not a Parley track.
+# nothing. A compressed subtype is not a Parley track. The 8-bit encodings, signed in FLAC and
+# unsigned in WAV, are read into the high byte of a 16-bit sample and written back from it, so
+# zero is silence in both: the middle value, 128, of an unsigned sample.
 DTYPES = {
+    "PCM_S8": "int16",
+    "PCM_U8": "int16",
     "PCM_16": "int16",
     "PCM_24": "int32",
     "PCM_32": "int32",

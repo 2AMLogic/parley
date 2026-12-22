@@ -2,14 +2,18 @@
 
 import json
 import random
+import wave
 from pathlib import Path
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from schema.check import check_manifests
+from screening import audio
 from screening.apply import MASK, apply_release, plan_problems, plan_session, render_session
 from screening.audio import cut_samples, moved
+from screening.release import check_release
 from screening.screen import screen_session
 from screening.state import CLEARED, DROPPED, EXCLUDED, MASKED, NO_PICKUP, load_state
 from tests.screening.support import (
@@ -337,6 +341,79 @@ class TestNothingLeft:
         )
 
         assert problems[0] == "SE0001/SG0002: the drops leave it no valid time on track T0001"
+
+
+EIGHT_BIT = {"T0001": "PCM_S8", "T0002": "PCM_U8"}
+
+
+class TestEightBitTracks:
+    """Signed 8-bit samples in FLAC and unsigned ones in WAV are released as they were recorded."""
+
+    @pytest.mark.parametrize(("name", "subtype"), [("a.flac", "PCM_S8"), ("a.wav", "PCM_U8")])
+    def test_every_value_survives_being_read_and_written_back(self, tmp_path, name, subtype):
+        every = np.tile(np.arange(-128, 128, dtype=np.int16) * 256, 3)
+        sf.write(str(tmp_path / name), every, 8000, subtype=subtype)
+
+        samples, rate, found = audio.read(tmp_path / name)
+        audio.write(tmp_path / "out" / name, samples, rate, found)
+
+        assert found == subtype and np.array_equal(samples, every)
+        assert sf.info(str(tmp_path / "out" / name)).subtype == subtype
+        assert np.array_equal(audio.read(tmp_path / "out" / name)[0], every)
+
+    def test_a_mask_silences_its_spans_and_keeps_every_other_sample(self, tmp_path):
+        originals, states, candidate, problems = build(
+            tmp_path,
+            session(),
+            decide=lambda state: resolve(state, MASKED, partner=PICKUP),
+            subtypes=EIGHT_BIT,
+        )
+
+        assert problems == []
+        assert [item["id"] for item in read_json(candidate / "manifest.json")["items"]] == [
+            "SE0001"
+        ]
+        for parts, interval, subtype in ((OWN, OWN_SPAN, "PCM_S8"), (OTHER, OTHER_SPAN, "PCM_U8")):
+            assert sf.info(str(at(originals, parts))).subtype == subtype
+            assert sf.info(str(at(candidate, parts))).subtype == subtype
+            out, rate = read_audio(at(candidate, parts))
+            orig, _ = read_audio(at(originals, parts))
+            assert len(out) == len(orig)
+            assert np.count_nonzero(span(orig, rate, interval))
+            assert not np.count_nonzero(span(out, rate, interval))
+            assert np.array_equal(outside(out, rate, [interval]), outside(orig, rate, [interval]))
+        with wave.open(str(at(candidate, OTHER))) as unsigned:
+            rate, width = unsigned.getframerate(), unsigned.getsampwidth()
+            raw = unsigned.readframes(unsigned.getnframes())
+        assert width == 1  # one byte to a sample, whose silence is the middle value
+        assert set(span(raw, rate, OTHER_SPAN)) == {128}
+        assert check_manifests([at(candidate, ("manifest.json",))]).problems == []
+        assert check_release(candidate, originals, states) == []
+
+    def test_a_drop_cuts_the_speech_out_and_keeps_the_encoding(self, tmp_path):
+        originals, states, candidate, problems = build(
+            tmp_path,
+            session(),
+            decide=lambda state: resolve(state, DROPPED, partner=PICKUP),
+            subtypes=EIGHT_BIT,
+        )
+
+        assert problems == []
+        own, rate = read_audio(at(candidate, OWN))
+        orig, _ = read_audio(at(originals, OWN))
+        assert sf.info(str(at(candidate, OWN))).subtype == "PCM_S8"
+        assert np.array_equal(
+            own, np.concatenate([orig[: int(0.5 * rate)], orig[int(2.5 * rate) :]])
+        )
+        other, other_rate = read_audio(at(candidate, OTHER))
+        orig_other, _ = read_audio(at(originals, OTHER))
+        assert sf.info(str(at(candidate, OTHER))).subtype == "PCM_U8"
+        assert not np.count_nonzero(span(other, other_rate, OTHER_SPAN))
+        assert np.array_equal(
+            outside(other, other_rate, [OTHER_SPAN]), outside(orig_other, other_rate, [OTHER_SPAN])
+        )
+        assert check_manifests([at(candidate, ("manifest.json",))]).problems == []
+        assert check_release(candidate, originals, states) == []
 
 
 class TestExclude:
