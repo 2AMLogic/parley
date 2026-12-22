@@ -34,5 +34,23 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install . "pytest>=8,<9"
-      - run: python -m pytest tests/sources
+      - run: python -m pip install . "pytest>=8,<9" "soundfile>=0.13" "numpy>=2"
+      - run: python -m pytest tests/sources tests/training
+
+  asr:
+    name: Speech recognition pipeline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - name: Install the pinned speech stack (CPU build of PyTorch) and the tools
+        run: >
+          python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu
+          --group asr . "pytest>=8,<9" "ruff==0.17.1"
+      - run: ruff check training tests/training
+      - run: ruff format --check training tests/training
+      - name: Unit tests and the smoke run of both languages, including the real English checkpoint
+        run: python -m pytest tests/training

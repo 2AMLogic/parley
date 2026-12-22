@@ -1,0 +1,36 @@
+# Spanish: train wav2vec 2.0 base from random weights on Multilingual LibriSpeech and VoxPopuli Spanish,
+# because no pretrained checkpoint has been accepted as a starting point for Spanish yet.
+# python -m sources.check reads this file, so every id under `sources` must be accepted in sources.yml.
+name: asr-es-base
+language: es
+init:
+  mode: scratch
+sources:
+  - multilingual-librispeech
+  - voxpopuli
+data:
+  train:
+    - mls/spanish/train.jsonl
+    - voxpopuli/es/train.jsonl
+  dev:
+    - mls/spanish/dev.jsonl
+    - voxpopuli/es/dev.jsonl
+  max_seconds: 30.0
+  min_seconds: 1.0
+model:
+  hidden_size: 768
+  num_hidden_layers: 12
+  num_attention_heads: 12
+  intermediate_size: 3072
+train:
+  epochs: 30
+  learning_rate: 1.0e-4
+  warmup_ratio: 0.1
+  weight_decay: 0.01
+  batch_seconds: 120.0
+  grad_accumulation_steps: 1
+  mask_time_prob: 0.1
+  mask_feature_prob: 0.1
+  freeze_feature_encoder: false
+  ctc_zero_infinity: true
+  precision: auto

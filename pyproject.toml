@@ -17,14 +17,19 @@ Homepage = "https://github.com/2AMLogic/parley"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+asr = ["torch==2.16.0", "transformers==5.27.1", "soundfile==0.14.0", "numpy>=2,<3"]
 
 [tool.setuptools.packages.find]
-include = ["integrations*", "sources*"]
+include = ["integrations*", "sources*", "training*"]
+
+[tool.setuptools.package-data]
+"training.asr" = ["configs/*.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = ["network: downloads a checkpoint from the Hugging Face Hub"]
 
 [tool.ruff]
 line-length = 100
@@ -32,3 +37,6 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/training/asr/test_*.py" = ["E402"]

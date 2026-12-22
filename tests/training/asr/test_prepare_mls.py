@@ -1,0 +1,82 @@
+"""Multilingual LibriSpeech: one utterance list per split of one language."""
+
+import pytest
+
+from tests.training.asr.support import run_main, write_audio
+from training.asr.corpus import read_list
+from training.asr.prepare import mls
+
+SPLIT = "mls_spanish_opus/dev"
+FIRST = "3796_2162_000001\ty á los hijos de los extranjeros\n"
+SECOND = "133_1378_000009\tno hay casa sin su ataúd\n"
+
+
+class TestCollect:
+    def test_every_transcript_line_becomes_an_utterance(self, tmp_path):
+        write_audio(tmp_path / SPLIT / "audio" / "3796" / "2162" / "3796_2162_000001.opus", 4.0)
+        write_audio(tmp_path / SPLIT / "audio" / "133" / "1378" / "133_1378_000009.opus", 1.0)
+        (tmp_path / SPLIT / "transcripts.txt").write_text(FIRST + SECOND, encoding="utf-8")
+
+        rows = mls.collect(tmp_path / SPLIT, tmp_path)
+
+        assert [(row.id, row.speaker, row.text) for row in rows] == [
+            ("3796_2162_000001", "3796", "y á los hijos de los extranjeros"),
+            ("133_1378_000009", "133", "no hay casa sin su ataúd"),
+        ]
+        assert rows[0].audio == f"{SPLIT}/audio/3796/2162/3796_2162_000001.opus"
+        assert rows[0].seconds == pytest.approx(4.0)
+
+    def test_a_line_without_a_tab_is_an_error_naming_the_line(self, tmp_path):
+        (tmp_path / SPLIT).mkdir(parents=True)
+        (tmp_path / SPLIT / "transcripts.txt").write_text("3796_2162_000001 no tab\n")
+
+        with pytest.raises(ValueError, match="line 1 has no tab"):
+            mls.collect(tmp_path / SPLIT, tmp_path)
+
+    def test_a_line_whose_audio_is_missing_is_an_error(self, tmp_path):
+        (tmp_path / SPLIT).mkdir(parents=True)
+        (tmp_path / SPLIT / "transcripts.txt").write_text(FIRST, encoding="utf-8")
+
+        with pytest.raises(ValueError, match="3796_2162_000001"):
+            mls.collect(tmp_path / SPLIT, tmp_path)
+
+    def test_an_unpacked_split_is_required(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="dev"):
+            mls.collect(tmp_path / SPLIT, tmp_path)
+
+
+class TestMain:
+    def test_an_unpacked_corpus_gives_three_lists(self, tmp_path, capsys):
+        for split, utt in (
+            ("train", "5_6_000000"),
+            ("dev", "3796_2162_000001"),
+            ("test", "9_1_000000"),
+        ):
+            audio = tmp_path / "data" / "mls" / f"mls_spanish_opus/{split}/audio/a/b/{utt}.opus"
+            write_audio(audio, 2.0)
+            (audio.parents[3] / "transcripts.txt").write_text(f"{utt}\ttexto\n", encoding="utf-8")
+
+        code = run_main(mls, "--root", tmp_path / "data")
+
+        assert code == 0
+        for split in ("train", "dev", "test"):
+            lists = read_list(tmp_path / "data" / f"mls/spanish/{split}.jsonl")
+            assert [row.text for row in lists] == ["texto"]
+        assert "train: 1 utterances, 0.0006 hours, 1 speakers" in capsys.readouterr().out
+
+    def test_a_limit_keeps_the_first_utterances_of_a_split(self, tmp_path, capsys):
+        audio = tmp_path / "data" / "mls" / f"{SPLIT}/audio/3796/2162/3796_2162_000001.opus"
+        write_audio(audio, 2.0)
+        write_audio(audio.with_name("133_1378_000009.opus"), 2.0)
+        (audio.parents[3] / "transcripts.txt").write_text(FIRST + SECOND, encoding="utf-8")
+
+        run_main(mls, "--root", tmp_path / "data", "--splits", "dev", "--limit", "1")
+
+        rows = read_list(tmp_path / "data" / "mls/spanish/dev.jsonl")
+        assert [row.id for row in rows] == ["3796_2162_000001"]
+
+    def test_a_missing_archive_without_download_is_reported(self, tmp_path, capsys):
+        code = run_main(mls, "--root", tmp_path / "data")
+
+        assert code == 2
+        assert "--download" in capsys.readouterr().err

@@ -17,7 +17,9 @@ under an open licence that allows commercial use.
 - **Dataset:** audio, transcripts and English–Spanish translations, with a fixed test set whose speakers never appear
   in training.
 - **Models:** small recognition and translation models trained only on data whose licences allow commercial use.
-- **Training and evaluation code.**
+- **Training and evaluation code.** The speech-recognition pipeline is in [`training/asr/`](training/asr/README.md):
+  scripts, configs and model cards for an English and a Spanish model, trained only on sources the register
+  accepts. Its first training runs have not been made yet, so it carries no results.
 
 ## Licences
 

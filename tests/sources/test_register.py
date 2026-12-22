@@ -18,6 +18,8 @@ QUOTES = {
     "voxpopuli": ("CC0-1.0", "VoxPopuli Data | CC0"),
     "un-parallel-corpus": ("custom-terms", "must acknowledge the United Nations as the source"),
     "europarl": ("none-declared", "not aware of any copyright restrictions"),
+    "wav2vec2-base-960h": ("Apache-2.0", "license: apache-2.0"),
+    "wav2vec2-base": ("Apache-2.0", "license: apache-2.0"),
     "paracrawl": ("CC0-1.0", "the actual packaging of these parallel data"),
     "tatoeba-challenge-training-data": ("CC-BY-NC-SA-4.0", "CC-BY-NC-SA 4.0 license"),
     "whisper": ("MIT", "MIT License"),
@@ -249,6 +251,7 @@ class TestCommittedRegister:
             "voxpopuli",
             "un-parallel-corpus",
             "europarl",
+            "wav2vec2-base-960h",
         }
         assert {s.id for s in sources.values() if s.status == "rejected"} == {
             "paracrawl",
@@ -257,7 +260,17 @@ class TestCommittedRegister:
             "nllb",
             "seamlessm4t",
         }
-        assert not [s for s in sources.values() if s.status == "pending"]
+        assert {s.id for s in sources.values() if s.status == "pending"} == {"wav2vec2-base"}
+
+    def test_the_starting_weights_are_models_and_the_english_one_has_its_ruling(self):
+        sources = load_register(COMMITTED).sources
+
+        for source_id in ("wav2vec2-base-960h", "wav2vec2-base"):
+            assert sources[source_id].kind == "model", source_id
+            assert "facebook/" in sources[source_id].url, source_id
+        assert "issue #8" in sources["wav2vec2-base-960h"].accepted_by
+        assert sources["wav2vec2-base"].accepted_by is None
+        assert "Spanish" in sources["wav2vec2-base"].notes
 
     def test_the_two_operator_rulings_of_2026_12_21_are_recorded(self):
         sources = load_register(COMMITTED).sources

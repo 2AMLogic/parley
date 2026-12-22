@@ -1,0 +1,24 @@
+# A smoke run on real English audio: the accepted checkpoint, a few steps, lists prepared with --limit.
+name: smoke-en
+language: en
+init:
+  mode: pretrained
+  source: wav2vec2-base-960h
+  checkpoint: facebook/wav2vec2-base-960h
+  revision: 22aad52d435eb6dbaf354bdad9b0da84ce7d6156
+sources:
+  - wav2vec2-base-960h
+  - librispeech
+data:
+  train:
+    - librispeech/dev-clean.jsonl
+  dev:
+    - librispeech/dev-other.jsonl
+  max_seconds: 20.0
+  min_seconds: 1.0
+train:
+  epochs: 1
+  learning_rate: 3.0e-5
+  warmup_ratio: 0.0
+  batch_seconds: 40.0
+  freeze_feature_encoder: true
