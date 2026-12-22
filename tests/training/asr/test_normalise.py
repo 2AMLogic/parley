@@ -34,6 +34,23 @@ class TestEnglish:
         assert normalise("1,234", "en") == "ONE THOUSAND TWO HUNDRED THIRTY FOUR"
         assert normalise("1,234.5", "en") == "ONE THOUSAND TWO HUNDRED THIRTY FOUR POINT FIVE"
 
+    @pytest.mark.parametrize(
+        ("token", "expected"),
+        [
+            ("08.08.08", "EIGHT EIGHT EIGHT"),
+            ("2.18.4", "TWO EIGHTEEN FOUR"),
+            ("2.18.3", "TWO EIGHTEEN THREE"),
+            ("1,2.3", "ONE TWO THREE"),
+            (
+                "1,234,567.89",
+                "ONE MILLION TWO HUNDRED THIRTY FOUR THOUSAND "
+                "FIVE HUNDRED SIXTY SEVEN POINT EIGHT NINE",
+            ),
+        ],
+    )
+    def test_multipart_numbers_and_grouped_decimals(self, token, expected):
+        assert normalise(token, "en") == expected
+
     def test_years(self):
         assert normalise("in 1998", "en") == "IN NINETEEN NINETY EIGHT"
         assert normalise("in 2000", "en") == "IN TWO THOUSAND"
@@ -110,6 +127,22 @@ class TestSpanish:
         assert normalise("1.234", "es") == "mil doscientos treinta y cuatro"
         assert normalise("1.234,50", "es") == "mil doscientos treinta y cuatro coma cinco cero"
         assert normalise("21.000", "es") == "veintiún mil"
+
+    @pytest.mark.parametrize(
+        ("token", "expected"),
+        [
+            ("1,2,3", "uno dos tres"),
+            ("08.08.08", "ocho ocho ocho"),
+            ("1.2,3", "uno dos tres"),
+            (
+                "1.234.567,89",
+                "un millón doscientos treinta y cuatro mil "
+                "quinientos sesenta y siete coma ocho nueve",
+            ),
+        ],
+    )
+    def test_multipart_numbers_and_grouped_decimals(self, token, expected):
+        assert normalise(token, "es") == expected
 
     def test_years(self):
         assert normalise("el año 2009", "es") == "el año dos mil nueve"

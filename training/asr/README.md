@@ -112,16 +112,18 @@ A run goes to `runs/<config name>/` (`--out` to change it):
 
 - `best/` and `checkpoint/`: the checkpoint as `evaluate` and `transcribe` read it (weights,
   `vocab.json`, and the config it was trained from, `config.yml`). `best/` has the lowest
-  development-set error rate of the finished epochs; `checkpoint/` is the last epoch.
-- `last.pt`: everything needed to go on after an interruption: `--resume`.
+  development-set error rate of the evaluated checkpoints; `checkpoint/` is the latest one.
+- `last.pt`: the training state at the latest evaluated checkpoint, including the next epoch
+  and batch to process with `--resume`.
 - `run.json`: what the run used and what it cost: device, precision, versions, seconds spent
   training and evaluating, and **`gpu_hours`**, the figure to report.
 - `train-config.yml`: the config the run was started with.
 
 The log line shows the loss, the learning rate and the speed in multiples of real time, which is
 how to estimate a run: training hours equal the training data's hours times the epochs, divided by
-the speed. `--max-steps N` stops early, which is the way to time one step before committing to a
-run.
+the speed. `--max-steps N` stops after at most N optimizer updates in total, which is the way
+to time one step before committing to a run. The learning-rate schedule covers the configured
+epochs, and `--resume` with a higher cap or without a cap continues at the next unprocessed batch.
 
 On a GPU the run uses bf16 where the card supports it and fp32 otherwise (`train.precision`).
 `--workers` sets how many processes load audio (default 2). On a CPU, `--cpu-threads` bounds the

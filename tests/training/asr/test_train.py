@@ -158,6 +158,118 @@ class TestMain:
             sum(losses) / len(losses), abs=1e-3
         )
 
+    @pytest.mark.parametrize(
+        ("accumulation", "epochs", "cap", "legacy"),
+        [(1, 1, 1, False), (2, 1, 1, False), (1, 2, 4, False), (1, 1, 1, True)],
+    )
+    def test_resuming_a_capped_run_finishes_the_remaining_batches(
+        self, tmp_path, monkeypatch, accumulation, epochs, cap, legacy
+    ):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        config = load_config(self.scratch_config(tmp_path))
+        config = replace(
+            config,
+            train=replace(
+                config.train, batch_seconds=1.0, grad_accumulation_steps=accumulation, epochs=epochs
+            ),
+        )
+        out = tmp_path / "runs" / "x"
+        seen = []
+        getitem = train.UtteranceDataset.__getitem__
+
+        def record_item(dataset, index):
+            row = dataset.utterances[index]
+            if row.id.startswith("train-"):
+                seen.append(row.id)
+            return getitem(dataset, index)
+
+        monkeypatch.setattr(train.UtteranceDataset, "__getitem__", record_item)
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+
+        first = train.train(config, max_steps=cap, **settings)
+        assert first["optimizer_steps"] == cap
+        assert len(seen) == 2 * accumulation * cap
+        saved = torch.load(out / train.LAST_FILE, weights_only=False)
+        assert saved["optimizer"]["param_groups"][0]["lr"] > 0
+        if legacy:
+            # Older capped checkpoints claimed the epoch was complete and ended at zero LR.
+            saved.pop("next_batch")
+            saved["epoch"] += 1
+            saved["optimizer"]["param_groups"][0]["lr"] = 0.0
+            saved["scheduler"]["_last_lr"] = [0.0]
+            torch.save(saved, out / train.LAST_FILE)
+
+        final = train.train(config, resume=True, **settings)
+        assert final["optimizer_steps"] == (3 if accumulation == 1 else 2) * epochs
+        expected = [
+            f"train-{index}"
+            for epoch in range(epochs)
+            for batch in train.training_batches(
+                train.read_lists(root, config.data.train),
+                seed=config.train.seed + epoch,
+                batch_seconds=config.train.batch_seconds,
+            )
+            for index in batch
+        ]
+        assert seen == expected
+
+    def test_resuming_at_the_same_cap_does_not_update_or_score(self, tmp_path, monkeypatch):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        config = load_config(self.scratch_config(tmp_path))
+        config = replace(config, train=replace(config.train, batch_seconds=1.0, epochs=2))
+        out = tmp_path / "runs" / "x"
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+
+        train.train(config, max_steps=1, **settings)
+        original_checkpoint = (out / train.LAST_FILE).stat().st_mtime_ns
+
+        def fail(*args, **kwargs):
+            pytest.fail("a run already at its step cap must not train or score")
+
+        monkeypatch.setattr(train.UtteranceDataset, "__getitem__", fail)
+        monkeypatch.setattr(train, "score", fail)
+        report = train.train(config, resume=True, max_steps=1, **settings)
+        assert report["optimizer_steps"] == 1
+        assert (out / train.LAST_FILE).stat().st_mtime_ns == original_checkpoint
+
+    @pytest.mark.parametrize(
+        ("filtered_by", "counts"),
+        [
+            ("length", "by_length=6, no_transcript=0, labels_do_not_fit=0"),
+            ("empty", "by_length=0, no_transcript=6, labels_do_not_fit=0"),
+            ("unfittable", "by_length=0, no_transcript=0, labels_do_not_fit=6"),
+        ],
+    )
+    def test_empty_training_set_is_refused(self, tmp_path, monkeypatch, filtered_by, counts):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
+        config = load_config(self.scratch_config(tmp_path))
+        out = tmp_path / "runs" / "x"
+        if filtered_by == "length":
+            config = replace(config, data=replace(config.data, min_seconds=0.75))
+        else:
+            path = root / "en/train.jsonl"
+            text = "..." if filtered_by == "empty" else "THE CAT " * 20
+            write_list(
+                path,
+                [replace(row, text=text) for row in train.read_lists(root, ("en/train.jsonl",))],
+            )
+
+        def fail(*args, **kwargs):
+            pytest.fail("an empty training set must not be scored or saved")
+
+        monkeypatch.setattr(train, "score", fail)
+        monkeypatch.setattr(train, "save_trained", fail)
+        with pytest.raises(ValueError, match=counts):
+            train.train(config, root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+        assert not (out / "best").exists()
+        assert not (out / train.LAST_FILE).exists()
+
     def test_a_config_naming_an_unaccepted_source_does_not_train(self, tmp_path):
         write_register(tmp_path, dump(register_data()))
         data = config_data(sources=["ckpt-pending", "librispeech"])

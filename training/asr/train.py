@@ -77,6 +77,12 @@ def schedule(total_steps: int, warmup_steps: int) -> Callable[[int], float]:
     return factor
 
 
+def _require_training_rows(kept: list[Utterance], dropped: dict[str, int]) -> None:
+    if not kept:
+        counts = ", ".join(f"{name}={count}" for name, count in dropped.items())
+        raise ValueError(f"No usable training utterances after filtering ({counts})")
+
+
 def train(
     config: Config,
     *,
@@ -90,6 +96,8 @@ def train(
     log: Callable[[str], None] = print,
 ) -> dict:
     """Train ``config`` on the lists under ``root``; return the run's report, saved beside it."""
+    if max_steps is not None and max_steps < 1:
+        raise ValueError("max_steps must be positive")
     started_at = datetime.now(timezone.utc)
     if cpu_threads:
         torch.set_num_threads(cpu_threads)
@@ -108,6 +116,12 @@ def train(
     )
     empty = sum(1 for row in kept if not normaliser(row.text))
     kept = [row for row in kept if normaliser(row.text)]
+    dropped_counts = {
+        "by_length": len(dropped),
+        "no_transcript": empty,
+        "labels_do_not_fit": 0,
+    }
+    _require_training_rows(kept, dropped_counts)
     vocab = (
         Vocabulary.from_text(normaliser(row.text) for row in kept)
         if config.init.mode == "scratch"
@@ -124,6 +138,8 @@ def train(
     ]
     kept = [kept[index] for index in fittable]
     unfittable = len(dataset) - len(kept)
+    dropped_counts["labels_do_not_fit"] = unfittable
+    _require_training_rows(kept, dropped_counts)
     dataset = UtteranceDataset(kept, root, normaliser, vocab)
     dev_rows = read_lists(root, config.data.dev)
     log(
@@ -132,41 +148,68 @@ def train(
         f"length, {empty} without a transcript, {unfittable} whose labels do not fit"
     )
 
-    steps_per_epoch = math.ceil(
-        len(training_batches(kept, seed=0, batch_seconds=settings.batch_seconds))
-        / settings.grad_accumulation_steps
-    )
-    total_steps = settings.epochs * steps_per_epoch
-    if max_steps is not None:
-        total_steps = min(total_steps, max_steps)
+    # Packing varies by epoch. Use the actual batch counts for the full-run schedule,
+    # so stopping early and resuming does not shorten the schedule or skip final batches.
+    steps_by_epoch = [
+        math.ceil(
+            len(
+                training_batches(
+                    kept, seed=settings.seed + epoch, batch_seconds=settings.batch_seconds
+                )
+            )
+            / settings.grad_accumulation_steps
+        )
+        for epoch in range(settings.epochs)
+    ]
+    total_steps = sum(steps_by_epoch)
+    step_limit = total_steps if max_steps is None else min(total_steps, max_steps)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=settings.learning_rate, weight_decay=settings.weight_decay
     )
-    scheduler = torch.optim.lr_scheduler.LambdaLR(
-        optimizer, schedule(total_steps, round(settings.warmup_ratio * total_steps))
-    )
-
-    step, first_epoch = 0, 0
+    step, first_epoch, first_batch = 0, 0, 0
     best_dev = last_dev = math.inf
     train_seconds = dev_seconds = 0.0
     if resume and (out / LAST_FILE).is_file():
         saved = torch.load(out / LAST_FILE, map_location=device, weights_only=False)
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
-        scheduler.load_state_dict(saved["scheduler"])
-        step, first_epoch = saved["step"], saved["epoch"]
+        step = saved["step"]
+        if "next_batch" in saved:
+            first_epoch, first_batch = saved["epoch"], saved["next_batch"]
+        else:
+            # Older checkpoints always saved the next epoch, even when the cap stopped
+            # mid-epoch. Recover the position from the completed optimizer updates.
+            remaining = step
+            for epoch_steps in steps_by_epoch:
+                if remaining < epoch_steps:
+                    break
+                remaining -= epoch_steps
+                first_epoch += 1
+            first_batch = remaining * settings.grad_accumulation_steps
         best_dev, last_dev = saved["best_dev"], saved["last_dev"]
         train_seconds, dev_seconds = saved["train_seconds"], saved["dev_seconds"]
-        log(f"resumed at step {step}, epoch {first_epoch}")
+        log(f"resumed at step {step}, epoch {first_epoch}, batch {first_batch}")
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        schedule(total_steps, round(settings.warmup_ratio * total_steps)),
+        last_epoch=step - 1,
+    )
 
     for epoch in range(first_epoch, settings.epochs):
+        if step >= step_limit:
+            break
         model.train()
         batches = training_batches(
             kept, seed=settings.seed + epoch, batch_seconds=settings.batch_seconds
         )
+        start_batch = first_batch if epoch == first_epoch else 0
+        if not 0 <= start_batch < len(batches):
+            raise ValueError(f"saved batch position {start_batch} is outside epoch {epoch}")
+        remaining_batches = batches[start_batch:]
         loader = DataLoader(
             dataset,
-            batch_sampler=batches,
+            batch_sampler=remaining_batches,
             collate_fn=collate,
             num_workers=workers,
             pin_memory=device.type == "cuda",
@@ -174,7 +217,9 @@ def train(
         clock = time.perf_counter()
         audio = 0.0
         loss_sum, loss_count = 0.0, 0
-        for index, (batch, inputs) in enumerate(zip(batches, loader, strict=True), start=1):
+        for index, (batch, inputs) in enumerate(
+            zip(remaining_batches, loader, strict=True), start=start_batch + 1
+        ):
             waves = inputs["input_values"].to(device, non_blocking=True)
             labels = inputs["labels"].to(device, non_blocking=True)
             with autocast(device, precision):
@@ -192,7 +237,7 @@ def train(
             scheduler.step()
             optimizer.zero_grad(set_to_none=True)
             step += 1
-            if step % LOG_EVERY == 0 or step == total_steps:
+            if step % LOG_EVERY == 0 or step == step_limit:
                 speed = audio / (time.perf_counter() - clock)
                 mean = loss_sum / loss_count
                 log(
@@ -200,9 +245,10 @@ def train(
                     f"{scheduler.get_last_lr()[0]:.2e} speed {speed:.0f}x"
                 )
                 loss_sum, loss_count = 0.0, 0
-            if step >= total_steps:
+            if step >= step_limit:
                 break
 
+        next_epoch, next_batch = (epoch + 1, 0) if index == len(batches) else (epoch, index)
         train_seconds += time.perf_counter() - clock
         clock = time.perf_counter()
         dev_scored = score(
@@ -234,7 +280,8 @@ def train(
                 "optimizer": optimizer.state_dict(),
                 "scheduler": scheduler.state_dict(),
                 "step": step,
-                "epoch": epoch + 1,
+                "epoch": next_epoch,
+                "next_batch": next_batch,
                 "best_dev": best_dev,
                 "last_dev": last_dev,
                 "train_seconds": train_seconds,
@@ -242,8 +289,6 @@ def train(
             },
             out / LAST_FILE,
         )
-        if step >= total_steps:
-            break
 
     report = {
         "name": config.name,
@@ -270,11 +315,7 @@ def train(
         "train_hours": list_stats(kept)["hours"],
         "train_utterances": len(kept),
         "dev_hours": list_stats(dev_rows)["hours"],
-        "dropped": {
-            "by_length": len(dropped),
-            "no_transcript": empty,
-            "labels_do_not_fit": unfittable,
-        },
+        "dropped": dropped_counts,
         "parameters": sum(parameter.numel() for parameter in model.parameters()),
         "trainable_parameters": sum(
             parameter.numel() for parameter in model.parameters() if parameter.requires_grad

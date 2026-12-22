@@ -22,6 +22,11 @@ LETTERS = {
 CURLY_APOSTROPHE = re.compile(r"(?<=[^\W\d_])[’ʼ](?=[^\W\d_])")
 NUMBER = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)*)(?:st|nd|rd|th)?(?!\d)(?![.,]\d)", re.IGNORECASE)
 
+# Only well-formed grouping and decimal separators belong to one number. Other sequences,
+# including dates and section numbers, are read as separate cardinal numbers.
+EN_NUMBER = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?")
+ES_NUMBER = re.compile(r"(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?")
+
 EN_UNITS = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
     "fifteen sixteen seventeen eighteen nineteen"
@@ -109,6 +114,9 @@ def _cardinal_es(number: int, before_mil: bool = False) -> str:
 
 def _spell_en(match: re.Match) -> str:
     digits = match.group(1)
+    if not EN_NUMBER.fullmatch(digits):
+        words = " ".join(_cardinal_en(int(part)) for part in re.split(r"[.,]", digits))
+        return f" {words} "
     whole, _, decimal = digits.replace(",", "").partition(".")
     number = int(whole)
     if "," not in digits and 1100 <= number < 2100 and 10 <= number % 100 < 100:
@@ -122,7 +130,11 @@ def _spell_en(match: re.Match) -> str:
 
 
 def _spell_es(match: re.Match) -> str:
-    whole, _, decimal = match.group(1).replace(".", "").partition(",")
+    digits = match.group(1)
+    if not ES_NUMBER.fullmatch(digits):
+        words = " ".join(_cardinal_es(int(part)) for part in re.split(r"[.,]", digits))
+        return f" {words} "
+    whole, _, decimal = digits.replace(".", "").partition(",")
     words = _cardinal_es(int(whole))
     if decimal:
         words += " coma " + " ".join(ES_UNITS[int(digit)] for digit in decimal)
@@ -175,14 +187,16 @@ class Normaliser:
             return (
                 "Unicode NFKC; curly apostrophes between letters become '; digits are read as "
                 "cardinal numbers (a year from 1110 to 2099 as two two-digit numbers, '.' as a "
-                "decimal point, ',' as a thousands separator); '%' reads 'percent', '&' reads "
+                "decimal point, ',' as a thousands separator); other punctuated number sequences "
+                "are read as separate cardinal numbers. '%' reads 'percent', '&' reads "
                 "'and', 1st/2nd/3rd read first/second/third and any other ordinal suffix is "
                 "dropped; letters are upper-cased and lose their accents, and everything but "
                 "A-Z, ' and spaces becomes a space; whitespace is collapsed."
             )
         return (
             "Unicode NFKC; digits are read as cardinal numbers ('.' as a thousands separator, "
-            "',' as a decimal point); '%' reads 'por ciento', '&' reads 'y' and ordinal markers "
+            "',' as a decimal point); other punctuated number sequences are read as separate "
+            "cardinal numbers. '%' reads 'por ciento', '&' reads 'y' and ordinal markers "
             "are dropped; letters are lower-cased, accented Spanish letters are kept, other "
             "letters lose their accents. Straight apostrophes and curly apostrophes between "
             "letters are dropped. Remaining characters outside a-z and áéíóúüñ become spaces, "

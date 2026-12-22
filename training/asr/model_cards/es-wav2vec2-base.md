@@ -62,8 +62,9 @@ python -m training.asr.evaluate --checkpoint runs/asr-es-base/best --root data \
 Training labels and test references use the same normalisation. It lower-cases letters, keeps
 Spanish accents and spells out numbers. Apostrophes inside words disappear (`O’Brien` becomes
 `obrien`), while punctuation such as a hyphen separates words (`no-lo` becomes `no lo`).
-An omitted accent counts as a word error. Word error rate uses greedy decoding over each whole
-test set. [Normalisation rules](../normalise.py)
+Punctuated numeric sequences that are neither valid grouped numbers nor decimals use separate
+cardinals, such as `1,2,3`. An omitted accent counts as a word error. Word error rate uses greedy
+decoding over each whole test set. [Normalisation rules](../normalise.py)
 
 ## Metrics
 
