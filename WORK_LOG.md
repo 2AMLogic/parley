@@ -10,6 +10,12 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #22**: feat: add Prolific researcher API client and pairing proposal
+- **PR #19**: docs: add stack decision record for the contribution site
+- **Issue #1** (closed): Decision: site stack, hosting and audio storage
+
 ### 2026-12-21
 
 - **PR #17**: chore(loom): Install Loom 0.20.143
