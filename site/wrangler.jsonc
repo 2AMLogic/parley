@@ -1,0 +1,12 @@
+// Static preview of the scenario cue cards (docs/cue-cards.md), served as Workers static assets
+// in line with docs/decisions/0001-stack.md. Build it first, then deploy or run it locally:
+//   python -m scenarios preview   writes ./dist
+//   npx wrangler dev              serves it at http://localhost:8787
+//   npx wrangler deploy           publishes it
+{
+  "name": "parley-cue-card-preview",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}

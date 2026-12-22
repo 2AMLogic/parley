@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["pyyaml>=6"]
+dependencies = ["pyyaml>=6", "jsonschema>=4.18"]
 
 [project.urls]
 Homepage = "https://github.com/2AMLogic/parley"
@@ -21,10 +21,11 @@ asr = ["torch==2.16.0", "transformers==5.27.1", "soundfile==0.14.0", "numpy>=2,<
 ingest = ["numpy>=2,<3", "scipy>=1.13", "soundfile>=0.13"]
 
 [tool.setuptools.packages.find]
-include = ["ingest*", "integrations*", "sources*", "training*"]
+include = ["ingest*", "integrations*", "scenarios*", "sources*", "training*"]
 
 [tool.setuptools.package-data]
 "training.asr" = ["configs/*.yml"]
+"scenarios" = ["card.schema.json", "cards/*.yml", "lists.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

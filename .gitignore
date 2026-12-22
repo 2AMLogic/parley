@@ -100,6 +100,10 @@ __pycache__/
 /build/
 /dist/
 
+# Generated cue-card preview and Wrangler's local state (docs/cue-cards.md)
+/site/dist/
+.wrangler/
+
 # Speech data, training runs and downloaded checkpoints stay out of git (CLAUDE.md rule 4)
 /data/
 /runs/
