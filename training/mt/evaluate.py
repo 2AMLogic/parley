@@ -9,10 +9,9 @@ from typing import Any
 import torch
 from sacrebleu.metrics import BLEU, CHRF
 
-from sources.datafiles import DataFileError, read_documents
 from training.mt import data
 from training.mt.common import MtError, register_root, sha256_file, write_json
-from training.mt.config import Config, gate
+from training.mt.config import Config, gate, load_documents
 from training.mt.corpora import TEST_SETS
 from training.mt.translate import Translator
 
@@ -55,14 +54,11 @@ def _un_test(config: Config, work_dir: Path) -> tuple[list[str], list[str], dict
 
 def _manifest_test(config: Config, path: Path) -> tuple[list[str], list[str], dict[str, Any]]:
     """A test set described by a manifest that names an accepted source and a file per language."""
-    gate(path, [], register_root(path.parent))
-    try:
-        documents = [document for _, document in read_documents(path)]
-    except DataFileError as error:
-        raise MtError(f"{path}: {error}") from None
-    if len(documents) != 1 or not isinstance(documents[0], dict):
+    documents = load_documents(path)
+    gate(path, documents, [], register_root(path.parent))
+    if len(documents) != 1 or not isinstance(documents[0][1], dict):
         raise MtError(f"{path} must hold exactly one YAML document describing the test set")
-    manifest = documents[0]
+    manifest = documents[0][1]
     name, files = manifest.get("name"), manifest.get("files")
     if not isinstance(name, str) or not name.strip() or not isinstance(files, dict):
         raise MtError(f"{path} needs a 'name' and 'files' holding a path for each language")

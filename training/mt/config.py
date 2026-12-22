@@ -7,11 +7,12 @@ reads that key in CI; ``load`` runs the same gate before any stage of the pipeli
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sources.check import check_file
+from sources.check import check_documents
 from sources.datafiles import DataFileError, read_documents
 from sources.register import ACCEPTED, REGISTER_FILE, Register, RegisterError, load_register
 from training.mt.common import MtError, register_root
@@ -242,15 +243,20 @@ def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
 def load(path: Path, *, root: Path | None = None) -> Config:
     """Read, validate and gate the configuration at ``path``."""
     path = Path(path)
-    try:
-        documents = [document for _, document in read_documents(path)]
-    except DataFileError as error:
-        raise MtError(f"{path}: {error}") from error
+    documents = load_documents(path)
     if len(documents) != 1:
         raise MtError(f"{path} must hold exactly one YAML document")
-    config = _from_dict(documents[0], path=path)
-    gate(path, config.sources, root if root is not None else register_root(path.parent))
+    config = _from_dict(documents[0][1], path=path)
+    gate(path, documents, config.sources, root if root is not None else register_root(path.parent))
     return config
+
+
+def load_documents(path: Path) -> list[tuple[str, Any]]:
+    """The documents at ``path``, each with its place; ``MtError`` when it cannot be read."""
+    try:
+        return read_documents(path)
+    except DataFileError as error:
+        raise MtError(f"{path}: {error}") from None
 
 
 def load_register_at(root: Path) -> Register:
@@ -260,10 +266,14 @@ def load_register_at(root: Path) -> Register:
         raise MtError(f"{REGISTER_FILE}: " + "; ".join(error.errors)) from None
 
 
-def gate(path: Path, sources: list[str], root: Path) -> None:
-    """Refuse ``path`` unless the register in ``root`` accepts every id under ``sources``."""
+def gate(path: Path, documents: Sequence[tuple[str, Any]], sources: list[str], root: Path) -> None:
+    """Refuse the ``documents`` read from ``path`` unless the register in ``root`` accepts them.
+
+    Every id under a ``source`` or ``sources`` key in the documents is checked as the file gate
+    checks it; each id in ``sources`` must also be listed exactly as written.
+    """
     register = load_register_at(root)
-    problems = check_file(path, register)
+    problems = check_documents(documents, register, label=str(path))
     problems += accepted(sources, register)
     if problems:
         raise MtError(f"{path} is refused by the licence gate:\n" + "\n".join(problems))

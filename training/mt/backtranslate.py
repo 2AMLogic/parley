@@ -14,10 +14,9 @@ from typing import Any
 import torch
 import yaml
 
-from sources.datafiles import DataFileError, read_documents
 from training.mt import data
 from training.mt.common import MtError, register_root, sha256_file, write_json
-from training.mt.config import gate
+from training.mt.config import gate, load_documents
 from training.mt.translate import Translator
 
 LANGUAGES = ("en", "es")
@@ -26,14 +25,11 @@ PAIRS_FILE = "pairs.tsv"
 
 def read_manifest(path: Path) -> dict[str, Any]:
     """The monolingual text a manifest describes: its source id, language and files."""
-    gate(path, [], register_root(path.parent))
-    try:
-        documents = [document for _, document in read_documents(path)]
-    except DataFileError as error:
-        raise MtError(f"{path}: {error}") from None
-    if len(documents) != 1 or not isinstance(documents[0], dict):
+    documents = load_documents(path)
+    gate(path, documents, [], register_root(path.parent))
+    if len(documents) != 1 or not isinstance(documents[0][1], dict):
         raise MtError(f"{path} must hold exactly one YAML document")
-    manifest = documents[0]
+    manifest = documents[0][1]
     source, language, files = (
         manifest.get("source"),
         manifest.get("language"),

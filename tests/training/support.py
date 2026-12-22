@@ -6,8 +6,11 @@ import hashlib
 import io
 import shutil
 import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 import yaml
 
 from training.mt.corpora import Download, Texts
@@ -81,6 +84,22 @@ def write_config(root: Path, config: dict | None = None, name: str = "config.yml
     path = root / name
     path.write_text(yaml.safe_dump(config or CONFIG, sort_keys=False), encoding="utf-8")
     return path
+
+
+@contextmanager
+def reads_of(monkeypatch: pytest.MonkeyPatch, path: Path) -> Iterator[list[Path]]:
+    """A list that collects every ``Path.read_text`` call made on ``path`` inside the block."""
+    target = path.resolve()
+    read_text = Path.read_text
+    made: list[Path] = []
+
+    def counting(self: Path, *args, **kwargs):
+        if self.resolve() == target:
+            made.append(self)
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    yield made
 
 
 def gzip_bytes(payload: dict[str, str]) -> bytes:
