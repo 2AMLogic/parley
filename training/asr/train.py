@@ -28,7 +28,6 @@ from training.asr.corpus import SAMPLE_RATE, Utterance, list_stats, read_list
 from training.asr.data import UtteranceDataset, collate
 from training.asr.evaluate import autocast, default_device, score, transcribe
 from training.asr.normalise import Normaliser
-from training.asr.vocabulary import Vocabulary
 
 LAST_FILE = "last.pt"
 REPORT_FILE = "run.json"
@@ -123,12 +122,7 @@ def train(
         "labels_do_not_fit": 0,
     }
     _require_training_rows(kept, dropped_counts)
-    vocab = (
-        Vocabulary.from_text(normaliser(row.text) for row in kept)
-        if config.init.mode == "scratch"
-        else None
-    )
-    model, vocab = models.build(config, vocab)
+    model, vocab = models.build(config, (normaliser(row.text) for row in kept))
     models.configure_training(model, settings)
     model.to(device)
     dataset = UtteranceDataset(kept, root, normaliser, vocab)
