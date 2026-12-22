@@ -20,6 +20,8 @@ python -m training.mt --help
 | `evaluate` | chrF and BLEU on the test set, CPU latency one sentence at a time | `best.metrics.json`, `best.hypotheses.txt` |
 | `card` | Writes the model card from the run record | `card.md` |
 | `backtranslate` | Turns accepted monolingual text into synthetic pairs with our own model | `pairs.tsv`, `provenance.json`, `manifest.yml` |
+| `quantize` | Writes a checkpoint with 8-bit or 4-bit integer weights beside a float32 one | `best.int8.pt`, `best.int4-g128.pt` |
+| `results` | Writes the results table from the metrics records of the run directories | stdout |
 
 `all` runs the first five and writes the card. Runs live in `training/mt/.work/<config name>` (not
 committed) unless `--work-dir` says otherwise.
@@ -62,6 +64,48 @@ To translate text with a checkpoint:
 ```sh
 printf 'Hello, how are you?\n' | python -m training.mt translate --checkpoint training/mt/.work/smoke-en-es/best.pt
 ```
+
+## Quantization
+
+`quantize` writes a checkpoint whose 2-D weights are integers, beside the float32 checkpoint it
+is made from and named after it. `best.int8.pt` holds one signed 8-bit integer per weight with
+one symmetric scale per row. `best.int4-g128.pt` packs two signed 4-bit integers into a byte,
+with one scale per group of 128 consecutive weights within a row (`--group-size`). Biases and
+layer-normalisation vectors stay float32. The method is round-to-nearest and uses no data: per
+group, `scale = max|w| / 127` (or `/ 7`) and `q = round(w / scale)`, clamped to the signed range.
+The command prints the file's name, its size in bytes and its SHA-256.
+
+```sh
+python -m training.mt quantize --checkpoint training/mt/.work/smoke-en-es/best.pt --bits 8
+python -m training.mt quantize --checkpoint training/mt/.work/smoke-en-es/best.pt --bits 4
+python -m training.mt evaluate --checkpoint training/mt/.work/smoke-en-es/best.int8.pt
+python -m training.mt evaluate --checkpoint training/mt/.work/smoke-en-es/best.int4-g128.pt
+python -m training.mt results --run-dir training/mt/.work/smoke-en-es
+```
+
+Evaluate the float32 checkpoint first. A quantized checkpoint's record carries its chrF and BLEU
+gap to that record, and `evaluate` refuses to score it while the record is missing or was made on
+another test set, for another checkpoint, or with other decoding or metric settings; the message
+says what to run.
+
+`results` prints one row per evaluated checkpoint in the run directories it is given: precision,
+size in bytes, chrF, BLEU, Δ chrF and Δ BLEU against the checkpoint it was quantized from, and
+the CPU median latency, all read from the `*.metrics.json` records.
+
+A quantized checkpoint is `parley-mt` version 2. It keeps the configuration, sources, vocabulary
+digest and run record of its source, and its `model` section maps each name either to a float32
+tensor or to a packed entry with `shape`, `bits`, `group_size`, `values` and `scales`. `values`
+is an int8 tensor at 8 bits and, below that, a uint8 tensor holding `8 / bits` two's-complement
+integers per byte, the first in the low bits. `scales` is float32 with one row per group. The
+`quantization` section records the method, the bits, the group size (`null` means one scale per
+row), the file name and SHA-256 of the checkpoint it was made from, and the tensors that were
+quantized. The embedding and output matrix, one tensor in the model, is stored once. Every file
+loads with `torch.load(path, weights_only=True)`.
+
+`load_checkpoint` rebuilds float32 weights from either kind, so `evaluate`, `translate` and
+`backtranslate` take a quantized checkpoint as they take a float32 one. Inference then runs in
+float32 on the dequantized weights, so CPU latency is not expected to fall with precision; what
+shrinks is the file.
 
 ## Data
 

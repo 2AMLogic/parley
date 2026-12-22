@@ -16,6 +16,17 @@ import yaml
 from training.mt.corpora import Download, Texts
 
 REPO = Path(__file__).resolve().parents[2]
+CHECKPOINT_KEYS = {
+    "format",
+    "version",
+    "step",
+    "model_args",
+    "model",
+    "vocabulary_sha256",
+    "config",
+    "sources",
+    "run",
+}
 ENGLISH = (
     "the house is very big today we vote on report about climate and energy policy members "
     "welcome president thank you for coming to session this week"
