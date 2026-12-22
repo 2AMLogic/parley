@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "parley-validation-fixture",
+  "version": "0.0.0",
+  "date": "2026-12-22",
+  "licence": "CC-BY-4.0",
+  "items": [
+    {
+      "id": "SE0001",
+      "path": "sessions/SE0001.json",
+      "split": "train",
+      "licence": "CC-BY-4.0",
+      "provenance": ["human:S0001", "human:S0002"]
+    }
+  ]
+}
