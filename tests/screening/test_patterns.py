@@ -93,7 +93,10 @@ def test_email_addresses_written_and_spoken(text, expected):
         ("Vivo en Pasaje Alder 9923, Havenbrook.", [("address", "Pasaje Alder 9923, Havenbrook")]),
         ("Es avenida Juniper número 12.", [("address", "avenida Juniper número 12")]),
         ("Está en la Calle Hawthorn 9002.", [("address", "Calle Hawthorn 9002")]),
-        ("Vivo en Calle del Carmen 12, Havenbrook.", [("address", "Calle del Carmen 12, Havenbrook")]),
+        (
+            "Vivo en Calle del Carmen 12, Havenbrook.",
+            [("address", "Calle del Carmen 12, Havenbrook")],
+        ),
     ],
 )
 def test_street_addresses_in_both_languages(text, expected):
