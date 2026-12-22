@@ -1,0 +1,160 @@
+# Register of the external sources that may feed Parley's training data and models (CLAUDE.md rule 2).
+# Each record quotes the source's own licence statement and gives the day it was read.
+# Nothing becomes accepted without an operator ruling. How to propose a source: docs/sources.md
+# The check that enforces this file: python -m sources.check
+
+version: 1
+
+sources:
+  multilingual-librispeech:
+    name: Multilingual LibriSpeech (MLS)
+    kind: dataset
+    version: "SLR94, one release"
+    url: https://www.openslr.org/94/
+    licence: CC-BY-4.0
+    licence_statement: "License: CC BY 4.0"
+    licence_url: https://www.openslr.org/94/
+    licence_read_on: 2026-12-22
+    status: accepted
+    accepted_by: "Operator ruling recorded in CLAUDE.md rule 2 (the licence rule) since 2026-12-21"
+
+  librispeech:
+    name: LibriSpeech
+    kind: dataset
+    version: "SLR12"
+    url: https://www.openslr.org/12/
+    licence: CC-BY-4.0
+    licence_statement: "License: CC BY 4.0"
+    licence_url: https://www.openslr.org/12/
+    licence_read_on: 2026-12-22
+    status: accepted
+    accepted_by: "Operator ruling recorded in CLAUDE.md rule 2 (the licence rule) since 2026-12-21"
+
+  voxpopuli:
+    name: VoxPopuli (audio and transcripts)
+    kind: dataset
+    version: "unversioned"
+    url: https://github.com/facebookresearch/voxpopuli
+    licence: CC0-1.0
+    licence_statement: "VoxPopuli Data | CC0 (see also European Parliament's legal notice for the raw data)"
+    licence_url: https://github.com/facebookresearch/voxpopuli#license
+    licence_read_on: 2026-12-22
+    status: accepted
+    accepted_by: "Operator ruling recorded in CLAUDE.md rule 2 (the licence rule) since 2026-12-21"
+    notes: >-
+      The CC0 line covers the speech data and its transcripts. The README gives no licence for its
+      language-model text, which has a portion taken from Europarl, so that text is not covered by
+      this entry.
+
+  un-parallel-corpus:
+    name: UN Parallel Corpus
+    kind: dataset
+    version: "1.0"
+    url: https://conferences.unite.un.org/UNCorpus
+    licence: custom-terms
+    licence_statement: >-
+      The following disclaimer, an integral part of the United Nations Parallel Corpus, shall be respected
+      with regard to the Corpus (no other restrictions apply): [...] When using the United Nations Corpus, the
+      user must acknowledge the United Nations as the source of the information.
+    licence_url: https://conferences.unite.un.org/UNCorpus
+    licence_read_on: 2026-12-22
+    status: accepted
+    accepted_by: >-
+      Operator ruling of 2026-12-21, recorded in CLAUDE.md rule 2: accepted on condition that the
+      United Nations is credited as the source
+    notes: >-
+      The source grants no licence of its own; it asks only that its disclaimer be respected and that the
+      United Nations be acknowledged. It also asks for a citation: Ziemski, Junczys-Dowmunt and Pouliquen
+      (2016), The United Nations Parallel Corpus, LREC'16.
+
+  europarl:
+    name: Europarl
+    kind: dataset
+    version: "v7 (released 15 May 2012)"
+    url: https://www.statmt.org/europarl/
+    licence: none-declared
+    licence_statement: >-
+      Terms of Use: We are not aware of any copyright restrictions of the material.
+      Please cite the paper, if you use this corpus in your work.
+    licence_url: https://www.statmt.org/europarl/
+    licence_read_on: 2026-12-22
+    status: accepted
+    accepted_by: "Operator ruling of 2026-12-21, recorded in CLAUDE.md rule 2"
+    notes: >-
+      The source declares no licence. The paper it asks to have cited is Koehn (2005), Europarl: A Parallel
+      Corpus for Statistical Machine Translation, MT Summit 2005.
+
+  paracrawl:
+    name: ParaCrawl
+    kind: dataset
+    version: "9 (the final release)"
+    url: https://paracrawl.eu/
+    licence: CC0-1.0
+    licence_statement: >-
+      We do not own any of the text from which these data has been extracted. We license the actual
+      packaging of these parallel data under the Creative Commons CC0 license ("no rights reserved").
+    licence_url: https://paracrawl.eu/
+    licence_read_on: 2026-12-22
+    status: rejected
+    rejected_reason: >-
+      Not accepted in CLAUDE.md rule 2. The CC0 licence covers only the packaging of the data, not the
+      text it was extracted from, whose licences are undeclared.
+
+  tatoeba-challenge-training-data:
+    name: Tatoeba Translation Challenge, training data
+    kind: dataset
+    version: "v2023-09-26"
+    url: https://github.com/Helsinki-NLP/tatoeba-challenge
+    licence: CC-BY-NC-SA-4.0
+    licence_statement: "Training data is released under the CC-BY-NC-SA 4.0 license licensing scheme"
+    licence_url: https://github.com/Helsinki-NLP/tatoeba-challenge#license
+    licence_read_on: 2026-12-22
+    status: rejected
+    rejected_reason: "Non-commercial and share-alike, which CLAUDE.md rule 2 does not allow."
+
+  whisper:
+    name: Whisper (OpenAI)
+    kind: model-output
+    version: "all versions"
+    url: https://github.com/openai/whisper
+    licence: MIT
+    licence_statement: >-
+      MIT License [...] Permission is hereby granted, free of charge, to any person obtaining a copy of
+      this software and associated documentation files (the "Software"), to deal in the Software without
+      restriction [...]
+    licence_url: https://github.com/openai/whisper/blob/main/LICENSE
+    licence_read_on: 2026-12-22
+    status: rejected
+    rejected_reason: >-
+      An outside model. Its transcripts and translations may never enter Parley's data (CLAUDE.md rule 3),
+      whatever its licence; the licence is recorded for reference.
+
+  nllb:
+    name: No Language Left Behind (NLLB-200)
+    kind: model-output
+    version: "NLLB-200, all sizes"
+    url: https://github.com/facebookresearch/fairseq/tree/nllb
+    licence: CC-BY-NC-4.0
+    licence_statement: "All models are licensed under CC-BY-NC 4.0 available in Model LICENSE file."
+    licence_url: https://github.com/facebookresearch/fairseq/blob/nllb/README.md
+    licence_read_on: 2026-12-22
+    status: rejected
+    rejected_reason: >-
+      An outside model: its output may never enter Parley's data (CLAUDE.md rule 3). Its licence is
+      also non-commercial, which rule 2 does not allow.
+
+  seamlessm4t:
+    name: SeamlessM4T
+    kind: model-output
+    version: "v1 and v2"
+    url: https://github.com/facebookresearch/seamless_communication
+    licence: CC-BY-NC-4.0
+    licence_statement: >-
+      The following models are CC-BY-NC 4.0 licensed as found in the LICENSE:
+      - SeamlessM4T models (v1 and v2).
+    licence_url: https://github.com/facebookresearch/seamless_communication#license
+    licence_read_on: 2026-12-22
+    status: rejected
+    rejected_reason: >-
+      An outside model: its output may never enter Parley's data (CLAUDE.md rule 3). Its licence is
+      also non-commercial, which rule 2 does not allow.

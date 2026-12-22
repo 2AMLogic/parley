@@ -27,6 +27,7 @@ under an open licence that allows commercial use.
 | Dataset and model weights | [CC-BY 4.0](LICENSES/CC-BY-4.0.txt) |
 
 Every training source must allow commercial use with no share-alike or non-commercial terms. See
-[`CLAUDE.md`](CLAUDE.md) for the rule.
+[`CLAUDE.md`](CLAUDE.md) for the rule. [`sources.yml`](sources.yml) registers each source with the licence it
+declares, and [`docs/sources.md`](docs/sources.md) says how to propose one.
 
 Copyright 2026 Two AM Logic, Inc.
