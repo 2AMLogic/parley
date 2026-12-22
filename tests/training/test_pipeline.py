@@ -227,6 +227,25 @@ def test_training_is_refused_when_encoding_leaves_no_training_pairs(tmp_path: Pa
     assert not (work / "run.json").exists() and not (work / "last.pt").exists()
 
 
+def test_training_is_refused_when_no_pairs_are_held_out_for_dev(tmp_path: Path):
+    install_register(tmp_path)
+    config = load(write_config(tmp_path, merged(CONFIG, data={"dev_fraction": 0.0})))
+    work = tmp_path / config.name
+    data.prepare(config, work, corpus(tmp_path))
+    vocabulary.train(
+        work / "data" / "train.tsv",
+        config.vocab["size"],
+        config.vocab["sample_pairs"],
+        work / vocabulary.VOCABULARY_FILE,
+    )
+    summary = train.encode(config, work)
+    assert summary["train"]["pairs"] > 0 and summary["dev"]["pairs"] == 0
+    with pytest.raises(MtError, match=r"development split .* has no pairs"):
+        train.run(config, work, "cpu")
+    assert not (work / "run.json").exists()
+    assert not (work / "best.pt").exists() and not (work / "last.pt").exists()
+
+
 def test_a_fine_tune_seeded_from_a_different_vocabulary_is_refused(tmp_path: Path):
     install_register(tmp_path)
     _, work = run_pipeline(tmp_path)

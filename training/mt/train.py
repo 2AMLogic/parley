@@ -247,6 +247,11 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
             f"encoding drops every pair that needs vocab.max_tokens={config.vocab['max_tokens']} "
             "tokens or more, so raise vocab.max_tokens or check data/train.tsv"
         )
+    if not example_lengths(encoded["dev"]).numel():
+        raise MtError(
+            f"the encoded development split in {data_dir / 'dev.pt'} has no pairs, so there is no "
+            "dev loss to choose a checkpoint by: raise data.dev_fraction or check data/dev.tsv"
+        )
     settings = config.model
     settings_train = config.train
     model = TinyTransformer(
