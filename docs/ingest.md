@@ -17,8 +17,7 @@ storage and loading the result into the site belong to other parts of the projec
 From the repository root:
 
 ```sh
-python -m pip install .
-python -m pip install --group ingest          # numpy, scipy, soundfile
+python -m pip install --group ingest .        # the package, and numpy, scipy and soundfile
 python -m ingest path/to/upload.json --out path/to/store
 ```
 
@@ -323,10 +322,9 @@ with a synthetic defect and checks each threshold; and exercises the detector an
 own.
 
 ```sh
-python -m pip install . "pytest>=8,<9" "jsonschema>=4.18"
-python -m pip install --group ingest
+python -m pip install --group ingest . "pytest>=8,<9"
 python -m pytest tests/ingest
 ```
 
-[`../.github/workflows/licence-gate.yml`](../.github/workflows/licence-gate.yml) runs these tests on every pull
-request and on every push to `main`.
+[`../.github/workflows/licence-gate.yml`](../.github/workflows/licence-gate.yml) runs these tests, and Ruff on
+`ingest` and `tests/ingest`, on every pull request and on every push to `main`.
