@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #37**: fix: refuse translation training on an empty encoded dev split
+- **Issue #33** (closed): An empty encoded dev split records a false best dev loss of 0.0
 - **PR #32**: fix: refuse translation training on an empty encoded split
 - **PR #29**: feat: add English-Spanish translation training pipeline
 - **PR #27**: feat: add source licence register with a CI gate
