@@ -1,6 +1,8 @@
 """Utterance lists are what a corpus script writes and what every other command reads."""
 
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +37,33 @@ class TestLists:
         write_list(path, rows)
 
         assert read_list(path) == rows
+
+    @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+    def test_a_unicode_line_separator_in_a_transcript_round_trips(self, tmp_path, separator):
+        path = tmp_path / "train.jsonl"
+        rows = [replace(utterance(1), text=f"a{separator}b"), utterance(2)]
+
+        write_list(path, rows)
+
+        assert path.read_bytes().count(b"\n") == 2
+        assert read_list(path) == rows
+
+    def test_a_malformed_line_is_reported_by_its_number_in_the_file(self, tmp_path):
+        path = tmp_path / "train.jsonl"
+        valid = json.dumps(utterance(1).to_dict())
+        path.write_text(f"\n{valid}\n{{not json\n", encoding="utf-8")
+
+        with pytest.raises(ValueError, match=rf"^{re.escape(str(path))}: line 3: "):
+            read_list(path)
+
+    def test_a_separator_in_a_transcript_does_not_shift_the_line_numbers(self, tmp_path):
+        path = tmp_path / "train.jsonl"
+        write_list(path, [replace(utterance(1), text="a\u2028b")])
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("{not json\n")
+
+        with pytest.raises(ValueError, match=rf"^{re.escape(str(path))}: line 2: "):
+            read_list(path)
 
     def test_the_file_holds_one_object_per_line(self, tmp_path):
         path = tmp_path / "train.jsonl"
