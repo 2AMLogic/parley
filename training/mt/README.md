@@ -5,8 +5,15 @@ sources the licence rule accepts, with the scripts that did it, so a run can be 
 everything from the repository root.
 
 ```sh
-python -m pip install -r training/mt/requirements.txt
+python -m pip install --group mt .            # the package and its translation dependencies
 python -m training.mt --help
+```
+
+`--group` needs pip 25.1 or later (`python -m pip install --upgrade pip`). On a machine without an
+NVIDIA GPU, take PyTorch's CPU build instead of the default CUDA one:
+
+```sh
+python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu --group mt .
 ```
 
 ## What it builds

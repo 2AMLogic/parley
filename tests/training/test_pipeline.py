@@ -85,6 +85,7 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     text = card.model_card(work)
     assert text.startswith("# Model card: tiny-en-es\n")
     assert "Europarl" in text and "**chrF:**" in text and "## Known limits" in text
+    assert "`python -m pip install --group mt .`" in text
     assert "| tiny-en-es | en → es |" in card.baseline([work])
 
 
