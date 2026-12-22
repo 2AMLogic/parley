@@ -436,6 +436,22 @@ class TestCommand:
         assert captured.err.startswith(f"{label(path)}: ")
         assert captured.err.endswith("problems found\n")
 
+    def test_an_empty_file_is_reported_once_and_checking_continues(self, tmp_path, capsys):
+        empty, invalid = tmp_path / "empty.jsonl", tmp_path / "invalid.json"
+        empty.touch()
+        invalid.write_text("{", encoding="utf-8")
+
+        assert main(["--kind", "session", str(empty), str(invalid)]) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == (
+            f"{empty}: holds no record\n"
+            f"{invalid}: not valid JSON: Expecting property name enclosed in double quotes: "
+            "line 1 column 2 (char 1)\n"
+            "2 problems found\n"
+        )
+
     def test_an_unknown_kind_is_a_usage_error(self):
         with pytest.raises(SystemExit) as raised:
             main(["--kind", "track", "x.json"])
