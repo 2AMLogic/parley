@@ -13,7 +13,9 @@ npx wrangler d1 migrations apply DATASET --local
 npx wrangler dev --local --var CONTRIBUTOR_SIGNUP:true
 ```
 
-Visit `http://localhost:8787` and enter a synthetic email. Wrangler prints the path to the simulated email text. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days. Run `npm test` for the contributor and export checks in temporary local databases and a private test bucket.
+Visit `http://localhost:8787` and enter a synthetic email. Wrangler prints the path to the simulated email text. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days.
+
+To run the browser sign-in, contributor and export checks, install Chromium with `npx playwright install --with-deps --only-shell chromium`, then run `npm test`. The tests use temporary local databases, a private test bucket and a simulated email binding.
 
 ## Operator configuration
 

@@ -28,6 +28,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
       - run: npm test
       - run: npx wrangler deploy --dry-run
       - run: npx wrangler deploy --dry-run --config wrangler.export.jsonc

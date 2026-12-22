@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, test } from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
+import { chromium } from "playwright";
 import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
@@ -12,6 +16,7 @@ const profile = { first_language: "pt-BR", region: "Example region", age_band: "
 let platform, env, sent;
 
 beforeEach(async () => {
+  sent = undefined;
   platform = await getPlatformProxy({ persist: false });
   env = {
     ...platform.env,
@@ -77,6 +82,30 @@ async function signIn(address) {
   assert.equal((await verify()).status, 403);
   return cookie.split(";")[0];
 }
+
+test("a contributor can request a sign-in link from the browser form", async () => {
+  await using server = createServer(async (req, res) => {
+    const request = new Request(new URL(req.url, env.SITE_ORIGIN), {
+      method: req.method,
+      headers: req.headers,
+      body: req.method === "POST" ? await text(req) : undefined,
+    });
+    const response = await contributor.fetch(request, env);
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(await response.text());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  env.SITE_ORIGIN = `http://127.0.0.1:${server.address().port}`;
+
+  await using browser = await chromium.launch();
+  const page = await browser.newPage();
+  await page.goto(env.SITE_ORIGIN);
+  await page.getByLabel("Contact email").fill(email);
+  await page.getByRole("button", { name: "Send sign-in link" }).click();
+  assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Check your email");
+  assert.equal(sent.to, email);
+});
 
 test("enrollment is gated and recording requires an adult with current operator terms", async () => {
   env.CONTRIBUTOR_SIGNUP = "false";
