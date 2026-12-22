@@ -241,6 +241,12 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
     tokenizer_path = work_dir / vocabulary.VOCABULARY_FILE
     tokenizer = vocabulary.load(tokenizer_path)
     encoded = {split: load_encoded(data_dir / f"{split}.pt") for split in ("train", "dev")}
+    if not example_lengths(encoded["train"]).numel():
+        raise MtError(
+            f"the encoded training split in {data_dir / 'train.pt'} has no pairs to train on: "
+            f"encoding drops every pair that needs vocab.max_tokens={config.vocab['max_tokens']} "
+            "tokens or more, so raise vocab.max_tokens or check data/train.tsv"
+        )
     settings = config.model
     settings_train = config.train
     model = TinyTransformer(
