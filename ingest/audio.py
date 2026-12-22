@@ -88,6 +88,16 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def check_original(source: Path, destination: Path) -> None:
+    """Raise unless ``destination`` is free or already holds ``source`` byte for byte.
+
+    Call it for every track of a session before ``store_original`` for any of them: a
+    stored original that differs then stops the run before anything of the session is written.
+    """
+    if destination.exists() and sha256(destination) != sha256(source):
+        raise AudioError(f"{destination}: already holds a different original than {source}")
+
+
 def store_original(source: Path, destination: Path) -> str:
     """Copy ``source`` to ``destination`` byte for byte and return its SHA-256.
 
@@ -95,9 +105,8 @@ def store_original(source: Path, destination: Path) -> str:
     different bytes are an error, so a second upload never silently replaces the first.
     """
     digest = sha256(source)
+    check_original(source, destination)
     if destination.exists():
-        if sha256(destination) != digest:
-            raise AudioError(f"{destination}: already holds a different original than {source}")
         return digest
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)

@@ -215,6 +215,18 @@ class TestRunningAgain:
             ingest_session(metadata, tmp_path / "store")
         assert stored.read_bytes() == kept
 
+    def test_a_conflict_on_the_second_track_adds_nothing_to_the_store(self, tmp_path):
+        metadata = upload(tmp_path / "upload")
+        store = tmp_path / "store"
+        stored = store / "audio" / "SE0001" / T2 / "original.wav"
+        stored.parent.mkdir(parents=True)
+        stored.write_bytes(b"an earlier upload")
+
+        with pytest.raises(IngestError, match="T0002.*already holds a different original"):
+            ingest_session(metadata, store)
+        assert stored.read_bytes() == b"an earlier upload"
+        assert [path for path in store.rglob("*") if path.is_file()] == [stored]
+
 
 def drop(path):
     def change(metadata):
@@ -250,6 +262,11 @@ REFUSED = [
     ("the audio is not there", put(("tracks", 0, "audio"), "gone.wav"), r"gone\.wav"),
     ("the audio points upward", put(("tracks", 0, "audio"), "../T0001.flac"), r"is not a path"),
     ("both tracks are one file", put(("tracks", 1, "audio"), "T0001.flac"), r"\$\.tracks: both"),
+    (
+        "both tracks are one file under two spellings",
+        put(("tracks", 1, "audio"), "./T0001.flac"),
+        r"\$\.tracks: both",
+    ),
 ]
 
 

@@ -54,7 +54,7 @@ The input is a JSON file that describes one session's upload, kept beside the tw
 |---|---|
 | `session` | The session id. |
 | `licence` | The licence of the session and of everything in it: one the dataset format accepts. |
-| `tracks` | Exactly two tracks, with different ids and different speakers. |
+| `tracks` | Exactly two tracks, with different ids, different speakers and different files. |
 | `tracks[].id`, `speaker` | The track id and the speaker code, as in the [dataset format](dataset-format.md). |
 | `tracks[].language` | The language spoken on this track in this session: `en` or `es`. Required. |
 | `tracks[].audio` | The uploaded file: a path from the directory of the metadata file, never pointing upward. |
@@ -98,7 +98,7 @@ decoding step in front of ingest.
   below 8 kHz and resampled to 16 kHz; a lower one is resampled up, which adds nothing above what it had. The
   level is left alone: nothing is amplified or compressed.
 - **Running ingest again on the same upload gives the same result.** If the store already holds a different
-  original for a track, ingest stops rather than replace it.
+  original for a track, ingest stops before writing anything, rather than replace it.
 
 Audio never goes into git (`CLAUDE.md` rule 4). The store is a directory outside the repository.
 
