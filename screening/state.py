@@ -229,15 +229,20 @@ class SessionState:
         return found
 
     def covered(self, hold: Hold) -> bool:
-        """Whether a mask or a drop on a segment, as screened, takes the held speech out.
-
-        It does when a segment with such a decision sits over the whole held interval on the same
-        track. A held decision without an interval is covered by a decision on its own segment.
-        """
+        """Whether a current decision covers the held speech on both tracks."""
+        if hold.place is None:
+            return False
+        pickup = hold.partner.span(hold.place.start, hold.place.end) if hold.partner else None
         for segment, place in self.places.items():
-            if self.decision(segment) is None:
+            if not place.contains(hold.place) or self.decision(segment) is None:
                 continue
-            if place.contains(hold.place) if hold.place else segment == hold.segment:
+            partner = self.partners.get(segment)
+            if partner is None:
+                continue
+            if pickup is None:
+                return True
+            covered = partner.span(place.start, place.end)
+            if covered is not None and covered[0] <= pickup[0] < pickup[1] <= covered[1]:
                 return True
         return False
 
@@ -253,7 +258,9 @@ class SessionState:
         problems = []
         for hold in self.holds:
             reason = None
-            if hold.disposition is None:
+            if hold.place is None and hold.disposition in (None, MASKED):
+                reason = f"{hold}: clear it after checking both tracks or exclude the recording"
+            elif hold.disposition is None:
                 if not self.covered(hold):
                     reason = (
                         f"{hold} is no longer carried by a flag; settle it as masked or cleared"

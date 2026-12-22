@@ -258,8 +258,14 @@ class TestHeld:
         assert [why for _, why in waiting.outstanding()] == [
             "a mask of T0001 0.5–2.5 is no longer carried by a flag; settle it as masked or "
             "cleared",
-            "a drop with no recorded interval is no longer carried by a flag; settle it as "
-            "masked or cleared",
+            "a drop with no recorded interval: clear it after checking both tracks or exclude "
+            "the recording",
+        ]
+
+    def test_a_saved_mask_without_a_place_cannot_silence_the_held_speech(self):
+        missing = hold(disposition=MASKED, place=None, partner=Partner(NO_PICKUP))
+        assert state(holds=[missing]).outstanding({}) == [
+            (missing, f"{missing}: clear it after checking both tracks or exclude the recording")
         ]
 
     def test_a_cleared_one_is_settled(self):
@@ -281,7 +287,12 @@ class TestHeld:
     @pytest.mark.parametrize("disposition", [MASKED, DROPPED])
     @pytest.mark.parametrize("over", [HEARD, Place("T0001", 0.25, 3.0)])
     def test_a_mask_or_a_drop_over_the_whole_interval_covers_it(self, disposition, over):
-        again = state(flag(disposition=disposition), places={"SG0001": over}, holds=[hold(DROPPED)])
+        again = state(
+            flag(disposition=disposition),
+            partners={"SG0001": Partner(NO_PICKUP)},
+            places={"SG0001": over},
+            holds=[hold(DROPPED, partner=Partner(NO_PICKUP))],
+        )
 
         assert again.covered(again.holds[0]) and again.outstanding() == []
 
@@ -296,19 +307,25 @@ class TestHeld:
         ],
     )
     def test_anything_less_leaves_it_outstanding(self, disposition, over):
-        partly = state(flag(disposition=disposition), places={"SG0001": over}, holds=[hold()])
+        partly = state(
+            flag(disposition=disposition),
+            places={"SG0001": over},
+            partners={"SG0001": Partner(NO_PICKUP)},
+            holds=[hold()],
+        )
 
         assert not partly.covered(partly.holds[0]) and len(partly.outstanding()) == 1
 
-    def test_one_without_an_interval_is_covered_by_a_decision_on_its_own_segment(self):
-        own = state(flag(disposition=MASKED), places={"SG0001": HEARD}, holds=[hold(place=None)])
-        other = state(
-            flag(disposition=MASKED, segment="SG0002"),
-            places={"SG0002": HEARD},
+    @pytest.mark.parametrize("segment", ["SG0001", "SG0002"])
+    def test_one_without_an_interval_requires_explicit_review(self, segment):
+        current = state(
+            flag(disposition=MASKED, segment=segment),
+            places={segment: HEARD},
+            partners={segment: Partner(NO_PICKUP)},
             holds=[hold(place=None)],
         )
 
-        assert own.covered(own.holds[0]) and not other.covered(other.holds[0])
+        assert not current.covered(current.holds[0])
 
     def test_an_excluded_session_has_nothing_outstanding(self):
         assert state(flag(disposition=EXCLUDED), holds=[hold()]).outstanding() == []

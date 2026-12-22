@@ -318,7 +318,7 @@ class TestDecisionsStayWithTheSpeech:
             ("SE0001/SG0001/audio#1", DROPPED, Place("T0001", 0.75, 2.25), None),
         ]
 
-    def test_a_held_decision_that_a_new_mask_covered_is_let_go(self):
+    def test_a_covered_decision_is_remembered_across_screens(self):
         record = session()
         first = resolve(screen_session(record, kept()), MASKED, partner=PICKUP)
         second = screen_session(record, kept(seed=4), first)
@@ -327,7 +327,7 @@ class TestDecisionsStayWithTheSpeech:
 
         third = screen_session(record, kept(seed=4), second)
 
-        assert third.holds == [] and third.decision("SG0001") == MASKED
+        assert third.holds == second.holds and third.outstanding({}) == []
 
     def test_a_record_that_kept_no_intervals_reopens_its_masks_and_holds_them(self):
         record = session()
@@ -340,7 +340,7 @@ class TestDecisionsStayWithTheSpeech:
         assert all(flag.disposition is None for flag in second.flags)
         assert held(second) == [("SE0001/SG0001/audio#0", MASKED, None, None)]
         assert len(second.outstanding()) == 1
-        assert resolve(second, MASKED, partner=PICKUP).outstanding({}) == []
+        assert len(resolve(second, MASKED, partner=PICKUP).outstanding({})) == 1
 
 
 class TestLoadFill:

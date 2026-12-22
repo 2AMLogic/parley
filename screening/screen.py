@@ -138,15 +138,10 @@ def held(previous: SessionState, state: SessionState) -> list[Hold]:
 
     A decision is carried while its segment is where it was screened and a flag of it still has
     the decision. Otherwise the segment was removed, moved, or screened afresh, and the recording
-    is as it was: the decision is held at the place the reviewer decided on. A decision held
-    before stays held, unless a mask or a drop covered its speech again and nobody had to settle
-    it.
+    still contains the speech. Keep its reviewed intervals even while a later mask or drop
+    covers them, so changing that replacement can reopen the hold.
     """
-    holds = [
-        replace(hold)
-        for hold in previous.holds
-        if hold.disposition is not None or not previous.covered(hold)
-    ]
+    holds = [replace(hold) for hold in previous.holds]
     taken = [HOLD_ID.match(hold.id) for hold in holds]
     for segment in sorted({flag.segment for flag in previous.flags}):
         decision = previous.decision(segment)

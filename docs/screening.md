@@ -144,7 +144,7 @@ session is not written and the check fails until one of these is true:
 
 | What happens | Effect on the release copy |
 |---|---|
-| A segment that lies over the whole held interval on the same track is masked or dropped. | That decision takes the speech out; nothing more is asked. This is the usual course after a corrected transcript: mask the new flag. |
+| A new mask or drop covers the entire original interval, and its review of the other track covers any pickup recorded there. | The release can proceed while that coverage holds. Later screens keep both original intervals so the check can detect a change to the replacement decision. |
 | A reviewer settles it `--as masked`. | The held interval is silenced on its track, and the known span on the other track, on every build from then on. Give `--partner-none`, `--partner-offset` or `--partner-interval` if the other track was never established. |
 | A reviewer settles it `--as cleared`. | The decision is withdrawn and the audio is kept. Do this only after listening: for instance when the first timing was wrong and the speech is under a segment that is now masked. |
 | A reviewer excludes the recording. | The session is left out. |
@@ -154,9 +154,9 @@ under other segments would move their times. This holds for a held drop too. Set
 decides its audio only. The text of the record as it now stands is screened by the rules like any
 other.
 
-A review record written before intervals were kept cannot place its segments. Its session must be
-screened again; its masks and drops are then open again, and each is held without an interval until
-the reviewer masks or drops the segment again, or clears it.
+For older review records that lack intervals, screen the session again and listen to both tracks.
+Apply any masks or drops the recording needs, then explicitly clear the held decision once the
+original speech has been accounted for. The reviewer can also exclude the recording.
 
 ## Commands
 

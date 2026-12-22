@@ -549,6 +549,32 @@ class TestEditedAfterADecision:
 
         assert silent(tmp_path, "covered", "T0001.flac", (0.25, 2.75))
 
+    @pytest.mark.parametrize("replacement", [NO_PICKUP, (2.0, 3.5), 2.0])
+    @pytest.mark.parametrize("decision", [MASKED, DROPPED])
+    def test_wider_segment_must_also_cover_the_reviewed_pickup(
+        self, tmp_path, replacement, decision
+    ):
+        record = session()
+        originals, _, _, _ = build(
+            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
+        )
+        edited = changed(record, (("segments", 0, "start"), 0.25), (("segments", 0, "end"), 2.75))
+        write_json(originals / "sessions" / "SE0001.json", edited)
+        path = rescreened(tmp_path, edited)
+        save_state(resolve(load_state(path), decision, partner=(0.75, 3.25)), path)
+        assert rebuilt(tmp_path, "covered") == ([], [])
+        assert silent(tmp_path, "covered", "T0002.wav", (1.0, 3.0))
+
+        # A later review changes the replacement pickup after another screen.
+        rescreened(tmp_path, edited)
+        save_state(resolve(load_state(path), decision, partner=replacement), path)
+        applied, checked = rebuilt(tmp_path, "partial")
+        assert HELD in applied and HELD in checked
+
+        save_state(settle(load_state(path), MASKED), path)
+        assert rebuilt(tmp_path, "settled") == ([], [])
+        assert silent(tmp_path, "settled", "T0002.wav", (1.0, 3.0))
+
     def test_a_record_that_kept_no_intervals_must_be_screened_again(self, tmp_path):
         record = session()
         _, states, _, _ = build(
@@ -568,7 +594,12 @@ class TestEditedAfterADecision:
 
         rescreened(tmp_path, record)
         save_state(resolve(load_state(path), MASKED, partner=PICKUP), path)
-        assert rebuilt(tmp_path, "again") == ([], [])
+        applied, checked = rebuilt(tmp_path, "again")
+        assert any("no recorded interval" in problem for problem in applied)
+        assert any("no recorded interval" in problem for problem in checked)
+
+        save_state(settle(load_state(path), CLEARED), path)
+        assert rebuilt(tmp_path, "reconciled") == ([], [])
 
 
 class TestNoValidRelease:
