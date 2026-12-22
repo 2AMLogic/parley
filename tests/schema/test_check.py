@@ -1,5 +1,8 @@
 """The example passes; a speaker in two splits, and every other inconsistent record, is reported."""
 
+import datetime
+import errno
+import os
 import shutil
 
 import pytest
@@ -435,6 +438,54 @@ class TestCommand:
         assert captured.out == ""
         assert captured.err.startswith(f"{label(path)}: ")
         assert captured.err.endswith("problems found\n")
+
+    def test_an_empty_file_is_reported_once_and_checking_continues(self, tmp_path, capsys):
+        empty, invalid = tmp_path / "empty.jsonl", tmp_path / "invalid.json"
+        empty.touch()
+        invalid.write_text("{", encoding="utf-8")
+
+        assert main(["--kind", "session", str(empty), str(invalid)]) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == (
+            f"{label(empty)}: holds no record\n"
+            f"{label(invalid)}: not valid JSON: Expecting property name enclosed in double "
+            "quotes: line 1 column 2 (char 1)\n"
+            "2 problems found\n"
+        )
+
+    def test_a_date_that_does_not_exist_is_reported_and_checking_continues(self, tmp_path, capsys):
+        dated, invalid = tmp_path / "bad-date.yaml", tmp_path / "invalid.json"
+        dated.write_text("date: 2026-02-30\n", encoding="utf-8")
+        invalid.write_text("{", encoding="utf-8")
+        with pytest.raises(ValueError) as no_such_day:  # the wording is the Python version's
+            datetime.date(2026, 2, 30)
+
+        assert main(["--kind", "session", str(dated), str(invalid)]) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == (
+            f"{label(dated)}: not valid YAML: {no_such_day.value}\n"
+            f"{label(invalid)}: not valid JSON: Expecting property name enclosed in double "
+            "quotes: line 1 column 2 (char 1)\n"
+            "2 problems found\n"
+        )
+
+    def test_a_file_that_cannot_be_opened_is_named_once(self, tmp_path, capsys):
+        missing, directory = tmp_path / "missing.json", tmp_path / "directory.json"
+        directory.mkdir()
+
+        assert main(["--kind", "session", str(missing), str(directory)]) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == (
+            f"{label(missing)}: cannot be read: {os.strerror(errno.ENOENT)}\n"
+            f"{label(directory)}: cannot be read: {os.strerror(errno.EISDIR)}\n"
+            "2 problems found\n"
+        )
 
     def test_an_unknown_kind_is_a_usage_error(self):
         with pytest.raises(SystemExit) as raised:
