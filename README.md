@@ -16,6 +16,8 @@ under an open licence that allows commercial use.
   translations.
 - **Dataset:** audio, transcripts and English–Spanish translations, with a fixed test set whose speakers never appear
   in training. The on-disk format is in [`docs/dataset-format.md`](docs/dataset-format.md).
+- **Ingest:** checks each uploaded track, keeps it, writes a mono 16 kHz copy and finds the stretches of speech
+  to transcribe. See [`docs/ingest.md`](docs/ingest.md).
 - **Models:** small recognition and translation models trained only on data whose licences allow commercial use.
 - **Training and evaluation code.** The speech-recognition pipeline is in [`training/asr/`](training/asr/README.md):
   scripts, configs and model cards for an English and a Spanish model, trained only on sources the register
