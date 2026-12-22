@@ -14,12 +14,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from sources.check import source_problem
 from sources.datafiles import DataFileError, read_documents
 from sources.register import (
     MODEL,
-    PENDING,
     REGISTER_FILE,
-    REJECTED,
     Register,
     RegisterError,
     Source,
@@ -237,19 +236,10 @@ def _sources(value: Any, register: Register, fail) -> tuple[str, ...]:
         raise fail("'sources' must be a list of ids from " + REGISTER_FILE)
     sources = []
     for ref in value:
-        if not isinstance(ref, str) or not ref.strip():
-            raise fail(f"every source must be text, not {ref!r}")
-        ref = ref.strip()
-        source = register.get(ref)
-        if source is None:
-            raise fail(f"{ref!r} is not listed in {REGISTER_FILE}")
-        if source.status == REJECTED:
-            raise fail(f"{ref!r} is rejected in {REGISTER_FILE}: {source.rejected_reason}")
-        if source.status == PENDING:
-            raise fail(
-                f"{ref!r} is pending in {REGISTER_FILE}, not accepted: it needs an operator ruling"
-            )
-        sources.append(ref)
+        problem = source_problem(register, ref)
+        if problem is not None:
+            raise fail(problem)
+        sources.append(ref.strip())
     return tuple(sources)
 
 
