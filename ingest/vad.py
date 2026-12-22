@@ -104,7 +104,7 @@ def _frames(duration: float) -> int:
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
     """Each run of true values in ``mask``: the index it starts at and the one it stops before."""
-    edges = np.flatnonzero(np.diff(mask.astype(np.int8), prepend=0, append=0))
+    edges = np.flatnonzero(np.diff(mask, prepend=False, append=False))
     return list(zip(edges[::2].tolist(), edges[1::2].tolist(), strict=True))
 
 

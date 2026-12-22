@@ -49,7 +49,7 @@ def thresholds() -> dict[str, float]:
 def clipped_runs(samples: np.ndarray) -> int:
     """How many runs of full-scale samples the upload has. ``samples`` is frames by channels."""
     full = (np.abs(samples) >= CLIP_LEVEL).any(axis=1)
-    edges = np.flatnonzero(np.diff(full.astype(np.int8), prepend=0, append=0))
+    edges = np.flatnonzero(np.diff(full, prepend=False, append=False))
     return int(np.count_nonzero(edges[1::2] - edges[::2] >= CLIP_RUN_SAMPLES))
 
 
