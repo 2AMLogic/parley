@@ -216,6 +216,15 @@ class TestThresholds:
 
         assert quality.clipped_runs(track) == 1
 
+    def test_a_run_that_touches_the_start_or_the_end_of_the_track_counts(self):
+        track = np.zeros((100, 1))
+        track[:3] = 1.0
+        track[-3:] = -1.0
+
+        assert quality.clipped_runs(track) == 2
+        assert quality.clipped_runs(np.ones((100, 1))) == 1
+        assert quality.clipped_runs(np.zeros((0, 1))) == 0
+
     def test_clipping_is_flagged_from_five_runs(self):
         assert measured(clipped_runs=quality.CLIP_MIN_RUNS - 1) == []
         assert measured(clipped_runs=quality.CLIP_MIN_RUNS) == ["clipping"]

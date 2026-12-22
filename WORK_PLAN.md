@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T19:05:07Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T21:50:59Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -43,39 +43,36 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#5**: Contributor sign-up, eligibility and consent records
-- **#14**: Personal-data screening before release
-- **#52**: Ingest accepts two paths to one track and partially stores a rejected pair
+- **#71**: Remove integer mask conversions from ingest clipping and speech detection
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#83**: Name the AWS profile for GPU training runs
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#46**: feat: gate contributor recording on eligibility and consent — closes #5 *(held: champion merge-risk hold)*
-- **#54**: feat: screen session text for personal data before release — closes #14
+- **#82**: perf: find ingest run edges from boolean mask differences — closes #71
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
 - **#5**: Contributor sign-up, eligibility and consent records *(curated)*
-- **#14**: Personal-data screening before release *(curated)*
 - **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
-- **#52**: Ingest accepts two paths to one track and partially stores a rejected pair *(curated)*
+- **#76**: Translation: 8-bit and 4-bit post-training quantization with a shared evaluation *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
-- **#70**: Stop resuming speech training states that lack their own records *(hermit)*
-- **#71**: Remove integer mask conversions from ingest clipping and speech detection *(hermit)*
+- **#70**: Stop resuming speech training states that lack their own records *(hermit)* *(held)*
 
 ## Epics
 
-_None._
+- **#75**: Translation model family: full-precision baseline and quantized variants
 
 ## Backlog Balance
 
@@ -85,11 +82,11 @@ _None._
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 15 |
-| PRs awaiting review | 0 |
+| In Progress (`loom:building`) | 2 |
+| Held, no other bucket | 17 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 4 |
-| Architect / Hermit proposals | 2 |
-| Active epics | 0 |
+| Curated | 3 |
+| Architect / Hermit proposals | 1 |
+| Active epics | 1 |
 <!-- guide:plan-body:end -->
