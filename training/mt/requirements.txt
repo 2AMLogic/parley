@@ -1,4 +1,0 @@
-torch>=2.4
-tokenizers>=0.20,<1
-sacrebleu>=2.4
-pyyaml>=6
