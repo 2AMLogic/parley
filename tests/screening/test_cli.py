@@ -1,0 +1,316 @@
+"""The command line screens a release, lists and resolves flags, applies decisions, checks it."""
+
+import json
+
+import pytest
+
+from screening.__main__ import main
+from screening.state import load_state
+from tests.screening.support import changed, kept, read_json, session, write_fills, write_release
+
+FIRST = "SE0001/SG0001/transcript#0"
+SECOND = "SE0001/SG0001/translation#0"
+PHONE = '"555-0164"'
+
+
+def run(*argv):
+    return main([str(arg) for arg in argv])
+
+
+def setup(tmp_path):
+    """A screened release with its flags open; the paths the commands take."""
+    originals = write_release(tmp_path / "originals", [session()])
+    fills = write_fills(tmp_path, {"SE0001": kept()})
+    state = tmp_path / "state"
+    assert run("screen", originals, "--state", state, "--fills", fills) == 0
+    return originals, fills, state
+
+
+class TestScreen:
+    def test_screen_reports_each_session_and_writes_its_record(self, tmp_path, capsys):
+        originals = write_release(
+            tmp_path / "originals",
+            [session(), changed(session("SE0002"), (("scenario_id",), "lost-property"))],
+        )
+        fills = write_fills(tmp_path, {"SE0001": kept()})
+
+        assert run("screen", originals, "--state", tmp_path / "state", "--fills", fills) == 0
+
+        assert capsys.readouterr().out.splitlines() == [
+            "SE0001: 2 phones; names allowed from the saved fill",
+            "SE0002: 2 phones, 2 names; names not screened: SE0002.json is not among the saved "
+            "fills",
+        ]
+        assert (tmp_path / "state" / "SE0002.json").is_file()
+
+    def test_screen_of_one_session_writes_one_record(self, tmp_path, capsys):
+        originals = write_release(
+            tmp_path / "originals",
+            [session(), changed(session("SE0002"), (("scenario_id",), "lost-property"))],
+        )
+
+        assert run("screen", originals, "--state", tmp_path / "state", "--session", "SE0002") == 0
+
+        assert not (tmp_path / "state" / "SE0001.json").exists()
+        assert "SE0002: 2 phones, 2 names" in capsys.readouterr().out
+
+    def test_a_release_that_cannot_be_read_fails(self, tmp_path, capsys):
+        assert run("screen", tmp_path / "nowhere", "--state", tmp_path / "state") == 1
+
+        assert "manifest.json: not found" in capsys.readouterr().err
+
+
+class TestList:
+    def test_list_shows_each_flag_its_text_and_its_disposition(self, tmp_path, capsys):
+        originals, fills, state = setup(tmp_path)
+        assert (
+            run("resolve", FIRST, "--as", "cleared", "--reviewer", "R0007", "--state", state) == 0
+        )
+        capsys.readouterr()
+
+        assert run("list", "--state", state, "--originals", originals) == 0
+
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0].startswith("SE0001  screened ") and lines[0].endswith(
+            "2 flags, 1 unresolved"
+        )
+        assert lines[1] == f"  {FIRST}  phone     cleared   {PHONE}"
+        assert lines[2] == f"  {SECOND}  phone     open      {PHONE}"
+
+    def test_list_open_leaves_out_resolved_flags(self, tmp_path, capsys):
+        originals, _, state = setup(tmp_path)
+        run("resolve", FIRST, "--as", "cleared", "--reviewer", "R0007", "--state", state)
+        run("resolve", SECOND, "--as", "masked", "--reviewer", "R0007", "--state", state)
+        capsys.readouterr()
+
+        assert run("list", "--state", state, "--originals", originals, "--open") == 0
+
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == 2
+        assert lines[1] == (
+            f"  {SECOND}  phone     masked    {PHONE}  "
+            "[masked, but where the speech sits on the other track is unknown]"
+        )
+
+    def test_list_without_the_originals_shows_offsets(self, tmp_path, capsys):
+        _, _, state = setup(tmp_path)
+        capsys.readouterr()
+
+        assert run("list", "--state", state) == 0
+
+        assert f"  {FIRST}  phone     open      (characters " in capsys.readouterr().out
+
+    def test_list_json_prints_the_records(self, tmp_path, capsys):
+        _, _, state = setup(tmp_path)
+        capsys.readouterr()
+
+        assert run("list", "--state", state, "--json") == 0
+
+        printed = json.loads(capsys.readouterr().out)
+        assert printed["SE0001"]["flags"][0]["id"] == FIRST
+        assert "555-0164" not in json.dumps(printed)
+
+    def test_list_names_a_changed_text(self, tmp_path, capsys):
+        originals, _, state = setup(tmp_path)
+        capsys.readouterr()
+        (originals / "sessions" / "SE0001.json").write_text(
+            json.dumps(
+                changed(session(), (("segments", 0, "transcript", "text"), "Something else."))
+            ),
+            encoding="utf-8",
+        )
+
+        assert run("list", "--state", state, "--originals", originals) == 0
+
+        assert "(the text changed since screening)" in capsys.readouterr().out
+
+
+class TestResolve:
+    @pytest.mark.parametrize("disposition", ["cleared", "masked", "dropped", "excluded"])
+    def test_each_disposition_is_recorded_with_the_reviewer_and_time(self, tmp_path, disposition):
+        _, _, state = setup(tmp_path)
+        partner = ["--partner-none"] if disposition in ("masked", "dropped") else []
+
+        assert (
+            run(
+                "resolve",
+                FIRST,
+                "--as",
+                disposition,
+                "--reviewer",
+                "R0007",
+                "--state",
+                state,
+                *partner,
+            )
+            == 0
+        )
+
+        flag = load_state(state / "SE0001.json").flags[0]
+        assert (flag.disposition, flag.by) == (disposition, "R0007")
+        assert flag.at.endswith("Z")
+
+    @pytest.mark.parametrize(
+        ("option", "mode"),
+        (
+            (["--partner-none"], {"mode": "none"}),
+            (["--partner-offset", "0.5"], {"mode": "offset", "offset": 0.5}),
+            (
+                ["--partner-interval", "1.25", "3.5"],
+                {"mode": "interval", "start": 1.25, "end": 3.5},
+            ),
+        ),
+    )
+    def test_the_other_track_is_recorded_for_the_segment(self, tmp_path, option, mode):
+        _, _, state = setup(tmp_path)
+        argv = [
+            "resolve",
+            FIRST,
+            "--as",
+            "masked",
+            "--reviewer",
+            "R0007",
+            "--state",
+            state,
+            *option,
+        ]
+
+        assert run(*argv) == 0
+
+        partner = load_state(state / "SE0001.json").partners["SG0001"]
+        assert {k: getattr(partner, k) for k in mode} == mode
+        assert load_state(state / "SE0001.json").unresolved() == [
+            (load_state(state / "SE0001.json").flags[1], "open flag (phone)")
+        ]
+
+    def test_a_mask_without_the_other_track_says_so(self, tmp_path, capsys):
+        _, _, state = setup(tmp_path)
+
+        assert run("resolve", FIRST, "--as", "masked", "--reviewer", "R0007", "--state", state) == 0
+
+        assert "stays unresolved" in capsys.readouterr().err
+
+    def test_an_unknown_flag_fails(self, tmp_path, capsys):
+        _, _, state = setup(tmp_path)
+
+        assert (
+            run(
+                "resolve",
+                "SE0001/SG0002/transcript#0",
+                "--as",
+                "cleared",
+                "--reviewer",
+                "R0007",
+                "--state",
+                state,
+            )
+            == 1
+        )
+        assert (
+            run("resolve", "nonsense", "--as", "cleared", "--reviewer", "R0007", "--state", state)
+            == 2
+        )
+
+        err = capsys.readouterr().err
+        assert "no such flag" in err and "not a flag id" in err
+
+    def test_a_bad_reviewer_or_partner_is_a_usage_error(self, tmp_path):
+        _, _, state = setup(tmp_path)
+
+        with pytest.raises(SystemExit) as caught:
+            run("resolve", FIRST, "--as", "cleared", "--reviewer", "S0001", "--state", state)
+        assert caught.value.code == 2
+        assert (
+            run(
+                "resolve",
+                FIRST,
+                "--as",
+                "cleared",
+                "--reviewer",
+                "R0007",
+                "--state",
+                state,
+                "--partner-none",
+            )
+            == 1
+        )
+        assert (
+            run(
+                "resolve",
+                FIRST,
+                "--as",
+                "masked",
+                "--reviewer",
+                "R0007",
+                "--state",
+                state,
+                "--partner-interval",
+                "3",
+                "1",
+            )
+            == 1
+        )
+
+
+class TestApplyAndCheck:
+    def test_a_reviewed_release_passes_the_check(self, tmp_path, capsys):
+        originals, fills, state = setup(tmp_path)
+        for flag in (FIRST, SECOND):
+            assert (
+                run(
+                    "resolve",
+                    flag,
+                    "--as",
+                    "masked",
+                    "--reviewer",
+                    "R0007",
+                    "--state",
+                    state,
+                    "--partner-offset",
+                    "0.5",
+                )
+                == 0
+            )
+
+        assert run("apply", originals, "--state", state, "--out", tmp_path / "candidate") == 0
+        assert (
+            run(
+                "check",
+                tmp_path / "candidate",
+                "--originals",
+                originals,
+                "--state",
+                state,
+                "--fills",
+                fills,
+            )
+            == 0
+        )
+
+        out = capsys.readouterr().out
+        assert "OK: release copy written to" in out
+        assert "may be released" in out
+        assert read_json(tmp_path / "candidate" / "sessions" / "SE0001.json")["segments"][0][
+            "transcript"
+        ]["text"].endswith("[redacted] if you need me.")
+
+    def test_the_check_fails_while_a_flag_is_open(self, tmp_path, capsys):
+        originals, fills, state = setup(tmp_path)
+        run("apply", originals, "--state", state, "--out", tmp_path / "candidate")
+
+        assert (
+            run(
+                "check",
+                tmp_path / "candidate",
+                "--originals",
+                originals,
+                "--state",
+                state,
+                "--fills",
+                fills,
+            )
+            == 1
+        )
+
+        err = capsys.readouterr().err
+        assert f"{FIRST}: open flag (phone)" in err and "2 problems found" in err

@@ -1,0 +1,141 @@
+"""Screen every text field of a session for personal data, and keep what was found in its record."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from screening.patterns import allowed_names, screen_text
+from screening.records import read_manifest, session_records
+from screening.state import (
+    FIELDS,
+    Flag,
+    SessionState,
+    StateError,
+    digest,
+    flag_id,
+    load_state,
+    now,
+    save_state,
+    state_path,
+)
+from sources.datafiles import DataFileError, read_documents
+
+
+def load_fill(
+    fills_dir: Path | None, session: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The filled card record saved for ``session``, or ``None`` and why it cannot be used."""
+    if fills_dir is None:
+        return None, "no directory of saved fills was given"
+    path = Path(fills_dir) / f"{session['id']}.json"
+    if not path.is_file():
+        return None, f"{path.name} is not among the saved fills"
+    try:
+        documents = read_documents(path)
+    except DataFileError as error:
+        return None, f"{path.name}: {error}"
+    kept = documents[0][1] if documents else None
+    if not isinstance(kept, dict) or kept.get("card") != session.get("scenario_id"):
+        return (
+            None,
+            f"{path.name} is not a fill of the session's scenario {session.get('scenario_id')!r}",
+        )
+    try:
+        allowed_names(kept)
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        return None, f"{path.name} does not hold a filled card record: {error}"
+    return kept, None
+
+
+def fill_digest(kept: dict[str, Any]) -> str:
+    return digest(json.dumps(kept, sort_keys=True, ensure_ascii=False))
+
+
+def screen_session(
+    session: dict[str, Any],
+    kept: dict[str, Any] | None = None,
+    previous: SessionState | None = None,
+    *,
+    fill_problem: str | None = None,
+    screened_at: str | None = None,
+) -> SessionState:
+    """Screen the transcript and the translation of every segment of ``session``.
+
+    The name rule allows the names of ``kept``, the card record the session saved. Without it, the
+    names are not screened and the record says so. A field whose text and fill are unchanged since
+    ``previous`` keeps its flags and their dispositions; any other is screened afresh.
+    """
+    sid = session["id"]
+    names = allowed_names(kept) if kept else frozenset()
+    fill = fill_digest(kept) if kept else None
+    same_fill = previous is not None and previous.fill == fill
+    state = SessionState(
+        session=sid,
+        screened_at=screened_at or now(),
+        fill=fill,
+        fill_problem=None if kept else fill_problem or "the saved fill is unavailable",
+    )
+    for segment in session["segments"]:
+        state.fields[segment["id"]] = {}
+        for field_name in FIELDS:
+            text = segment[field_name]["text"]
+            state.fields[segment["id"]][field_name] = digest(text)
+            unchanged = (
+                same_fill
+                and previous.fields.get(segment["id"], {}).get(field_name)
+                == state.fields[segment["id"]][field_name]
+            )
+            if unchanged:
+                state.flags += [
+                    replace(flag) for flag in previous.flags_of(segment["id"], field_name)
+                ]
+            else:
+                state.flags += [
+                    Flag(
+                        flag_id(sid, segment["id"], field_name, index),
+                        segment["id"],
+                        field_name,
+                        found.start,
+                        found.end,
+                        found.category,
+                    )
+                    for index, found in enumerate(screen_text(text, names))
+                ]
+    if previous is not None:
+        present = {segment["id"] for segment in session["segments"]}
+        state.partners = {key: value for key, value in previous.partners.items() if key in present}
+    return state
+
+
+def screen_release(
+    originals: Path, state_dir: Path, fills_dir: Path | None = None, only: Sequence[str] = ()
+) -> list[str]:
+    """Screen every session of the release at ``originals`` into ``state_dir``; the problems found.
+
+    A record that cannot be read is reported and takes no further part. Each session's record is
+    written as the screen goes, so a later problem loses nothing.
+    """
+    manifest, problem = read_manifest(originals)
+    if problem:
+        return [problem]
+    problems = []
+    for sid, record, problem in session_records(originals, manifest):
+        if problem:
+            problems.append(problem)
+            continue
+        if only and sid not in only:
+            continue
+        kept, fill_problem = load_fill(fills_dir, record)
+        path = state_path(state_dir, sid)
+        try:
+            previous = load_state(path) if path.is_file() else None
+        except StateError as error:
+            previous = None
+            problems.append(f"{path}: {error}; screening afresh")
+        state = screen_session(record, kept, previous, fill_problem=fill_problem)
+        save_state(state, path)
+    return problems
