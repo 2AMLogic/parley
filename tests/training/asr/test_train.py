@@ -33,6 +33,17 @@ def files(directory):
     }
 
 
+@pytest.fixture
+def pretrained_start(tmp_path):
+    checkpoint = tmp_path / "pretrained"
+    Wav2Vec2ForPreTraining(
+        Wav2Vec2Config(
+            hidden_size=16, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32
+        )
+    ).save_pretrained(checkpoint)
+    return InitConfig("pretrained", "ckpt-accepted", str(checkpoint), REVISION)
+
+
 class TestSchedule:
     def test_the_rate_rises_in_the_warmup_then_falls_to_zero(self):
         factor = train.schedule(10, 2)
@@ -310,18 +321,52 @@ class TestMain:
         with pytest.raises(ValueError, match="random weights.*fresh run"):
             train.train(upgraded, resume=True, max_steps=2, **settings)
 
-    def test_a_run_from_a_checkpoint_resumes_only_from_the_same_one(self, tmp_path):
+    def test_interrupted_fresh_save_cannot_relabel_a_legacy_state(
+        self, tmp_path, pretrained_start, monkeypatch
+    ):
         write_register(tmp_path, dump(register_data()))
         root = tmp_path / "data"
         self.data(root)
-        checkpoint = tmp_path / "pretrained"
-        Wav2Vec2ForPreTraining(
-            Wav2Vec2Config(
-                hidden_size=16, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32
-            )
-        ).save_pretrained(checkpoint)
+        scratch = load_config(self.scratch_config(tmp_path))
+        scratch = replace(scratch, train=replace(scratch.train, batch_seconds=1.0))
+        out = tmp_path / "run"
+        settings = dict(root=root, out=out, device_name="cpu", workers=0, cpu_threads=1)
+
+        train.train(scratch, max_steps=1, **settings)
+        last = out / train.LAST_FILE
+        legacy = torch.load(last, weights_only=False)
+        del legacy["init"]
+        torch.save(legacy, last)
+        old_state = last.read_bytes()
+        upgraded = replace(scratch, init=pretrained_start, model=ModelConfig())
+
+        save = torch.save
+
+        def interrupt(state, path, *args, **kwargs):
+            if path == last:
+                raise InterruptedError("stopped before replacing last.pt")
+            return save(state, path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "save", interrupt)
+            with pytest.raises(InterruptedError, match="before replacing last.pt"):
+                train.train(upgraded, max_steps=1, **settings)
+        assert last.read_bytes() == old_state
+        checkpoint_config = yaml.safe_load((out / "checkpoint" / CONFIG_FILE).read_text())
+        assert checkpoint_config["init"] == upgraded.to_dict()["init"]
+        before = files(out)
+        with pytest.raises(ValueError, match="fresh run"):
+            train.train(upgraded, resume=True, max_steps=2, **settings)
+        assert files(out) == before
+
+    def test_a_run_from_a_checkpoint_resumes_only_from_the_same_one(
+        self, tmp_path, pretrained_start
+    ):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root)
         config = load_config(self.scratch_config(tmp_path))
-        start = InitConfig("pretrained", "ckpt-accepted", str(checkpoint), REVISION)
+        start = pretrained_start
         config = replace(
             config,
             init=start,
@@ -343,7 +388,7 @@ class TestMain:
             assert files(out) == before
         final = train.train(config, resume=True, **settings)
 
-        recorded = {"mode": "pretrained", "checkpoint": str(checkpoint), "revision": REVISION}
+        recorded = {"mode": "pretrained", "checkpoint": start.checkpoint, "revision": REVISION}
         assert first["init"] == final["init"] == recorded
         assert torch.load(out / train.LAST_FILE, weights_only=False)["init"] == recorded
         assert (first["optimizer_steps"], final["optimizer_steps"]) == (1, 3)

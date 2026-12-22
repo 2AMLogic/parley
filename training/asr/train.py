@@ -18,11 +18,12 @@ import numpy as np
 import torch
 import transformers
 import yaml
+from safetensors import SafetensorError
 from torch.utils.data import DataLoader
 
 from training.asr import model as models
 from training.asr.batches import select, training_batches
-from training.asr.checkpoint import CONFIG_FILE, save_trained
+from training.asr.checkpoint import CONFIG_FILE, save_trained, weights_match
 from training.asr.config import Config, load_config
 from training.asr.corpus import SAMPLE_RATE, Utterance, list_stats, read_list
 from training.asr.data import UtteranceDataset, collate
@@ -95,17 +96,19 @@ def starting_weights(config: Config) -> dict:
 def _recorded_start(out: Path, saved: dict) -> dict | None:
     """The starting weights of a saved training state, or None when nothing records them.
 
-    A state written before it carried the record takes it from the checkpoint saved with it.
-    ``train-config.yml`` cannot stand in: every run rewrites it at its start, including a run
-    that stops before it saves a state.
+    For a legacy state, the checkpoint's config is evidence only if its model matches the state.
+    A fresh run can replace the checkpoint and stop before it replaces last.pt.
     """
     if "init" in saved:
         return saved["init"]
     try:
-        text = (out / "checkpoint" / CONFIG_FILE).read_text(encoding="utf-8")
+        directory = out / "checkpoint"
+        text = (directory / CONFIG_FILE).read_text(encoding="utf-8")
         init = yaml.safe_load(text)["init"]
+        if not weights_match(directory, saved["model"]):
+            return None
         return {key: init[key] for key in ("mode", "checkpoint", "revision")}
-    except (OSError, yaml.YAMLError, KeyError, TypeError):
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError, SafetensorError):
         return None
 
 
@@ -130,8 +133,8 @@ def resumable_state(out: Path, config: Config, device: torch.device) -> dict | N
         return saved
     if recorded is None:
         problem = (
-            f"{path} has no record of the weights it was trained from, so --resume cannot "
-            f"confirm they are {_described(wanted)}"
+            f"{path} has no record of its starting weights that can be verified against the "
+            f"saved checkpoint, so --resume cannot confirm they are {_described(wanted)}"
         )
     else:
         problem = (

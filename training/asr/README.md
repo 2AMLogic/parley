@@ -142,6 +142,11 @@ checkpoint or revision differs from what `last.pt` was trained from, the command
 changes anything in the run directory. That is the case for a run of `es-base.yml` made while the
 config still started from random weights: start a fresh run with another `--out`.
 
+Older `last.pt` files lack an initialization record. For these files, `--resume` uses the
+record in `checkpoint/config.yml` only after it verifies that every saved model tensor matches
+across the two checkpoints. If a fresh run replaced `checkpoint/` and stopped before replacing
+`last.pt`, use a different `--out` to start again.
+
 On a GPU the run uses bf16 where the card supports it and fp32 otherwise (`train.precision`).
 `--workers` sets how many processes load audio (default 2). On a CPU, `--cpu-threads` bounds the
 threads torch uses.
