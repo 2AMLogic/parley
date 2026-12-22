@@ -24,6 +24,9 @@ under an open licence that allows commercial use.
   accepts. Its first training runs have not been made yet, so it carries no results.
 - **Cue cards:** the role-play scenarios speakers act out, each speaker seeing only their own half. The format,
   the validator and the preview are in [`docs/cue-cards.md`](docs/cue-cards.md).
+- **Personal-data screening:** a text screen for phone numbers, email addresses, street addresses, ID-like numbers
+  and names not on the session's cue card, a private review of what it finds, and a release check that refuses an
+  unresolved session. The commands and the rules' limits are in [`docs/screening.md`](docs/screening.md).
 
 ## Licences
 

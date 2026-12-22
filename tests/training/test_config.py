@@ -9,7 +9,7 @@ from sources.register import load_register
 from tests.sources.support import ACCEPTED, PENDING, REJECTED, write_register
 from tests.training.support import CONFIG, REPO, install_register, merged, reads_of, write_config
 from training.mt.common import MtError
-from training.mt.config import load
+from training.mt.config import Config, load
 
 CONFIGS = REPO / "training" / "mt" / "configs"
 SMOKE = CONFIGS / "smoke-en-es.yml"
@@ -81,22 +81,18 @@ def test_load_reads_the_config_once(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("source", "file_line", "exact_line"),
+    ("source", "line"),
     [
-        (
-            REJECTED,
-            f"'{REJECTED}' is rejected in sources.yml: Non-commercial licence.",
-            f"'{REJECTED}' is rejected in sources.yml: Non-commercial licence.",
-        ),
+        (REJECTED, f"'{REJECTED}' is rejected in sources.yml: Non-commercial licence."),
         (
             PENDING,
             f"'{PENDING}' is pending in sources.yml, not accepted: it needs an operator ruling",
-            f"'{PENDING}' is pending in sources.yml: it needs an operator ruling",
         ),
+        ("not-a-source", "'not-a-source' is not listed in sources.yml"),
     ],
 )
-def test_the_refusal_names_the_place_and_status_of_each_source_it_refuses(
-    tmp_path: Path, source, file_line, exact_line
+def test_the_refusal_names_each_refused_source_once_with_its_place_and_status(
+    tmp_path: Path, source, line
 ):
     write_register(tmp_path)
     path = write_config(tmp_path, merged(CONFIG, sources=[ACCEPTED, source]))
@@ -104,9 +100,13 @@ def test_the_refusal_names_the_place_and_status_of_each_source_it_refuses(
     with pytest.raises(MtError) as refused:
         load(path)
 
-    assert str(refused.value) == (
-        f"{path} is refused by the licence gate:\n{path}: $.sources[1]: {file_line}\n{exact_line}"
+    assert (
+        str(refused.value)
+        == f"{path} is refused by the licence gate:\n{path}: $.sources[1]: {line}"
     )
+
+
+PADDED = "'sources' must list source ids without surrounding spaces, not ' europarl '"
 
 
 def test_a_padded_source_id_is_refused_though_the_file_gate_trims_it(tmp_path: Path):
@@ -114,8 +114,17 @@ def test_a_padded_source_id_is_refused_though_the_file_gate_trims_it(tmp_path: P
     path = write_config(tmp_path, merged(CONFIG, sources=[" europarl "]))
     assert check_file(path, load_register(tmp_path / "sources.yml")) == []
 
-    with pytest.raises(MtError, match="' europarl ' is not listed in sources.yml"):
+    with pytest.raises(MtError) as refused:
         load(path)
+
+    assert str(refused.value) == f"{path}: {PADDED}"
+
+
+def test_a_config_held_in_memory_refuses_a_padded_source_id_as_the_file_does():
+    with pytest.raises(MtError) as refused:
+        Config.from_dict(merged(CONFIG, sources=[" europarl "]))
+
+    assert str(refused.value) == f"the configuration: {PADDED}"
 
 
 @pytest.mark.parametrize(
