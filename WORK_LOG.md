@@ -12,6 +12,15 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #81**: chore: move screening lint into the shared Ruff job
+- **PR #80**: feat: add 8-bit and 4-bit weight quantization and a shared evaluation
+- **PR #78**: fix: derive the translation model's mask values from the tensor dtype
+- **PR #53**: fix: refuse one file for both tracks and partial stores in ingest
+- **PR #54**: feat: screen session text for personal data before release
+- **Issue #73** (closed): Lint screening in the one Ruff job and remove its second Ruff pin
+- **Issue #74** (closed): Translation training fails on a GPU: bf16 overflow in the attention mask
+- **Issue #52** (closed): Ingest accepts two paths to one track and partially stores a rejected pair
+- **Issue #14** (closed): Personal-data screening before release
 - **PR #68**: refactor: remove the translation loader's second source check
 - **PR #65**: fix: read utterance lists line by line to keep Unicode separators
 - **PR #66**: chore: lint every Python package in one pinned Ruff CI job
