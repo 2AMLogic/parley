@@ -14,6 +14,7 @@ import soundfile as sf
 from ingest import pipeline
 from ingest.pipeline import IngestError, ingest_session, main
 from schema.check import check_manifests, load_schema
+from schema.check import main as check_dataset
 from tests.ingest.support import (
     ACTIVE,
     LANGUAGES,
@@ -173,6 +174,7 @@ class TestExampleSession:
 
         assert checked.problems == []
         assert (checked.sessions, checked.speakers) == (1, 2)
+        assert check_dataset([str(release)]) == 0  # python -m schema.check <release>
 
 
 class TestAlignment:
