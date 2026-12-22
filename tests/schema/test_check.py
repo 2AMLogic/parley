@@ -1,5 +1,7 @@
 """The example passes; a speaker in two splits, and every other inconsistent record, is reported."""
 
+import shutil
+
 import pytest
 
 from schema.check import check_manifests, main
@@ -8,6 +10,7 @@ from tests.schema.support import (
     TWO_SPLITS,
     changed,
     example,
+    json_path,
     label,
     read,
     release,
@@ -91,6 +94,8 @@ class TestSpeakerInTwoSplits:
             f"split 'train' in {speaker_split(first, S0001)}",
             f"{label(second / SESSION)}: $.speakers[0]: {ASSIGNED}'dev' here "
             f"and to split 'train' in {speaker_split(first, S0001)}",
+            f"{label(second / SESSION)}: $.speakers: a 'dev' speaker and a 'train' speaker are in "
+            "one session, so one of them would be published in two splits",
         ]
 
     def test_a_speaker_record_and_a_session_that_disagree_are_reported(self, tmp_path):
@@ -104,22 +109,111 @@ class TestSpeakerInTwoSplits:
         ]
 
 
+class TestMixedPair:
+    """A train speaker paired with a dev speaker would put one of them in both published splits."""
+
+    MIXED = "a 'train' speaker and a 'dev' speaker are in one session"
+
+    def mixed(self, root):
+        """The two-split fixture, edited so that every declaration for S0001 says ``train``."""
+        shutil.copytree(TWO_SPLITS, root)
+        session = "sessions/SE0002.json"
+        write(root, session, changed(read(root / session), (("speakers", 0, "split"), "train")))
+        return root / MANIFEST
+
+    def test_it_is_reported_within_one_manifest(self, tmp_path):
+        root = tmp_path / "release"
+
+        problems = check_manifests([self.mixed(root)]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / 'sessions/SE0002.json')}: $.speakers: ")
+        assert self.MIXED in problems[0]
+
+    def test_it_is_reported_across_manifests(self, tmp_path):
+        first, second = tmp_path / "first", tmp_path / "second"
+        release(first)
+        mixed = self.mixed(second)
+        manifest = read(mixed)
+        write(second, MANIFEST, {**manifest, "items": manifest["items"][1:]})
+
+        problems = check_manifests([first / MANIFEST, mixed]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(second / 'sessions/SE0002.json')}: $.speakers: ")
+        assert self.MIXED in problems[0]
+
+
+class TestSpeakerRecord:
+    def test_a_record_under_another_name_is_reported(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        (root / S0001).rename(root / "speakers/other.json")
+
+        assert check_manifests([root / MANIFEST]).problems == [
+            f"{label(root / 'speakers/other.json')}: $.code: the record of speaker S0001 must be "
+            "named S0001.json"
+        ]
+
+    @pytest.mark.parametrize("producer", ["model:parley-asr@0.1.0", "human:S0002", "human:R0007"])
+    def test_a_record_not_produced_by_its_speaker_is_reported(self, tmp_path, producer):
+        root = tmp_path / "release"
+        release(root)
+        apply(root, [(S0001, (("provenance",), [producer]))])
+
+        assert check_manifests([root / MANIFEST]).problems == [
+            f"{label(root / S0001)}: $.provenance: the record of S0001 must be produced by "
+            "'human:S0001'"
+        ]
+
+
+class TestNonFiniteTimes:
+    @pytest.mark.parametrize("number", [float("nan"), float("inf")])
+    @pytest.mark.parametrize(
+        "path",
+        [("tracks", 0, "duration"), ("segments", 0, "start"), ("segments", 0, "end")],
+        ids=["duration", "start", "end"],
+    )
+    def test_it_is_reported(self, tmp_path, path, number):
+        root = tmp_path / "release"
+        release(root)
+        apply(root, [(SESSION, (path, number))])
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        where = f"{label(root / SESSION)}: {json_path(path)}: "
+        assert f"{where}{number} is not a finite number" in problems
+
+
 class TestOneInconsistency:
     @pytest.mark.parametrize(
         ("changes", "expected"),
         [
             pytest.param(
                 [(S0002, (("split",), "dev")), (SESSION, (("speakers", 1, "split"), "dev"))],
-                "{session}: $.split: split 'train' is less restrictive than speaker S0002's 'dev'",
-                id="a-session-sits-in-a-split-below-one-of-its-speakers",
+                "{session}: $.speakers: a 'train' speaker and a 'dev' speaker are in one session, "
+                "so one of them would be published in two splits",
+                id="a-session-pairs-speakers-of-different-splits",
             ),
             pytest.param(
                 [
                     (SESSION, (("split",), "test")),
                     (MANIFEST, ((*ITEM, "split"), "test")),
                 ],
-                "{session}: $.split: split 'test' is more restrictive than both speakers' 'train'",
-                id="a-session-sits-in-a-split-above-both-of-its-speakers",
+                "{session}: $.split: split 'test' is not the speakers' 'train'",
+                id="a-session-sits-in-another-split-than-its-speakers",
+            ),
+            pytest.param(
+                [
+                    (
+                        SESSION,
+                        (("tracks", 1, "audio"), "audio/SE0001//T0001.flac"),
+                        (("tracks", 1, "codec"), "flac"),
+                    )
+                ],
+                "{session}: $.tracks[1].audio: both tracks name the audio file "
+                "'audio/SE0001/T0001.flac'",
+                id="two-tracks-name-one-audio-file",
             ),
             pytest.param(
                 [

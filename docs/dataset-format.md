@@ -144,9 +144,9 @@ Anything a release offers carries a `licence`, and anything a person or a model 
 | Transcript, translation | Inherits the session's | Yes |
 | Speaker record | Yes | Yes |
 
-`licence` is an identifier such as `CC-BY-4.0`. Everything Parley has collected is released as `CC-BY-4.0`. An
-item may carry another licence only if it is one the licence rule in `CLAUDE.md` accepts, and its session record
-and manifest item must name the same one.
+`licence` is one of `CC-BY-4.0`, `CC0-1.0`, `Apache-2.0`, `MIT`, `BSD-2-Clause` or `BSD-3-Clause`, the licences
+the rule in `CLAUDE.md` accepts; the schemas reject any other. Everything Parley has collected is released as
+`CC-BY-4.0`. A session record and its manifest item must name the same licence.
 
 `provenance` is a list with at least one entry. Each entry names one producer:
 
@@ -171,19 +171,21 @@ consumer that needs checked text looks at each text's own `review.status`.
 speaker's split is written in two places that must agree: the speaker's record, and every session the speaker
 is in. A manifest item's `split` is the split of its session, and must match the session record.
 
-A session's `split` is the more restrictive of its two speakers' splits, with `test` the most restrictive and
-`train` the least. So a session between a `train` speaker and a `test` speaker is released in `test`, both of
-its tracks included. Nothing from a `dev` or `test` speaker ever reaches `train`, which is the guarantee the
-held-out test protocol (#11) relies on. The cost is that the `train` speaker's half of that one conversation is
-held out with it.
+Splits are speaker-disjoint as published: all of a speaker's sessions are in that speaker's split. So both
+speakers of a session have the same split, and it is the session's `split`. No voice is ever on both sides of an
+evaluation, which is the guarantee the held-out test protocol (#11) relies on.
+
+A session between speakers of different splits is **left out of the release**. Releasing it whole in either split
+would publish one of its speakers in two splits, and releasing the two tracks apart would break the
+conversation. Pair speakers of the same split when recording. A left-out session can enter a later release only
+if splits are reassigned so that its two speakers match, before either has been published in another split.
 
 A consumer takes a split by taking whole sessions whose `split` is that split, and never by taking segments or
-tracks on their own. Pairing two speakers for a session should put two speakers of the same split together
-wherever it can, which keeps held-out conversations rare.
+tracks on their own.
 
 The dataset check fails as soon as one speaker code is assigned to two different splits anywhere in what it was
 given: across the sessions of one manifest, or across several manifests checked together. It also fails when a
-session's `split` is not the more restrictive of its speakers'.
+session's two speakers have different splits, or its `split` is not theirs.
 [`schema/fixtures/speaker-in-two-splits/`](../schema/fixtures/speaker-in-two-splits/) is a release where every
 record is well formed on its own and one speaker is `train` in one session and `dev` in another; the check
 reports exactly that.
@@ -226,7 +228,8 @@ key in a JSON file is an error rather than a silent overwrite.
 A record that is not JSON or has a repeated key; a missing or extra field; an identifier of the wrong shape; a
 split or language that is not one of the allowed values; a session without exactly two speakers or exactly two
 tracks; audio that is not FLAC or WAV, below 16 kHz, or not mono; a `provenance` entry that is not a person or
-a Parley model; a reviewed text without a reviewer; and an unreviewed text that names one.
+a Parley model; a licence outside the accepted list; a time or duration that is not a finite number
+(`NaN` or infinity); a reviewed text without a reviewer; and an unreviewed text that names one.
 
 ### What the dataset check adds
 
@@ -234,7 +237,9 @@ A schema sees one record at a time. The check reads them together and fails on:
 
 - a speaker assigned to two splits, in any of the three places the split is written;
 - a session whose two speakers are the same, or whose tracks do not cover each speaker exactly once;
-- a session in a split other than the more restrictive of its speakers';
+- a session whose speakers have different splits, or whose `split` is not theirs;
+- a session whose two tracks name the same audio file;
+- a speaker record not named `<code>.json`, or whose `provenance` is not exactly its own speaker;
 - a session, or a track, whose `provenance` is not exactly its speakers;
 - a speaker with no record in `speakers/`;
 - a segment that names a track the session does not have, or a speaker who is not on that track;

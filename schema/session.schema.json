@@ -16,7 +16,7 @@
       "$ref": "common.schema.json#/$defs/date"
     },
     "split": {
-      "description": "The split the whole session belongs to: the most restrictive of its two speakers' splits.",
+      "description": "The split the whole session belongs to: the split of both its speakers.",
       "$ref": "common.schema.json#/$defs/split"
     },
     "speakers": {

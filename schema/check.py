@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -66,7 +67,21 @@ def validate(document: Any, kind: str) -> list[str]:
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}; choose one of {', '.join(KINDS)}")
     errors = _validators()[kind].iter_errors(document)
-    return sorted(f"{error.json_path}: {error.message}" for error in errors)
+    problems = [f"{error.json_path}: {error.message}" for error in errors]
+    problems.extend(_non_finite(document))
+    return sorted(problems)
+
+
+def _non_finite(value: Any, where: str = "$") -> Iterator[str]:
+    """Every NaN or infinity in ``value``. Python reads them, but they are not JSON numbers."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _non_finite(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _non_finite(item, f"{where}[{index}]")
+    elif isinstance(value, float) and not math.isfinite(value):
+        yield f"{where}: {value} is not a finite number"
 
 
 def _label(path: Path) -> str:
@@ -109,22 +124,26 @@ def _check_session(
     if codes[0] == codes[1]:
         problems.append(f"{label}: $.speakers: the two speakers are not distinct")
 
-    strictest = max(speakers, key=lambda speaker: SPLITS.index(speaker["split"]))
-    rank = SPLITS.index(session["split"])
-    if rank < SPLITS.index(strictest["split"]):
+    if speakers[0]["split"] != speakers[1]["split"]:
         problems.append(
-            f"{label}: $.split: split {session['split']!r} is less restrictive than "
-            f"speaker {strictest['code']}'s {strictest['split']!r}"
+            f"{label}: $.speakers: a {speakers[0]['split']!r} speaker and a "
+            f"{speakers[1]['split']!r} speaker are in one session, so one of them would be "
+            "published in two splits"
         )
-    elif rank > SPLITS.index(strictest["split"]):
+    elif session["split"] != speakers[0]["split"]:
         problems.append(
-            f"{label}: $.split: split {session['split']!r} is more restrictive than both speakers' "
-            f"{strictest['split']!r}"
+            f"{label}: $.split: split {session['split']!r} is not the speakers' "
+            f"{speakers[0]['split']!r}"
         )
 
     tracks = {track["id"]: track for track in session["tracks"]}
     if sorted(track["speaker"] for track in tracks.values()) != sorted(codes):
         problems.append(f"{label}: $.tracks: the tracks do not have one track per speaker")
+    first, second = (PurePosixPath(track["audio"]) for track in session["tracks"])
+    if first == second:
+        problems.append(
+            f"{label}: $.tracks[1].audio: both tracks name the audio file {str(first)!r}"
+        )
     for index, track in enumerate(session["tracks"]):
         if track["provenance"] != [f"human:{track['speaker']}"]:
             problems.append(
@@ -224,6 +243,17 @@ def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
             if errors:
                 continue
             result.speakers += 1
+            code = record["code"]
+            if path.name != f"{code}.json":
+                result.problems.append(
+                    f"{_label(path)}: $.code: the record of speaker {code} must be named "
+                    f"{code}.json"
+                )
+            if record["provenance"] != [f"human:{code}"]:
+                result.problems.append(
+                    f"{_label(path)}: $.provenance: the record of {code} must be produced by "
+                    f"'human:{code}'"
+                )
             assign(record["code"], record["split"], f"{_label(path)}: $.split")
 
         listed: set[str] = set()
