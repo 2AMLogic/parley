@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T00:58:44Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T05:15:40Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,22 +18,21 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#3**: Source licence register with a CI check
+- **#2**: Data model and on-disk dataset format
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#1**: Decision: site stack, hosting and audio storage
 - **#2**: Data model and on-disk dataset format
+- **#4**: Scenario cue cards: format and tooling
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
 - **#2**: Data model and on-disk dataset format
-- **#3**: Source licence register with a CI check
-- **#12**: Bootstrap English-Spanish translation model
+- **#33**: An empty encoded dev split records a false best dev loss of 0.0
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -45,15 +44,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#1**: Decision: site stack, hosting and audio storage
-- **#20**: Recruit and pay contributors through Prolific
+- **#8**: Bootstrap speech recognition models (English, Spanish) from accepted sources
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#19**: docs: add stack decision record for the contribution site
-- **#22**: feat: add Prolific researcher API client and pairing proposal
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -66,10 +63,12 @@ _None._
 Issues carrying `loom:curated`.
 
 - **#2**: Data model and on-disk dataset format *(curated)*
+- **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
+- **#33**: An empty encoded dev split records a false best dev loss of 0.0 *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#34**: Remove duplicate parsing from translation licence checks *(hermit)*
 
 ## Epics
 
@@ -82,12 +81,12 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
-| In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 10 |
-| PRs awaiting review | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
+| In Progress (`loom:building`) | 1 |
+| Held, no other bucket | 12 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 1 |
-| Architect / Hermit proposals | 0 |
+| Curated | 3 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
