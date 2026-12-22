@@ -30,6 +30,7 @@ MISSING = [
 
 SEGMENT = ("segments", 0)
 SPEAKERS = example("sessions/SE0001.json")["speakers"]
+TRACKS = example("sessions/SE0001.json")["tracks"]
 REJECTED = [
     (
         "a speaker record carries a name",
@@ -51,6 +52,8 @@ REJECTED = [
         "Additional properties are not",
     ),
     ("a session date is not a date", "session", (), "date", "01/02/2026", "is not a 'date'"),
+    ("a session date is not a real day", "session", (), "date", "2026-02-30", "is not a 'date'"),
+    ("a session has one track", "session", (), "tracks", TRACKS[:1], "is too short"),
     ("a session has one speaker", "session", (), "speakers", SPEAKERS[:1], "is too short"),
     (
         "a session has three speakers",

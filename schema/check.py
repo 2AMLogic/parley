@@ -110,13 +110,13 @@ def _check_session(
         problems.append(f"{label}: $.speakers: the two speakers are not distinct")
 
     strictest = max(speakers, key=lambda speaker: SPLITS.index(speaker["split"]))
-    where = SPLITS.index(session["split"])
-    if where < SPLITS.index(strictest["split"]):
+    rank = SPLITS.index(session["split"])
+    if rank < SPLITS.index(strictest["split"]):
         problems.append(
             f"{label}: $.split: split {session['split']!r} is less restrictive than "
             f"speaker {strictest['code']}'s {strictest['split']!r}"
         )
-    elif where > SPLITS.index(strictest["split"]):
+    elif rank > SPLITS.index(strictest["split"]):
         problems.append(
             f"{label}: $.split: split {session['split']!r} is more restrictive than both speakers' "
             f"{strictest['split']!r}"

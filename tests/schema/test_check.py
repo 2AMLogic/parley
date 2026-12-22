@@ -115,6 +115,14 @@ class TestOneInconsistency:
             ),
             pytest.param(
                 [
+                    (SESSION, (("split",), "test")),
+                    (MANIFEST, ((*ITEM, "split"), "test")),
+                ],
+                "{session}: $.split: split 'test' is more restrictive than both speakers' 'train'",
+                id="a-session-sits-in-a-split-above-both-of-its-speakers",
+            ),
+            pytest.param(
+                [
                     (
                         SESSION,
                         (("speakers", 1, "code"), "S0001"),
@@ -290,6 +298,16 @@ class TestBrokenFiles:
         root = tmp_path / "release"
         release(root)
         (root / SESSION).write_text("{not json", encoding="utf-8")
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / SESSION)}: not valid JSON: ")
+
+    def test_a_repeated_key_is_reported(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        (root / SESSION).write_text('{"schema_version": 1, "schema_version": 1}', encoding="utf-8")
 
         problems = check_manifests([root / MANIFEST]).problems
 
