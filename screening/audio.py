@@ -7,13 +7,14 @@ from the start of the track it belongs to: the two tracks of a session do not sh
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from screening.state import DROPPED, MASKED, SessionState
+from screening.state import MASKED, Partner, SessionState
 
 Span = tuple[float, float]
 Spans = tuple[list[Span], list[Span]]
@@ -78,20 +79,36 @@ def sample_span(start: float, end: float, sample_rate: int) -> tuple[int, int]:
     return sample(start, sample_rate), sample(end, sample_rate, up=True)
 
 
+def _selected(record: dict, state: SessionState) -> Iterator[tuple[str, str, Span, Partner | None]]:
+    """``(key, track, interval, partner)`` of every span a mask or a drop takes out of the audio.
+
+    The key is the segment id for a decision on a segment of the record, and the id of the held
+    decision for one a reviewer settled as a mask.
+    """
+    for segment in record["segments"]:
+        if state.decision(segment["id"]):
+            own = (segment["start"], segment["end"])
+            yield segment["id"], segment["track"], own, state.partners.get(segment["id"])
+    for hold in state.holds:
+        if hold.disposition == MASKED and hold.place:
+            yield hold.id, hold.place.track, (hold.place.start, hold.place.end), hold.partner
+
+
 def interval_problems(originals: Path, record: dict, state: SessionState) -> dict[str, str]:
-    """Check each selected interval against the frames actually available on its own track."""
-    selected = {f.segment for f in state.flags if f.disposition in (MASKED, DROPPED)}
+    """Check each selected interval against the frames actually available on its own track.
+
+    The problems are keyed by segment id, or by the id of a held decision.
+    """
     lengths = {}
     problems = {}
-    for segment in record["segments"]:
-        sid = segment["id"]
-        if sid not in selected:
+    tracks = {track["id"] for track in record["tracks"]}
+    for key, own_track, own, partner in _selected(record, state):
+        if own_track not in tracks:
+            problems[key] = f"{own_track} is not a track of the session"
             continue
-        own = (segment["start"], segment["end"])
-        partner = state.partners.get(sid)
         other = partner.span(*own) if partner else None
         for track in record["tracks"]:
-            span = own if track["id"] == segment["track"] else other
+            span = own if track["id"] == own_track else other
             if span is None:
                 continue
             path = originals / track["audio"]
@@ -100,7 +117,7 @@ def interval_problems(originals: Path, record: dict, state: SessionState) -> dic
                     info = sf.info(str(path))
                     lengths[path] = (info.frames, info.samplerate)
             except sf.LibsndfileError as error:
-                problems[sid] = f"{path}: {error}"
+                problems[key] = f"{path}: {error}"
                 break
             frames, rate = lengths[path]
             start, end = span
@@ -108,7 +125,7 @@ def interval_problems(originals: Path, record: dict, state: SessionState) -> dic
                 first, last = sample_span(start, end, rate)
                 if first < last <= frames:
                     continue
-            problems[sid] = (
+            problems[key] = (
                 f"{track['audio']}: interval {start}–{end} is outside the recorded audio "
                 "or covers no samples"
             )
@@ -117,11 +134,19 @@ def interval_problems(originals: Path, record: dict, state: SessionState) -> dic
 
 
 def _cut_spans(cuts: Sequence[Span], sample_rate: int, length: int) -> list[tuple[int, int]]:
-    spans = sorted(
+    """The sample spans the cuts remove, in order, with any that touch or overlap made one."""
+    spans: list[tuple[int, int]] = []
+    for a, b in sorted(
         (min(a, length), min(b, length))
         for a, b in (sample_span(s, e, sample_rate) for s, e in cuts)
-    )
-    return [(a, b) for a, b in spans if b > a]
+    ):
+        if b <= a:
+            continue
+        if spans and a <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], b))
+        else:
+            spans.append((a, b))
+    return spans
 
 
 def _silenced(
@@ -141,9 +166,21 @@ def cut_samples(cuts: Sequence[Span], sample_rate: int, length: int) -> list[tup
     return _cut_spans(cuts, sample_rate, length)
 
 
-def removed_before(cut_spans: Sequence[tuple[int, int]], position: int) -> int:
-    """How many samples the cuts that end at or before ``position`` remove."""
-    return sum(b - a for a, b in cut_spans if b <= position)
+def moved(
+    seconds: float, cut_spans: Sequence[tuple[int, int]], sample_rate: int, length: int
+) -> float:
+    """Where the time ``seconds`` falls once ``cut_spans`` are out of a track of ``length`` samples.
+
+    The time is carried to its place among the samples that remain, then written in whole
+    milliseconds, rounded down so that it never points past the audio. A time inside a cut lands
+    on the cut, and one past the last whole sample lands on it. The same rule serves a start, an
+    end and a duration, so a boundary two segments share stays one time and no later time comes
+    out earlier than one before it. The arithmetic is exact, so a rate with a fraction of a sample
+    to the millisecond rounds the same way.
+    """
+    position = min(Fraction(str(seconds)) * sample_rate, length)
+    kept = position - sum(max(min(position, b) - a, 0) for a, b in cut_spans)
+    return math.floor(kept * 1000 / sample_rate) / 1000
 
 
 def render(

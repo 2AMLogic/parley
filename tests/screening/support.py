@@ -260,21 +260,35 @@ def resolve(state, disposition, flags=None, partner=None, by=REVIEWER, at=STAMP)
         flag.disposition, flag.by, flag.at = disposition, by, at
     if partner is not None:
         for segment in {flag.segment for flag in flags}:
-            mode = (
-                NO_PICKUP_MODE
-                if partner == NO_PICKUP_MODE
-                else OFFSET_MODE
-                if isinstance(partner, (int, float))
-                else INTERVAL_MODE
-            )
-            state.partners[segment] = Partner(
-                mode,
-                by,
-                at,
-                offset=float(partner) if mode == OFFSET_MODE else 0.0,
-                start=partner[0] if mode == INTERVAL_MODE else 0.0,
-                end=partner[1] if mode == INTERVAL_MODE else 0.0,
-            )
+            state.partners[segment] = other_track(partner, by, at)
+    return state
+
+
+def other_track(partner, by=REVIEWER, at=STAMP):
+    """A ``Partner`` from ``NO_PICKUP``, an offset in seconds, or a verified ``(start, end)``."""
+    mode = (
+        NO_PICKUP_MODE
+        if partner == NO_PICKUP_MODE
+        else OFFSET_MODE
+        if isinstance(partner, (int, float))
+        else INTERVAL_MODE
+    )
+    return Partner(
+        mode,
+        by,
+        at,
+        offset=float(partner) if mode == OFFSET_MODE else 0.0,
+        start=partner[0] if mode == INTERVAL_MODE else 0.0,
+        end=partner[1] if mode == INTERVAL_MODE else 0.0,
+    )
+
+
+def settle(state, disposition, partner=None, by=REVIEWER, at=STAMP):
+    """Record a reviewer's ``disposition`` on every held decision of ``state``; return ``state``."""
+    for hold in state.holds:
+        hold.disposition, hold.by, hold.at = disposition, by, at
+        if partner is not None:
+            hold.partner = other_track(partner, by, at)
     return state
 
 

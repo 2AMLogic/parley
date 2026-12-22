@@ -18,6 +18,8 @@ from screening.state import (
     DISPOSITIONS,
     DROPPED,
     EXCLUDED,
+    HOLD_DISPOSITIONS,
+    HOLD_ID,
     INTERVAL,
     MASKED,
     NO_PICKUP,
@@ -37,7 +39,10 @@ from screening.state import (
     to_json,
 )
 
-FLAG_ID_HELP = "a flag id as list prints it: SE0001/SG0001/transcript#0"
+FLAG_ID_HELP = (
+    "a flag id as list prints it, SE0001/SG0001/transcript#0, or a held decision, "
+    "SE0001/SG0001/audio#0"
+)
 
 
 def _count(count: int, noun: str) -> str:
@@ -115,20 +120,27 @@ def _list(args: argparse.Namespace) -> int:
             lines.append(f"{sid}: {problem}")
             continue
         intervals = None
-        if sid in records and state.partners and not state.excluded:
+        if sid in records and (state.partners or state.holds) and not state.excluded:
             from screening.audio import interval_problems
 
             intervals = interval_problems(args.originals, records[sid], state)
         unresolved = {flag.id: why for flag, why in state.unresolved(intervals)}
+        outstanding = {hold.id: why for hold, why in state.outstanding(intervals)}
         if state.excluded:
             lines.append(f"{sid}  excluded by {state.excluded.by} at {state.excluded.at}")
         elif state.fill is None:
             lines.append(f"{sid}  PENDING: names were not screened: {state.fill_problem}")
         else:
+            held = f", {_count(len(outstanding), 'unsettled held decision')}" if state.holds else ""
             lines.append(
                 f"{sid}  screened {state.screened_at}  {_count(len(state.flags), 'flag')}, "
-                f"{_count(len(unresolved), 'unresolved flag')}"
+                f"{_count(len(unresolved), 'unresolved flag')}{held}"
             )
+        if sid in records and not state.excluded:
+            lines += [
+                f"  {sid}/{segment}: {why}; screen it again"
+                for segment, why in state.moved(records[sid]).items()
+            ]
         for flag in state.flags:
             reason = unresolved.get(flag.id)
             if args.open and reason is None:
@@ -139,14 +151,38 @@ def _list(args: argparse.Namespace) -> int:
                 f"  {flag.id}  {flag.category:<9} {status:<9} "
                 f"{_shown(flag, records.get(sid), state)}{note}"
             )
+        for hold in state.holds:
+            reason = outstanding.get(hold.id)
+            if args.open and reason is None:
+                continue
+            status = hold.disposition or ("open" if reason else "covered")
+            note = f"  [{reason}]" if reason and hold.disposition else ""
+            lines.append(f"  {hold.id}  {'audio':<9} {status:<9} {hold}{note}")
     print("\n".join(lines))
     return 0
 
 
+def _partner(args: argparse.Namespace, stamp: str) -> Partner | str:
+    """What the reviewer said of the other track, or why it cannot be recorded."""
+    if args.partner == NO_PICKUP:
+        return Partner(NO_PICKUP, args.reviewer, stamp)
+    if isinstance(args.partner, float):
+        if not math.isfinite(args.partner):
+            return f"{args.flag}: the offset must be finite"
+        return Partner(OFFSET, args.reviewer, stamp, offset=args.partner)
+    start, end = args.partner
+    if not (0 <= start < end and math.isfinite(end)):
+        return f"{args.flag}: the interval's end must come after its start"
+    return Partner(INTERVAL, args.reviewer, stamp, start=start, end=end)
+
+
 def _resolve(args: argparse.Namespace) -> int:
+    held = HOLD_ID.match(args.flag)
     if args.disposition == EXCLUDED and re.fullmatch(r"SE[0-9]{4}", args.flag):
         session = args.flag
         segment = None
+    elif held:
+        session, segment = held[1], held[2]
     else:
         try:
             session, segment, _, _ = parse_flag_id(args.flag)
@@ -159,37 +195,52 @@ def _resolve(args: argparse.Namespace) -> int:
     except StateError as error:
         return _report([str(error)], "")
     flag = next((f for f in state.flags if f.id == args.flag), None)
-    if segment is not None and flag is None:
+    hold = next((h for h in state.holds if h.id == args.flag), None)
+    if segment is not None and flag is None and hold is None:
         return _report([f"{args.flag}: no such flag in {path}"], "")
     if args.partner is not None and args.disposition not in (MASKED, DROPPED):
         return _report([f"{args.flag}: the other track matters only for a mask or a drop"], "")
+    if hold is not None and args.disposition not in HOLD_DISPOSITIONS:
+        return _report(
+            [
+                f"{args.flag}: its segment is not where the decision was made, so the speech "
+                "can be silenced but not cut; settle it as masked, cleared or excluded"
+            ],
+            "",
+        )
+    if hold is not None and args.disposition == MASKED and hold.place is None:
+        return _report(
+            [
+                f"{args.flag}: no interval was recorded for it, so there is nothing to silence; "
+                "clear it once the speech is dealt with, or exclude the recording"
+            ],
+            "",
+        )
     stamp = now()
     if args.partner is not None:
-        if args.partner == NO_PICKUP:
-            state.partners[segment] = Partner(NO_PICKUP, args.reviewer, stamp)
-        elif isinstance(args.partner, float):
-            if not math.isfinite(args.partner):
-                return _report([f"{args.flag}: the offset must be finite"], "")
-            state.partners[segment] = Partner(OFFSET, args.reviewer, stamp, offset=args.partner)
+        partner = _partner(args, stamp)
+        if isinstance(partner, str):
+            return _report([partner], "")
+        if hold is not None:
+            hold.partner = partner
         else:
-            start, end = args.partner
-            if not (0 <= start < end and math.isfinite(end)):
-                return _report([f"{args.flag}: the interval's end must come after its start"], "")
-            state.partners[segment] = Partner(INTERVAL, args.reviewer, stamp, start=start, end=end)
+            state.partners[segment] = partner
     if args.disposition == EXCLUDED and not state.excluded:
         state.exclusion = Exclusion(args.reviewer, stamp)
-    if flag is not None:
-        flag.disposition, flag.by, flag.at = args.disposition, args.reviewer, stamp
+    for decided in (flag, hold):
+        if decided is not None:
+            decided.disposition, decided.by, decided.at = args.disposition, args.reviewer, stamp
     save_state(state, path)
     print(f"OK: {args.flag} {args.disposition} by {args.reviewer}")
-    if args.disposition in (MASKED, DROPPED) and segment not in state.partners:
+    partner = hold.partner if hold is not None else state.partners.get(segment)
+    if args.disposition in (MASKED, DROPPED) and partner is None:
         print(
             "note: where the speech sits on the other track is not established, so the flag stays "
             "unresolved; resolve it again with --partner-none, --partner-offset or "
             "--partner-interval",
             file=sys.stderr,
         )
-    elif args.disposition in (MASKED, DROPPED) and state.partners[segment].mode != NO_PICKUP:
+    elif args.disposition in (MASKED, DROPPED) and partner.mode != NO_PICKUP:
         print(
             "The interval must fit the recorded audio. Verify with list --open --originals "
             "or apply.",
@@ -254,10 +305,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--originals", type=Path, help="the release directory, to show each flag's text"
     )
     lister.add_argument("--session", action="append", help="list only this session; repeatable")
-    lister.add_argument("--open", action="store_true", help="list only unresolved flags")
+    lister.add_argument(
+        "--open",
+        action="store_true",
+        help="list only unresolved flags and unsettled held decisions",
+    )
     lister.add_argument("--json", action="store_true", help="print the review records as JSON")
 
-    resolve = commands.add_parser("resolve", help="record a reviewer's decision on one flag")
+    resolve = commands.add_parser(
+        "resolve", help="record a reviewer's decision on one flag or one held decision"
+    )
     resolve.add_argument("flag", help=FLAG_ID_HELP + ", or a session id to exclude the recording")
     resolve.add_argument(
         "--as", dest="disposition", choices=DISPOSITIONS, required=True, help="the decision"

@@ -1,8 +1,12 @@
 """The release check: nothing passes unscreened, unresolved, edited since screening or unapplied."""
 
+import shutil
+
+import numpy as np
 import pytest
 import soundfile as sf
 
+from schema.check import check_manifests
 from screening.apply import apply_release
 from screening.release import check_release
 from screening.screen import screen_session
@@ -26,9 +30,16 @@ from tests.screening.support import (
     read_json,
     resolve,
     session,
+    settle,
     write_fills,
     write_json,
     write_release,
+)
+
+NO_SESSION = "candidate: lists no session; a release needs at least one"
+HELD = (
+    "SE0001/SG0001/audio#0: a mask of T0001 0.5–2.5 is no longer carried by a flag; settle it "
+    "as masked or cleared"
 )
 
 
@@ -78,7 +89,7 @@ class TestPasses:
 
         previous = load_state(tmp_path / "state" / "SE0001.json")
         save_state(screen_session(edited, kept(), previous), tmp_path / "state" / "SE0001.json")
-        assert field_problems(check(tmp_path)) == {"open flag (phone)"}
+        assert field_problems(check(tmp_path)) == {"open flag (phone)", HELD.split(": ", 1)[1]}
 
         save_state(
             resolve(load_state(tmp_path / "state" / "SE0001.json"), MASKED, partner=NO_PICKUP),
@@ -222,7 +233,7 @@ class TestCandidateMustShowIt:
         write_fills(tmp_path, {"SE0001": kept()})
         record = session()
         _, _, candidate, _ = build(tmp_path, record, decide=lambda state: resolve(state, EXCLUDED))
-        assert check(tmp_path) == []
+        assert check(tmp_path) == [NO_SESSION]
 
         write_json(candidate / "sessions" / "SE0001.json", record)
         manifest = read_json(candidate / "manifest.json")
@@ -366,7 +377,241 @@ def test_dropping_the_last_segment_reports_no_publishable_session(tmp_path):
         session(specs=DEFAULT_SEGMENTS[:1]),
         decide=lambda s: resolve(s, DROPPED, partner=PICKUP),
     )
-    assert problems == ["SE0001: dropping every segment leaves no publishable session"]
+    nothing = "SE0001: dropping every segment leaves no publishable session"
+    assert problems == [
+        nothing,
+        f"{candidate}: no session is left to publish; a release needs at least one",
+    ]
     assert not (candidate / "sessions/SE0001.json").exists()
     assert not (candidate / "audio").exists()
-    assert check_release(candidate, originals, states) == problems
+    assert check_release(candidate, originals, states) == [NO_SESSION, nothing]
+
+
+def rebuilt(tmp_path, name):
+    """Apply and check a fresh copy named ``name``; the problems of each."""
+    originals, states, candidate = (tmp_path / part for part in ("originals", "state", name))
+    return apply_release(originals, states, candidate), check_release(candidate, originals, states)
+
+
+def rescreened(tmp_path, edited):
+    """Screen ``edited``, already written over the session record, on top of its review record."""
+    path = tmp_path / "state" / "SE0001.json"
+    return save_state(screen_session(edited, kept(), load_state(path)), path)
+
+
+def silent(tmp_path, name, track, interval):
+    """Whether ``interval`` of ``track`` is silent in the copy ``name``, and loud as recorded."""
+    out, rate = read_audio(tmp_path / name / "audio" / "SE0001" / track)
+    orig, _ = read_audio(tmp_path / "originals" / "audio" / "SE0001" / track)
+    first, last = int(interval[0] * rate), int(interval[1] * rate)
+    assert np.count_nonzero(orig[first:last])
+    return not np.count_nonzero(out[first:last])
+
+
+class TestEditedAfterADecision:
+    """The recording keeps the speech a reviewer masked, whatever is done to the record."""
+
+    MOVES = {
+        "removed": lambda r: changed(r, (("segments",), r["segments"][1:])),
+        "retimed": lambda r: changed(
+            r, (("segments", 0, "start"), 2.6), (("segments", 0, "end"), 3.4)
+        ),
+        "on the other track": lambda r: changed(
+            r, (("segments", 0, "track"), "T0002"), (("segments", 0, "speaker"), "S0002")
+        ),
+    }
+
+    def edited(self, tmp_path, move):
+        record = session()
+        originals, _, _, problems = build(
+            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
+        )
+        assert problems == [] and check(tmp_path, fills=False) == []
+        edited = self.MOVES[move](record)
+        write_json(originals / "sessions" / "SE0001.json", edited)
+        return edited
+
+    @pytest.mark.parametrize("move", MOVES)
+    def test_a_segment_that_is_not_where_it_was_screened_blocks_until_screened_again(
+        self, tmp_path, move
+    ):
+        self.edited(tmp_path, move)
+        what = "removed" if move == "removed" else "moved"
+        stale = f"SE0001/SG0001: {what} since screening; screen it again"
+
+        applied, checked = rebuilt(tmp_path, "stale")
+
+        assert stale in applied and stale in checked
+        assert not (tmp_path / "stale" / "audio").exists()
+        assert stale in check(tmp_path, fills=False)
+
+    @pytest.mark.parametrize("move", MOVES)
+    def test_a_screen_holds_the_mask_and_the_release_waits_for_a_reviewer(self, tmp_path, move):
+        rescreened(tmp_path, self.edited(tmp_path, move))
+
+        applied, checked = rebuilt(tmp_path, "held")
+
+        assert HELD in applied and HELD in checked
+        assert not (tmp_path / "held" / "audio").exists()
+
+    @pytest.mark.parametrize("move", MOVES)
+    def test_a_mask_at_the_new_place_does_not_settle_the_speech_at_the_old_one(
+        self, tmp_path, move
+    ):
+        path = rescreened(tmp_path, self.edited(tmp_path, move))
+        save_state(resolve(load_state(path), MASKED, partner=NO_PICKUP), path)
+
+        applied, checked = rebuilt(tmp_path, "held")
+
+        assert HELD in applied and HELD in checked
+
+    @pytest.mark.parametrize("move", MOVES)
+    def test_settled_as_a_mask_the_speech_is_silent_and_the_copy_passes(self, tmp_path, move):
+        path = rescreened(tmp_path, self.edited(tmp_path, move))
+        state = resolve(load_state(path), CLEARED)
+        save_state(settle(state, MASKED), path)
+
+        assert rebuilt(tmp_path, "settled") == ([], [])
+
+        assert silent(tmp_path, "settled", "T0001.flac", (0.5, 2.5))
+        assert silent(tmp_path, "settled", "T0002.wav", (0.5 + PICKUP, 2.5 + PICKUP))
+        assert check_manifests([tmp_path / "settled" / "manifest.json"]).problems == []
+        shutil.copyfile(
+            tmp_path / "originals" / "audio" / "SE0001" / "T0001.flac",
+            tmp_path / "settled" / "audio" / "SE0001" / "T0001.flac",
+        )
+        assert check_release(tmp_path / "settled", tmp_path / "originals", tmp_path / "state") == [
+            "candidate/audio/SE0001/T0001.flac: differs from the screened audio"
+        ]
+
+    def test_cleared_by_a_reviewer_the_copy_passes_with_the_audio_as_recorded(self, tmp_path):
+        path = rescreened(tmp_path, self.edited(tmp_path, "removed"))
+        save_state(settle(load_state(path), CLEARED), path)
+
+        assert rebuilt(tmp_path, "cleared") == ([], [])
+
+        assert not silent(tmp_path, "cleared", "T0001.flac", (0.5, 2.5))
+
+    def test_a_mask_settled_without_the_other_track_stays_unresolved(self, tmp_path):
+        record = session()
+        originals, _, _, _ = build(tmp_path, record, decide=lambda state: resolve(state, MASKED))
+        edited = self.MOVES["removed"](record)
+        write_json(originals / "sessions" / "SE0001.json", edited)
+        path = rescreened(tmp_path, edited)
+        save_state(settle(load_state(path), MASKED), path)
+        unknown = (
+            "SE0001/SG0001/audio#0: masked, but where the speech sits on the other track is unknown"
+        )
+
+        applied, checked = rebuilt(tmp_path, "unknown")
+        assert unknown in applied and unknown in checked
+
+        save_state(settle(load_state(path), MASKED, partner=(7, 8)), path)
+        applied, checked = rebuilt(tmp_path, "outside")
+        outside = [why for why in checked if "outside the recorded audio" in why]
+        assert len(outside) == 1 and outside[0].startswith("SE0001/SG0001/audio#0: ")
+        assert outside[0] in applied
+
+    def test_an_edit_that_takes_the_match_out_of_the_text_does_not_take_out_the_mask(
+        self, tmp_path
+    ):
+        record = session()
+        originals, _, _, _ = build(
+            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
+        )
+        edited = changed(
+            record,
+            (("segments", 0, "transcript", "text"), "Hi, I'm Ethan Salazar. Call me."),
+            (("segments", 0, "translation", "text"), "Hola, soy Ethan Salazar. Llámame."),
+        )
+        write_json(originals / "sessions" / "SE0001.json", edited)
+        path = rescreened(tmp_path, edited)
+        assert load_state(path).flags == []
+
+        applied, checked = rebuilt(tmp_path, "held")
+        assert HELD in applied and checked == [NO_SESSION, HELD]
+
+        save_state(settle(load_state(path), MASKED), path)
+        assert rebuilt(tmp_path, "settled") == ([], [])
+        assert silent(tmp_path, "settled", "T0001.flac", (0.5, 2.5))
+
+    def test_a_wider_segment_masked_again_covers_the_speech(self, tmp_path):
+        record = session()
+        originals, _, _, _ = build(
+            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
+        )
+        edited = changed(record, (("segments", 0, "start"), 0.25), (("segments", 0, "end"), 2.75))
+        write_json(originals / "sessions" / "SE0001.json", edited)
+        path = rescreened(tmp_path, edited)
+        save_state(resolve(load_state(path), MASKED, partner=PICKUP), path)
+
+        assert rebuilt(tmp_path, "covered") == ([], [])
+
+        assert silent(tmp_path, "covered", "T0001.flac", (0.25, 2.75))
+
+    def test_a_record_that_kept_no_intervals_must_be_screened_again(self, tmp_path):
+        record = session()
+        _, states, _, _ = build(
+            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
+        )
+        path = states / "SE0001.json"
+        old = read_json(path)
+        del old["places"], old["holds"]
+        write_json(path, {**old, "version": 2})
+
+        applied, checked = rebuilt(tmp_path, "old")
+        stale = (
+            "SE0001/SG0001: its track and interval were not recorded when it was screened; "
+            "screen it again"
+        )
+        assert stale in applied and stale in checked
+
+        rescreened(tmp_path, record)
+        save_state(resolve(load_state(path), MASKED, partner=PICKUP), path)
+        assert rebuilt(tmp_path, "again") == ([], [])
+
+
+class TestNoValidRelease:
+    def test_a_copy_without_a_session_is_not_a_release(self, tmp_path):
+        _, states, candidate, _ = build(
+            tmp_path, session(), decide=lambda state: resolve(state, EXCLUDED)
+        )
+
+        assert check(tmp_path, fills=False) == [NO_SESSION]
+        assert load_state(states / "SE0001.json").excluded is not None
+        assert check_manifests([candidate / "manifest.json"]).problems
+
+    def test_a_drop_that_empties_a_track_blocks_the_release(self, tmp_path):
+        emptied = (
+            {**DEFAULT_SEGMENTS[0], "track": "T0002", "language": "es", "start": 0.0, "end": 5.5},
+            DEFAULT_SEGMENTS[2],
+        )
+        originals, states, candidate, _ = build(
+            tmp_path,
+            session(specs=emptied, durations=(6.0, 5.5)),
+            decide=lambda state: resolve(state, DROPPED, partner=NO_PICKUP),
+        )
+
+        assert check_release(candidate, originals, states) == [
+            NO_SESSION,
+            "SE0001: the drops leave no audio on track T0002, so no valid session is left to "
+            "publish",
+        ]
+        assert load_state(states / "SE0001.json").dropped() == {"SG0001"}
+
+    def test_a_copy_cut_at_a_fraction_of_a_sample_is_a_valid_dataset_and_passes(self, tmp_path):
+        specs = (
+            {**DEFAULT_SEGMENTS[0], "start": 0.5, "end": 1.501},
+            {**DEFAULT_SEGMENTS[2], "id": "SG0002", "start": 2.0, "end": 3.011},
+            {**DEFAULT_SEGMENTS[2], "start": 3.011, "end": 4.0},
+        )
+        originals, states, candidate, problems = build(
+            tmp_path,
+            session(specs=specs, rates=(44100, 48000)),
+            decide=lambda state: resolve(state, DROPPED, partner=PICKUP),
+        )
+
+        assert problems == [] and check_release(candidate, originals, states) == []
+        assert check_manifests([candidate / "manifest.json"]).problems == []
+        new = read_json(candidate / "sessions" / "SE0001.json")
+        assert new["segments"][0]["end"] == new["segments"][1]["start"] == 2.009

@@ -5,10 +5,12 @@ import json
 import pytest
 
 from screening.__main__ import main
-from screening.state import load_state
+from screening.state import CLEARED, MASKED, NO_PICKUP, OFFSET, load_state
 from tests.screening.support import (
+    DEFAULT_SEGMENTS,
     changed,
     kept,
+    read_audio,
     read_json,
     session,
     write_fills,
@@ -18,6 +20,7 @@ from tests.screening.support import (
 
 FIRST = "SE0001/SG0001/transcript#0"
 SECOND = "SE0001/SG0001/translation#0"
+HELD = "SE0001/SG0001/audio#0"
 PHONE = '"555-0164"'
 
 
@@ -26,12 +29,23 @@ def run(*argv):
 
 
 def setup(tmp_path):
-    """A screened release with its flags open; the paths the commands take."""
-    originals = write_release(tmp_path / "originals", [session()])
-    fills = write_fills(tmp_path, {"SE0001": kept()})
+    """A screened release with its flags open; the paths the commands take.
+
+    Its second session has nothing to flag, so the release keeps a session whatever the first
+    comes to.
+    """
+    quiet = session("SE0002", specs=DEFAULT_SEGMENTS[1:])
+    originals = write_release(tmp_path / "originals", [session(), quiet])
+    fills = write_fills(tmp_path, {"SE0001": kept(), "SE0002": kept()})
     state = tmp_path / "state"
     assert run("screen", originals, "--state", state, "--fills", fills) == 0
     return originals, fills, state
+
+
+def decide(state, target, disposition, *options):
+    return run(
+        "resolve", target, "--as", disposition, "--reviewer", "R0007", "--state", state, *options
+    )
 
 
 class TestScreen:
@@ -94,7 +108,7 @@ class TestList:
         assert run("list", "--state", state, "--originals", originals, "--open") == 0
 
         lines = capsys.readouterr().out.splitlines()
-        assert len(lines) == 2
+        assert len(lines) == 3 and lines[2].startswith("SE0002  screened ")
         assert lines[1] == (
             f"  {SECOND}  phone     masked    {PHONE}  "
             "[masked, but where the speech sits on the other track is unknown]"
@@ -227,9 +241,25 @@ class TestResolve:
         assert "SE0001  excluded by R0007" in capsys.readouterr().out
         candidate = tmp_path / "candidate"
         assert run("apply", originals, "--state", state, "--out", candidate) == 0
-        assert read_json(candidate / "manifest.json")["items"] == []
-        assert not (candidate / "sessions").exists() and not (candidate / "audio").exists()
+        assert [item["id"] for item in read_json(candidate / "manifest.json")["items"]] == [
+            "SE0002"
+        ]
+        assert not (candidate / "sessions" / "SE0001.json").exists()
+        assert not (candidate / "audio" / "SE0001").exists()
         assert run("check", candidate, "--state", state, "--originals", originals) == 0
+
+    def test_excluding_the_only_session_leaves_nothing_to_release(self, tmp_path, capsys):
+        originals = write_release(tmp_path / "originals", [session()])
+        state, candidate = tmp_path / "state", tmp_path / "candidate"
+        assert run("screen", originals, "--state", state) == 0
+        assert decide(state, "SE0001", "excluded") == 0
+        capsys.readouterr()
+
+        assert run("apply", originals, "--state", state, "--out", candidate) == 1
+        assert "no session is left to publish" in capsys.readouterr().err
+        assert run("check", candidate, "--state", state, "--originals", originals) == 1
+        assert "candidate: lists no session" in capsys.readouterr().err
+        assert load_state(state / "SE0001.json").excluded.by == "R0007"
 
     def test_list_open_reports_an_interval_outside_the_recording(self, tmp_path, capsys):
         originals, _, state = setup(tmp_path)
@@ -319,6 +349,108 @@ class TestResolve:
             )
             == 1
         )
+
+
+class TestHeldDecision:
+    """A mask whose segment an edit removed is listed, and settled by its own id."""
+
+    def held(self, tmp_path):
+        originals, fills, state = setup(tmp_path)
+        for flag in (FIRST, SECOND):
+            assert decide(state, flag, "masked", "--partner-offset", "0.5") == 0
+        record = session()
+        write_json(
+            originals / "sessions" / "SE0001.json",
+            changed(record, (("segments",), record["segments"][1:])),
+        )
+        return originals, fills, state
+
+    def rebuilt(self, tmp_path, originals, state, name):
+        out = tmp_path / name
+        return (
+            run("apply", originals, "--state", state, "--out", out),
+            run("check", out, "--originals", originals, "--state", state),
+        )
+
+    def test_list_names_a_segment_that_is_not_where_it_was_screened(self, tmp_path, capsys):
+        originals, _, state = self.held(tmp_path)
+        capsys.readouterr()
+
+        assert run("list", "--state", state, "--originals", originals) == 0
+
+        assert "  SE0001/SG0001: removed since screening; screen it again" in (
+            capsys.readouterr().out.splitlines()
+        )
+        assert self.rebuilt(tmp_path, originals, state, "stale") == (1, 1)
+
+    def test_a_screen_keeps_the_mask_and_list_shows_it_open(self, tmp_path, capsys):
+        originals, fills, state = self.held(tmp_path)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        capsys.readouterr()
+
+        assert run("list", "--state", state, "--originals", originals, "--open") == 0
+
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0].endswith("0 flags, 0 unresolved flags, 1 unsettled held decision")
+        assert lines[1] == f"  {HELD}  audio     open      a mask of T0001 0.5–2.5"
+        assert self.rebuilt(tmp_path, originals, state, "held") == (1, 1)
+        assert f"{HELD}: a mask of T0001 0.5–2.5 is no longer carried" in capsys.readouterr().err
+
+    def test_settled_as_a_mask_it_is_silenced_and_the_release_passes(self, tmp_path, capsys):
+        originals, fills, state = self.held(tmp_path)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+
+        assert decide(state, HELD, "masked") == 0
+
+        hold = load_state(state / "SE0001.json").holds[0]
+        assert (hold.disposition, hold.by, hold.partner.mode) == (MASKED, "R0007", OFFSET)
+        assert self.rebuilt(tmp_path, originals, state, "settled") == (0, 0)
+        out, rate = read_audio(tmp_path / "settled" / "audio" / "SE0001" / "T0001.flac")
+        assert not out[int(0.5 * rate) : int(2.5 * rate)].any()
+        capsys.readouterr()
+        assert run("list", "--state", state, "--originals", originals) == 0
+        assert f"  {HELD}  audio     masked    a mask of T0001 0.5–2.5" in capsys.readouterr().out
+
+    def test_the_other_track_can_be_given_when_it_is_settled(self, tmp_path, capsys):
+        originals, fills, state = self.held(tmp_path)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+
+        assert decide(state, HELD, "masked", "--partner-none") == 0
+
+        assert load_state(state / "SE0001.json").holds[0].partner.mode == NO_PICKUP
+        assert self.rebuilt(tmp_path, originals, state, "settled") == (0, 0)
+
+    def test_cleared_it_no_longer_blocks(self, tmp_path):
+        originals, fills, state = self.held(tmp_path)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+
+        assert decide(state, HELD, "cleared") == 0
+
+        assert load_state(state / "SE0001.json").holds[0].disposition == CLEARED
+        assert self.rebuilt(tmp_path, originals, state, "cleared") == (0, 0)
+
+    def test_it_cannot_be_cut_and_an_unknown_one_is_refused(self, tmp_path, capsys):
+        originals, fills, state = self.held(tmp_path)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+        capsys.readouterr()
+
+        assert decide(state, HELD, "dropped", "--partner-none") == 1
+        assert decide(state, "SE0001/SG0001/audio#1", "cleared") == 1
+        assert decide(state, HELD, "cleared", "--partner-none") == 1
+
+        err = capsys.readouterr().err
+        assert "can be silenced but not cut" in err and "no such flag" in err
+        assert load_state(state / "SE0001.json").holds[0].disposition is None
+
+    def test_excluding_by_it_excludes_the_recording(self, tmp_path):
+        originals, fills, state = self.held(tmp_path)
+        assert run("screen", originals, "--state", state, "--fills", fills) == 0
+
+        assert decide(state, HELD, "excluded") == 0
+
+        assert load_state(state / "SE0001.json").excluded.by == "R0007"
+        assert self.rebuilt(tmp_path, originals, state, "excluded") == (0, 0)
+        assert not (tmp_path / "excluded" / "sessions" / "SE0001.json").exists()
 
 
 class TestApplyAndCheck:

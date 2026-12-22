@@ -1,15 +1,17 @@
 """Decisions reach the release copy: text is masked or gone, speech is silenced or cut."""
 
 import json
+import random
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from schema.check import check_manifests
-from screening.apply import MASK, apply_release
+from screening.apply import MASK, apply_release, plan_problems, plan_session, render_session
+from screening.audio import cut_samples, moved
 from screening.screen import screen_session
-from screening.state import CLEARED, DROPPED, EXCLUDED, MASKED, NO_PICKUP
+from screening.state import CLEARED, DROPPED, EXCLUDED, MASKED, NO_PICKUP, load_state
 from tests.screening.support import (
     PICKUP,
     build,
@@ -20,7 +22,9 @@ from tests.screening.support import (
     resolve,
     save_state,
     session,
+    settle,
     state_path,
+    write_json,
     write_release,
 )
 
@@ -39,6 +43,23 @@ TRANSLATION_ONLY = (
         "translation": "Thanks, see you at 555-0164 on Monday.",
     },
 )
+NO_SESSION = "no session is left to publish; a release needs at least one"
+
+
+def spoken(sid, track, start, end, flagged=False):
+    """A segment spec at ``start`` to ``end``, with a phone number in it when ``flagged``."""
+    said = ("Call me at 555-0164.", "Llámame al 555-0164.")
+    return {
+        "id": sid,
+        "track": track,
+        "language": "en" if track == "T0001" else "es",
+        "start": start,
+        "end": end,
+        "text": said[track == "T0002"] if flagged else "Great, see you on Monday.",
+        "translation": said[track == "T0001"] if flagged else "Perfecto, nos vemos el lunes.",
+    }
+
+
 TWO_FLAGS = changed(
     session(),
     (("segments", 2, "transcript", "text"), "Great. Ask for Marcus Thornton or call 555-0164."),
@@ -164,17 +185,236 @@ class TestDrop:
         assert check_manifests([at(candidate, ("manifest.json",))]).problems == []
 
 
+class TestDropAtAFractionOfASample:
+    """At 44.1 kHz a millisecond is 44.1 samples, so most times fall between two samples."""
+
+    RATES = (44100, 48000)
+
+    def dropped(self, tmp_path, specs):
+        originals, _, candidate, problems = build(
+            tmp_path,
+            session(specs=specs, rates=self.RATES),
+            decide=lambda state: resolve(state, DROPPED, partner=NO_PICKUP),
+        )
+        assert problems == []
+        assert check_manifests([at(candidate, ("manifest.json",))]).problems == []
+        return originals, read_json(at(candidate, ("sessions", "SE0001.json")))
+
+    def test_two_segments_that_met_still_meet_after_a_cut(self, tmp_path):
+        _, new = self.dropped(
+            tmp_path,
+            (
+                spoken("SG0001", "T0001", 0.5, 1.501, flagged=True),
+                spoken("SG0002", "T0001", 2.0, 3.011),
+                spoken("SG0003", "T0001", 3.011, 4.0),
+            ),
+        )
+
+        assert times(new) == [(0.998, 2.009), (2.009, 2.998)]
+        assert durations(new) == [4.998, 6.5]
+
+    def test_the_segments_on_each_side_of_a_cut_meet_at_it(self, tmp_path):
+        originals, new = self.dropped(
+            tmp_path,
+            (
+                spoken("SG0001", "T0001", 0.2, 1.0),
+                spoken("SG0002", "T0001", 1.0, 2.001, flagged=True),
+                spoken("SG0003", "T0001", 2.001, 3.0),
+            ),
+        )
+
+        assert times(new) == [(0.2, 1.0), (1.0, 1.998)]
+        own, _ = read_audio(at(tmp_path / "candidate", OWN))
+        orig, _ = read_audio(at(originals, OWN))
+        assert np.array_equal(own, np.concatenate([orig[:44100], orig[88245:]]))
+        assert durations(new)[0] <= len(own) / 44100
+
+    def test_two_drops_that_met_are_cut_as_one(self, tmp_path):
+        originals, new = self.dropped(
+            tmp_path,
+            (
+                spoken("SG0001", "T0001", 1.0, 2.001, flagged=True),
+                spoken("SG0002", "T0001", 2.001, 3.0, flagged=True),
+                spoken("SG0003", "T0001", 3.0, 4.0),
+            ),
+        )
+
+        assert times(new) == [(1.0, 2.0)]
+        assert durations(new) == [4.0, 6.5]
+        own, _ = read_audio(at(tmp_path / "candidate", OWN))
+        orig, _ = read_audio(at(originals, OWN))
+        assert np.array_equal(own, np.concatenate([orig[:44100], orig[132300:]]))
+
+    @pytest.mark.parametrize("rate", [16000, 22050, 44100, 48000])
+    @pytest.mark.parametrize("length_ms", [2000, 2001, 2005])
+    def test_no_time_overtakes_another_or_points_past_the_audio(self, rate, length_ms):
+        cuts = [(0.101, 0.257), (0.257, 0.3), (0.511, 0.512), (1.003, 1.9)]
+        length = length_ms * rate // 1000  # the whole samples a track of this duration holds
+        spans = cut_samples(cuts, rate, length)
+        left = length - sum(b - a for a, b in spans)
+
+        new = [moved(ms / 1000, spans, rate, length) for ms in range(length_ms + 1)]
+
+        assert new == sorted(new) and new[0] == 0.0
+        assert new[-1] <= left / rate < new[-1] + 0.001
+        assert all(
+            moved(end, spans, rate, length) == moved(start, spans, rate, length)
+            for start, end in cuts
+        )
+
+    @pytest.mark.parametrize("rate", [16000, 22050, 44100, 48000, 96000])
+    def test_whatever_is_dropped_the_record_is_a_valid_dataset_or_the_drops_are_reported(
+        self, tmp_path, rate
+    ):
+        """Checked by the dataset's own validator, over short segments that meet or nearly do."""
+        draw = random.Random(rate)
+        for trial in range(60):
+            at_ms, specs = draw.choice([0, 3]), []
+            for index in range(draw.randint(2, 8)):
+                length = draw.choice([1, 2, 3, 37, 101, 500])
+                flagged = draw.random() < 0.4
+                specs.append(
+                    spoken(
+                        f"SG{index + 1:04d}",
+                        "T0001",
+                        at_ms / 1000,
+                        (at_ms + length) / 1000,
+                        flagged,
+                    )
+                )
+                at_ms += length + draw.choice([0, 0, 1, 13])
+            specs.append(spoken("SG0099", "T0002", 0.0, 0.5))
+            record = session(specs=specs, durations=((at_ms + draw.choice([0, 1, 7])) / 1000, 1.0))
+            record["tracks"][0]["sample_rate"] = rate
+            state = resolve(screen_session(record, kept()), DROPPED, partner=NO_PICKUP)
+            plan = plan_session(record, state)
+            root = write_release(tmp_path / str(trial), [])
+            write_json(root / "sessions" / "SE0001.json", render_session(record, plan))
+            listed = {key: record[key] for key in ("id", "split", "licence", "provenance")}
+            manifest = read_json(root / "manifest.json")
+            manifest["items"] = [listed | {"path": "sessions/SE0001.json"}]
+            write_json(root / "manifest.json", manifest)
+
+            reported = plan_problems(record, state, plan, {})
+            invalid = check_manifests([root / "manifest.json"]).problems
+
+            assert bool(reported) == bool(invalid), (specs, reported, invalid)
+
+
+class TestNothingLeft:
+    def test_a_track_cut_to_nothing_is_reported_and_the_drop_stands(self, tmp_path):
+        specs = (
+            spoken("SG0001", "T0002", 0.0, 5.5, flagged=True),
+            spoken("SG0002", "T0001", 3.5, 5.0),
+        )
+
+        _, states, candidate, problems = build(
+            tmp_path,
+            session(specs=specs, durations=(6.0, 5.5)),
+            decide=lambda state: resolve(state, DROPPED, partner=NO_PICKUP),
+        )
+
+        assert problems == [
+            "SE0001: the drops leave no audio on track T0002, so no valid session is left to "
+            "publish",
+            f"{candidate}: {NO_SESSION}",
+        ]
+        assert not at(candidate, ("sessions",)).exists() and not at(candidate, ("audio",)).exists()
+        assert load_state(states / "SE0001.json").dropped() == {"SG0001"}
+
+    def test_a_segment_the_cut_leaves_no_time_is_reported(self, tmp_path):
+        specs = (
+            spoken("SG0001", "T0001", 1.0, 2.001, flagged=True),
+            spoken("SG0002", "T0001", 2.001, 2.002),
+            spoken("SG0003", "T0001", 2.002, 3.0, flagged=True),
+            spoken("SG0004", "T0001", 4.0, 5.0),
+        )
+
+        _, _, _, problems = build(
+            tmp_path,
+            session(specs=specs, rates=(44100, 48000)),
+            decide=lambda state: resolve(state, DROPPED, partner=NO_PICKUP),
+        )
+
+        assert problems[0] == "SE0001/SG0002: the drops leave it no valid time on track T0001"
+
+
 class TestExclude:
     def test_confirmed_personal_data_leaves_the_whole_session_out(self, tmp_path):
-        _, _, candidate, problems = build(
+        sessions = [session(), session("SE0002")]
+        originals = write_release(tmp_path / "originals", sessions)
+        states = tmp_path / "state"
+        for record, disposition in zip(sessions, (EXCLUDED, CLEARED), strict=True):
+            state = resolve(screen_session(record, kept()), disposition)
+            save_state(state, state_path(states, record["id"]))
+        candidate = tmp_path / "candidate"
+
+        assert apply_release(originals, states, candidate) == []
+
+        assert [item["id"] for item in read_json(at(candidate, ("manifest.json",)))["items"]] == [
+            "SE0002"
+        ]
+        assert not at(candidate, ("sessions", "SE0001.json")).exists()
+        assert not at(candidate, ("audio", "SE0001")).exists()
+        assert at(candidate, ("speakers", "S0001.json")).is_file()
+        assert check_manifests([at(candidate, ("manifest.json",))]).problems == []
+
+    def test_excluding_the_only_session_leaves_no_release_and_the_exclusion_stands(self, tmp_path):
+        _, states, candidate, problems = build(
             tmp_path, session(), decide=lambda state: resolve(state, EXCLUDED)
         )
 
-        assert problems == []
+        assert problems == [f"{candidate}: {NO_SESSION}"]
         assert read_json(at(candidate, ("manifest.json",)))["items"] == []
-        assert not at(candidate, ("sessions", "SE0001.json")).exists()
-        assert not at(candidate, ("audio",)).exists()
-        assert at(candidate, ("speakers", "S0001.json")).is_file()
+        assert not at(candidate, ("sessions",)).exists() and not at(candidate, ("audio",)).exists()
+        assert load_state(states / "SE0001.json").excluded is not None
+
+
+class TestHeldDecision:
+    """A mask whose segment an edit removed is silenced where the reviewer decided on it."""
+
+    def held(self, tmp_path, disposition):
+        record = session()
+        originals, states, _, _ = build(
+            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
+        )
+        edited = changed(record, (("segments",), record["segments"][1:]))
+        write_json(originals / "sessions" / "SE0001.json", edited)
+        path = states / "SE0001.json"
+        state = screen_session(edited, kept(), load_state(path))
+        save_state(settle(state, disposition) if disposition else state, path)
+        return originals, edited, apply_release(originals, states, tmp_path / "rebuilt")
+
+    def test_until_it_is_settled_the_session_is_not_written(self, tmp_path):
+        _, _, problems = self.held(tmp_path, None)
+
+        assert problems == [
+            "SE0001/SG0001/audio#0: a mask of T0001 0.5–2.5 is no longer carried by a flag; "
+            "settle it as masked or cleared",
+            f"{tmp_path / 'rebuilt'}: {NO_SESSION}",
+        ]
+        assert not at(tmp_path / "rebuilt", ("audio",)).exists()
+
+    def test_settled_as_a_mask_it_silences_both_tracks_where_the_speech_was(self, tmp_path):
+        originals, edited, problems = self.held(tmp_path, MASKED)
+
+        assert problems == []
+        assert read_json(at(tmp_path / "rebuilt", ("sessions", "SE0001.json"))) == edited
+        for parts, interval in ((OWN, OWN_SPAN), (OTHER, OTHER_SPAN)):
+            out, rate = read_audio(at(tmp_path / "rebuilt", parts))
+            orig, _ = read_audio(at(originals, parts))
+            assert np.count_nonzero(span(orig, rate, interval))
+            assert not np.count_nonzero(span(out, rate, interval))
+            assert np.array_equal(outside(out, rate, [interval]), outside(orig, rate, [interval]))
+
+    def test_cleared_it_leaves_the_audio_as_it_was(self, tmp_path):
+        originals, _, problems = self.held(tmp_path, CLEARED)
+
+        assert problems == []
+        for parts in (OWN, OTHER):
+            assert np.array_equal(
+                read_audio(at(tmp_path / "rebuilt", parts))[0], read_audio(at(originals, parts))[0]
+            )
 
 
 class TestApply:
@@ -207,7 +447,8 @@ class TestApply:
 
         problems = apply_release(originals, tmp_path / "state", tmp_path / "candidate")
 
-        assert len(problems) == 1 and "SE0001.json" in problems[0]
+        assert len(problems) == 2 and "SE0001.json" in problems[0]
+        assert problems[1] == f"{tmp_path / 'candidate'}: {NO_SESSION}"
         assert read_json(at(tmp_path / "candidate", ("manifest.json",)))["items"] == []
 
     def test_a_missing_audio_file_is_a_problem(self, tmp_path):
@@ -220,7 +461,8 @@ class TestApply:
 
         problems = apply_release(originals, tmp_path / "state", tmp_path / "candidate")
 
-        assert len(problems) == 1 and "T0001.flac" in problems[0]
+        assert len(problems) == 2 and "T0001.flac" in problems[0]
+        assert problems[1] == f"{tmp_path / 'candidate'}: {NO_SESSION}"
 
 
 @pytest.mark.parametrize(

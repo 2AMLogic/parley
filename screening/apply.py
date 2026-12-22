@@ -1,8 +1,9 @@
 """Apply a reviewer's decisions to a copy of a release.
 
 A mask hides its span in the text and silences the segment's speech. A drop takes the segment, its
-text and its speech out. A session whose personal data was confirmed is left out whole. The private
-originals are never changed.
+text and its speech out. A session whose personal data was confirmed is left out whole. A mask or a
+drop that an edit took from its segment is silenced where the reviewer decided on it, once a
+reviewer settles it so. The private originals are never changed.
 """
 
 from __future__ import annotations
@@ -18,7 +19,16 @@ from typing import Any
 from screening import audio
 from screening.audio import AudioError, Spans
 from screening.records import read_manifest, session_records
-from screening.state import FIELDS, Partner, SessionState, StateError, load_state, state_path
+from screening.state import (
+    FIELDS,
+    MASKED,
+    Hold,
+    Partner,
+    SessionState,
+    StateError,
+    load_state,
+    state_path,
+)
 
 MASK = "[redacted]"
 
@@ -30,6 +40,7 @@ class Plan:
     dropped: set[str] = field(default_factory=set)
     masks: dict[str, dict[str, list[tuple[int, int]] | None]] = field(default_factory=dict)
     partners: dict[str, Partner] = field(default_factory=dict)
+    holds: list[Hold] = field(default_factory=list)
 
 
 def plan_session(session: dict[str, Any], state: SessionState) -> Plan | None:
@@ -51,15 +62,62 @@ def plan_session(session: dict[str, Any], state: SessionState) -> Plan | None:
         }
     touched = plan.dropped | set(plan.masks)
     plan.partners = {sid: state.partners[sid] for sid in touched if sid in state.partners}
+    plan.holds = [hold for hold in state.holds if hold.disposition == MASKED and hold.place]
     return plan
 
 
-def plan_problems(record: dict[str, Any], plan: Plan, interval_errors: dict[str, str]) -> list[str]:
-    """Reasons the recording cannot be rendered under this plan."""
+def plan_problems(
+    record: dict[str, Any], state: SessionState, plan: Plan, interval_errors: dict[str, str]
+) -> list[str]:
+    """Reasons the recording cannot be rendered under this plan.
+
+    A segment that is not where it was screened comes first, and alone: nothing else can be said
+    of a record until it is screened again. Then an interval that does not fit the recording, a
+    held decision nobody settled, and drops that leave no valid session behind.
+    """
     sid = record["id"]
-    problems = [f"{sid}/{segment}: {why}" for segment, why in interval_errors.items()]
-    if all(seg["id"] in plan.dropped for seg in record["segments"]):
-        problems.append(f"{sid}: dropping every segment leaves no publishable session")
+    if moved := state.moved(record):
+        return [f"{sid}/{segment}: {why}; screen it again" for segment, why in moved.items()]
+    problems = [
+        f"{sid}/{segment}: {why}" for segment, why in interval_errors.items() if "/" not in segment
+    ]
+    problems += [f"{hold.id}: {why}" for hold, why in state.outstanding(interval_errors)]
+    return problems + _left_invalid(record, plan)
+
+
+def _left_invalid(record: dict[str, Any], plan: Plan) -> list[str]:
+    """What the drops of ``plan`` leave of ``record`` that no release can hold.
+
+    The dataset format wants a session to have a segment, a track to have audio, and the segments
+    of a track to follow one another inside it. Only a track with a cut is looked at: the times of
+    any other are the record's own.
+    """
+    sid = record["id"]
+    rendered = render_session(record, plan)
+    if not rendered["segments"]:
+        return [f"{sid}: dropping every segment leaves no publishable session"]
+    problems = []
+    cut = {seg["track"] for seg in record["segments"] if seg["id"] in plan.dropped}
+    for track in rendered["tracks"]:
+        if track["id"] not in cut:
+            continue
+        if track["duration"] <= 0:
+            problems.append(
+                f"{sid}: the drops leave no audio on track {track['id']}, so no valid session "
+                "is left to publish"
+            )
+            continue
+        end = 0.0
+        for segment in sorted(
+            (seg for seg in rendered["segments"] if seg["track"] == track["id"]),
+            key=lambda seg: (seg["start"], seg["end"]),
+        ):
+            if not end <= segment["start"] < segment["end"] <= track["duration"]:
+                problems.append(
+                    f"{sid}/{segment['id']}: the drops leave it no valid time on track "
+                    f"{track['id']}"
+                )
+            end = max(end, segment["end"])
     return problems
 
 
@@ -68,7 +126,8 @@ def audio_spans(session: dict[str, Any], plan: Plan) -> dict[str, Spans]:
 
     A segment's speech is cut or silenced on its own track over its whole interval. Where the same
     speech sits on the other track comes from the segment's ``Partner``; it is silenced, never cut,
-    so the other speaker's own words keep their place.
+    so the other speaker's own words keep their place. A held decision settled as a mask is
+    silenced the same way, at the place the reviewer decided on.
     """
     tracks = [track["id"] for track in session["tracks"]]
     spans: dict[str, Spans] = {track_id: ([], []) for track_id in tracks}
@@ -87,6 +146,13 @@ def audio_spans(session: dict[str, Any], plan: Plan) -> dict[str, Spans]:
             other = plan.partners[sid].span(*interval) if sid in plan.partners else None
             if other:
                 spans[partner][1].append(other)
+    for hold in plan.holds:
+        interval = (hold.place.start, hold.place.end)
+        spans[hold.place.track][1].append(interval)
+        other = hold.partner.span(*interval) if hold.partner else None
+        if other:
+            partner = next(track_id for track_id in tracks if track_id != hold.place.track)
+            spans[partner][1].append(other)
     return spans
 
 
@@ -96,16 +162,12 @@ def _mask(text: str, spans: Sequence[tuple[int, int]]) -> str:
     return text
 
 
-def _ms(frames: int, rate: int) -> float:
-    """``frames`` samples at ``rate`` as seconds, in whole milliseconds as the format has them."""
-    return (frames * 1000 // rate) / 1000
-
-
 def render_session(session: dict[str, Any], plan: Plan) -> dict[str, Any]:
     """The session record of the release copy: dropped segments gone, masks in, times moved up.
 
-    A cut shortens its track, so every segment after it on that track moves earlier by what was cut
-    before it. Its new times are written to a millisecond.
+    A cut shortens its track, so every time on that track moves earlier by what was cut before
+    it. One rule, ``audio.moved``, places every start, every end and the duration, so two segments
+    that met still meet and none overlaps. The new times are written to a millisecond.
     """
     record = copy.deepcopy(session)
     record["segments"] = [
@@ -123,16 +185,16 @@ def render_session(session: dict[str, Any], plan: Plan) -> dict[str, Any]:
         if not cuts:
             continue
         rate = track["sample_rate"]
-        cut = audio.cut_samples(cuts, rate, round(track["duration"] * rate))
+        cut = audio.cut_samples(cuts, rate, audio.sample(track["duration"], rate, up=True))
+        length = audio.sample(track["duration"], rate)
+        times = [(track, "duration")]
         for segment in record["segments"]:
-            if segment["track"] != track["id"]:
-                continue
-            shift = audio.removed_before(cut, audio.sample(segment["start"], rate))
-            if shift:
-                segment["start"] = _ms(audio.sample(segment["start"], rate) - shift, rate)
-                segment["end"] = _ms(audio.sample(segment["end"], rate, up=True) - shift, rate)
-        removed = sum(b - a for a, b in cut)
-        track["duration"] = _ms(round(track["duration"] * rate) - removed, rate)
+            if segment["track"] == track["id"]:
+                times += [(segment, "start"), (segment, "end")]
+        for holder, key in times:
+            new = audio.moved(holder[key], cut, rate, length)
+            if new != holder[key]:
+                holder[key] = new
     return record
 
 
@@ -171,8 +233,9 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     """Write the release copy of ``originals`` under ``out`` with every recorded decision applied.
 
     A session whose review record cannot be read, or whose audio cannot be, is reported and not
-    written. One without a record yet is copied as it is: the release check, not this step, decides
-    whether it may pass.
+    written. So is one whose record was edited under its screen, or holds a decision nobody
+    settled. One without a record yet is copied as it is: the release check, not this step,
+    decides whether it may pass. A copy left without a session is reported: it is not a release.
     """
     manifest, problem = read_manifest(originals)
     if problem:
@@ -205,7 +268,7 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
             continue
         if state:
             intervals = audio.interval_problems(originals, record, state)
-            if errors := plan_problems(record, plan, intervals):
+            if errors := plan_problems(record, state, plan, intervals):
                 problems.extend(errors)
                 continue
         found = _write_session(originals, out, item, record, plan)
@@ -217,4 +280,6 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     for speaker in sorted((originals / "speakers").glob("*.json")):
         shutil.copyfile(speaker, out / "speakers" / speaker.name)
     _write_json(out / "manifest.json", {**manifest, "items": items})
+    if not items:
+        problems.append(f"{out}: no session is left to publish; a release needs at least one")
     return problems

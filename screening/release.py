@@ -1,7 +1,8 @@
 """The release check: whether a candidate release may go out.
 
-It fails when a segment was never screened, when a text changed since it was screened, when a flag
-is unresolved, or when the candidate does not show the decisions the reviewer made.
+It fails when a segment was never screened, when a text or a segment's place changed since it was
+screened, when a flag or a held decision is unresolved, when the decisions leave no valid release,
+or when the candidate does not show the decisions the reviewer made.
 """
 
 from __future__ import annotations
@@ -97,6 +98,8 @@ def check_release(
     candidate, originals = Path(candidate), Path(originals)
     candidate_paths = {item["id"]: item["path"] for item in candidate_manifest["items"]}
     problems: list[str] = []
+    if not candidate_paths:
+        problems.append("candidate: lists no session; a release needs at least one")
     source_ids = set()
     listed = {Path(path) for path in candidate_paths.values()}
     listed.add(Path("manifest.json"))
@@ -133,10 +136,15 @@ def check_release(
             continue
         problems.extend(_screen_problems(sid, record, state, fills_dir))
         intervals = interval_problems(originals, record, state)
-        if errors := plan_problems(record, plan, intervals):
-            problems.extend(errors)
+        errors = plan_problems(record, state, plan, intervals)
+        problems.extend(errors)
+        problems.extend(
+            f"{flag.id}: {reason}"
+            for flag, reason in state.unresolved(intervals)
+            if reason != intervals.get(flag.segment)  # said once already, of the segment
+        )
+        if errors:
             continue
-        problems.extend(f"{flag.id}: {reason}" for flag, reason in state.unresolved(intervals))
         if sid not in candidate_paths:
             problems.append(f"candidate/{sid}: missing")
             continue

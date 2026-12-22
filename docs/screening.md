@@ -28,9 +28,10 @@ The **release copy** is what may be published once the check passes.
    confirmed personal data (`excluded`, which leaves the whole session out).
 3. **Apply.** The release copy is written from the originals with every decision carried out: text is
    masked or removed, speech is silenced or cut, an excluded session is absent.
-4. **Check.** The release check fails while any segment is unscreened, any text changed since it was
-   screened, any flag is unresolved, or the release copy does not show the decisions. The release
-   pipeline (#15) runs it on every build.
+4. **Check.** The release check fails while any segment is unscreened, any text or any segment's
+   place changed since it was screened, any flag or held decision is unresolved, the decisions leave
+   no valid release, or the release copy does not show the decisions. The release pipeline (#15)
+   runs it on every build.
 
 ## What the screen looks for
 
@@ -83,7 +84,11 @@ record holds:
 - each flag's disposition with the reviewer's code and the time;
 - any decision to exclude the recording, along with who made it and when. This survives edits,
   changes to the saved fill, and removal of the flag that prompted the decision;
-- for each masked or dropped segment, what is known about the same speech on the other track.
+- for each masked or dropped segment, what is known about the same speech on the other track;
+- the track and the interval each segment had when it was screened, so a later change to either can
+  be told;
+- each held decision: a mask or a drop that an edit took from its segment, with the track and
+  interval it was made on (see [After the record is edited](#after-the-record-is-edited)).
 
 It never holds the matched text, a transcript, or anything from the audio. `list` reads the text at
 the offsets from the originals when it shows a flag.
@@ -113,6 +118,46 @@ Use `list --open --originals ORIGINALS` to verify an interval. The entire interv
 calculated from an offset, must cover samples within the actual track. Both `apply` and `check`
 read the recording to verify the bounds.
 
+## After the record is edited
+
+A mask or a drop is a decision about speech in the recording: the reviewer decided on what one track
+holds over one interval. Editing the session record does not change the recording. So a decision is
+kept with the track and interval it was made on, and an edit cannot take it away.
+
+**Before the next screen.** `apply` and `check` compare each segment with the track and interval it
+was screened with. A segment that was removed, given another track or given other times is reported
+(`removed since screening`, `moved since screening`), and the session is not written until it is
+screened again.
+
+**At the next screen.** A mask or a drop stays on its flag while the segment is where it was and the
+flag still carries it. Otherwise the decision is **held**:
+
+- the segment is gone from the record;
+- the segment has another track or other times. Its masked and dropped flags are open again, to be
+  decided where the segment now sits, and what was said about the other track is asked again;
+- the text or the saved fill changed, so the field was screened afresh and the flag that carried the
+  decision is gone.
+
+A held decision keeps the track and interval the reviewer decided on, and what was known of the
+other track. `list` shows it under its session with an id such as `SE0001/SG0001/audio#0`. The
+session is not written and the check fails until one of these is true:
+
+| What happens | Effect on the release copy |
+|---|---|
+| A segment that lies over the whole held interval on the same track is masked or dropped. | That decision takes the speech out; nothing more is asked. This is the usual course after a corrected transcript: mask the new flag. |
+| A reviewer settles it `--as masked`. | The held interval is silenced on its track, and the known span on the other track, on every build from then on. Give `--partner-none`, `--partner-offset` or `--partner-interval` if the other track was never established. |
+| A reviewer settles it `--as cleared`. | The decision is withdrawn and the audio is kept. Do this only after listening: for instance when the first timing was wrong and the speech is under a segment that is now masked. |
+| A reviewer excludes the recording. | The session is left out. |
+
+A held decision is silenced, never cut: its segment is no longer there to remove, and cutting audio
+under other segments would move their times. This holds for a held drop too. Settling a held decision
+decides its audio only. The text of the record as it now stands is screened by the rules like any
+other.
+
+A review record written before intervals were kept cannot place its segments. Its session must be
+screened again; its masks and drops are then open again, and each is held without an interval until
+the reviewer masks or drops the segment again, or clears it.
+
 ## Commands
 
 Run these from the root of the repository with the package and its screening group installed
@@ -125,6 +170,8 @@ python -m screening list --state STATE [--originals ORIGINALS] [--open] [--json]
 python -m screening resolve FLAG --as {cleared,masked,dropped,excluded} --reviewer R0007 --state STATE \
        [--partner-none | --partner-offset SECONDS | --partner-interval START END]
 python -m screening resolve SE0001 --as excluded --reviewer R0007 --state STATE
+python -m screening resolve SE0001/SG0001/audio#0 --as {masked,cleared,excluded} --reviewer R0007 --state STATE \
+       [--partner-none | --partner-offset SECONDS | --partner-interval START END]
 python -m screening apply ORIGINALS --state STATE --out RELEASE_COPY
 python -m screening check RELEASE_COPY --originals ORIGINALS --state STATE [--fills FILLS]
 ```
@@ -132,6 +179,7 @@ python -m screening check RELEASE_COPY --originals ORIGINALS --state STATE [--fi
 `ORIGINALS` is a release directory as [`docs/dataset-format.md`](dataset-format.md) describes. A flag
 id is `SE0001/SG0001/transcript#0`: the session, the segment, the field, and the place of the match in
 that field. To exclude an entire recording, use its session id even if the screen found no flags.
+A held decision is settled by its own id, `SE0001/SG0001/audio#0`, as `list` prints it.
 For each build, give `--out` a new directory outside the originals and private review directories.
 The commands exit 0 when all is well, 1 when they found problems, 2 on a usage error.
 
@@ -141,12 +189,32 @@ The commands exit 0 when all is well, 1 when they found problems, 2 on a usage e
 |---|---|---|---|
 | `cleared` | Kept as it is. | Kept. | Kept. |
 | `masked` | The selected spans become `[redacted]`. Each selection also masks the entire counterpart field because the review record has no alignment between words. Selecting spans in both languages masks both fields in full. | The segment's whole interval is silenced on its own track, and the known span on the other track. Times do not move. | Kept. |
-| `dropped` | The segment is removed from the record. | Its interval is cut out of its own track; segments after it on that track move earlier and their new times are written to a millisecond. The known span on the other track is silenced, not cut, so the other speaker's own words keep their place. | Kept. |
+| `dropped` | The segment is removed from the record. | Its interval is cut out of its own track; every later time on that track moves earlier by what was cut. The known span on the other track is silenced, not cut, so the other speaker's own words keep their place. | Kept. |
 | `excluded` | All of the session's text is removed. | Both tracks are removed. | Left out of the manifest: nothing of it ships. |
 
 Segment intervals are used whole, because the format has no word timings. A drop of one flag covers
-the other flags of its segment. If drops would remove every segment, `apply` omits the session and
-reports an error. Review the drops or explicitly exclude the recording before building again.
+the other flags of its segment.
+
+A cut removes whole samples, every one the dropped interval touches. Each time on the track, whether
+a start, an end or the track's duration, is then carried to its place in the audio that remains and
+written in whole milliseconds, rounded down so that it never points past the audio. One rule places
+them all, so two segments that met still meet at one time, the segments on each side of a cut meet
+at the cut, and none overlaps another. At a sample rate with a fraction of a sample to the
+millisecond, such as 44.1 kHz, a time can come out a millisecond earlier than plain subtraction
+would give.
+
+### When nothing valid is left
+
+A release copy must be a valid dataset ([`docs/dataset-format.md`](dataset-format.md)). `apply`
+reports each of these outcomes and writes nothing of the session, and `check` fails on it. The
+reviewer's decision is kept as it was recorded:
+
+- drops that remove every segment of a session, or cut a whole track to nothing. Mask the speech
+  instead of dropping it, or exclude the recording;
+- a cut that leaves a kept segment no time of its own, which a segment of about a millisecond
+  beside a cut can come to;
+- a copy with no session in it, because every session was excluded or could not be written. Such a
+  copy is not a release: `apply` exits 1 and the check fails on it.
 
 Under `CLAUDE.md` rule 4, a reviewer who confirms real personal data excludes the recording. A mask
 or a segment drop is for other flagged content the reviewer wants removed.
@@ -161,6 +229,10 @@ or a segment drop is for other flagged content the reviewer wants removed.
 - a session whose names were never screened, or, when `--fills` is given, whose saved fill changed since screening;
 - an open flag, or a mask or a drop without the other track (`open flag`, `where the speech sits on the
   other track is unknown`);
+- a segment that was removed, moved to another track or given other times since it was screened, and
+  a held decision that no reviewer settled and no mask or drop covers;
+- decisions that leave no valid release: a session without a segment, a track without audio, or a
+  copy without a session;
 - a release copy that is not what `apply` would write from the originals and the records: a text put
   back, a dropped segment restored, an excluded session present, audio that differs from the screened
   audio;
@@ -168,10 +240,11 @@ or a segment drop is for other flagged content the reviewer wants removed.
   a previous manifest.
 
 After a text is corrected, screen the session again, resolve the new flags, apply and check. A
-re-screen keeps the dispositions of every field whose text and fill are unchanged. The problems name
-the session, segment and field, or the flag, and are printed to standard error; nothing of the text
-itself is printed. From Python, `screening.release.check_release(candidate, originals, state_dir,
-fills_dir=None)` returns the problems as a list.
+re-screen keeps the dispositions of every field whose text and fill are unchanged, and holds any mask
+or drop the correction took from its flag. The problems name the session, segment and field, or the
+flag or held decision, and are printed to standard error; nothing of the text itself is printed.
+From Python, `screening.release.check_release(candidate, originals, state_dir, fills_dir=None)`
+returns the problems as a list.
 
 ## Trying it locally
 
@@ -220,3 +293,7 @@ fine; the reviewer is the judgement, and these are the limits to keep in view wh
 - **Email addresses** need an `at` or an `@`; a domain alone is not flagged.
 - **Text that changed.** A corrected transcript must be screened again; the check enforces it but
   cannot say what the correction introduced.
+- **Audio that changed.** The screen never reads the audio, and a review record does not identify
+  the audio file it was made for. A track that is replaced or re-cut after review keeps its record's
+  intervals, which then point at other speech. When a session's audio is replaced, go through its
+  masks, drops and held decisions again against the new audio.
