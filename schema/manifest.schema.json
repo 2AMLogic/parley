@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/2AMLogic/parley/schema/manifest.schema.json",
+  "title": "A dataset manifest",
+  "description": "The index of a release: what it is, under what licence, and the sessions it holds.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/schema_version" },
+    "name": {
+      "description": "The name of the release.",
+      "$ref": "common.schema.json#/$defs/slug"
+    },
+    "version": {
+      "description": "The version of the release.",
+      "$ref": "common.schema.json#/$defs/version"
+    },
+    "date": {
+      "description": "The day the release was built.",
+      "$ref": "common.schema.json#/$defs/date"
+    },
+    "licence": {
+      "description": "The licence of the manifest and of anything it does not list separately.",
+      "$ref": "common.schema.json#/$defs/licence"
+    },
+    "items": {
+      "description": "The sessions of the release, one entry each.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/session_id" },
+          "path": {
+            "description": "Where the session record sits, relative to the directory that holds the manifest.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*\\.json$",
+            "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+          },
+          "split": {
+            "description": "The split of the session, the same one its record names.",
+            "$ref": "common.schema.json#/$defs/split"
+          },
+          "licence": { "$ref": "common.schema.json#/$defs/licence" },
+          "provenance": { "$ref": "common.schema.json#/$defs/provenance" }
+        },
+        "required": ["id", "path", "split", "licence", "provenance"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schema_version", "name", "version", "date", "licence", "items"],
+  "additionalProperties": false
+}

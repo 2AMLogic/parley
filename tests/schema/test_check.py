@@ -1,0 +1,331 @@
+"""The example passes; a speaker in two splits, and every other inconsistent record, is reported."""
+
+import pytest
+
+from schema.check import check_manifests, main
+from tests.schema.support import (
+    EXAMPLE,
+    TWO_SPLITS,
+    changed,
+    example,
+    label,
+    read,
+    release,
+    write,
+)
+
+MANIFEST = "manifest.json"
+SESSION = "sessions/SE0001.json"
+S0001 = "speakers/S0001.json"
+S0002 = "speakers/S0002.json"
+ITEM = ("items", 0)
+SEGMENT = ("segments", 0)
+ASSIGNED = "speaker S0001 is assigned to split "
+
+
+def speaker_split(root, relative):
+    return f"{label(root / relative)}: $.split"
+
+
+TWO_SPLITS_PROBLEM = (
+    f"{label(TWO_SPLITS / 'sessions/SE0002.json')}: $.speakers[0]: {ASSIGNED}"
+    f"'dev' here and to split 'train' in {speaker_split(TWO_SPLITS, S0001)}"
+)
+
+
+def apply(root, changes):
+    """Write each change in ``changes`` over the example, into ``root``.
+
+    A change is a file under the release followed by one or more ``(path, value)`` pairs for it.
+    """
+    for relative, *mutations in changes:
+        write(root, relative, changed(read(EXAMPLE / relative), *mutations))
+
+
+def places(root):
+    return {"session": label(root / SESSION), "manifest": label(root / MANIFEST)}
+
+
+class TestExampleRelease:
+    def test_it_passes(self):
+        result = check_manifests([EXAMPLE / MANIFEST])
+
+        assert result.problems == []
+        assert (result.manifests, result.sessions, result.speakers) == (1, 1, 2)
+
+    def test_the_command_exits_0(self, capsys):
+        assert main([str(EXAMPLE)]) == 0
+        assert (
+            capsys.readouterr().out == "OK: 1 manifest, 1 session and 2 speaker records checked\n"
+        )
+
+
+class TestSpeakerInTwoSplits:
+    def test_the_committed_fixture_is_reported(self):
+        assert check_manifests([TWO_SPLITS / MANIFEST]).problems == [TWO_SPLITS_PROBLEM]
+
+    def test_the_command_exits_1_and_names_the_problem(self, capsys):
+        assert main([str(TWO_SPLITS)]) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == f"{TWO_SPLITS_PROBLEM}\n1 problem found\n"
+
+    def test_the_same_speaker_in_two_manifests_is_reported(self, tmp_path):
+        first, second = tmp_path / "first", tmp_path / "second"
+        release(first)
+        release(second)
+        apply(
+            second,
+            [
+                (S0001, (("split",), "dev")),
+                (SESSION, (("speakers", 0, "split"), "dev"), (("split",), "dev")),
+                (MANIFEST, (("items", 0, "split"), "dev")),
+            ],
+        )
+
+        problems = check_manifests([first / MANIFEST, second / MANIFEST]).problems
+
+        assert problems == [
+            f"{speaker_split(second, S0001)}: speaker S0001 is assigned to split 'dev' here and to "
+            f"split 'train' in {speaker_split(first, S0001)}",
+            f"{label(second / SESSION)}: $.speakers[0]: {ASSIGNED}'dev' here "
+            f"and to split 'train' in {speaker_split(first, S0001)}",
+        ]
+
+    def test_a_speaker_record_and_a_session_that_disagree_are_reported(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        apply(root, [(S0002, (("split",), "dev"))])
+
+        assert check_manifests([root / MANIFEST]).problems == [
+            f"{label(root / SESSION)}: $.speakers[1]: speaker S0002 is assigned to split "
+            f"'train' here and to split 'dev' in {speaker_split(root, S0002)}"
+        ]
+
+
+class TestOneInconsistency:
+    @pytest.mark.parametrize(
+        ("changes", "expected"),
+        [
+            pytest.param(
+                [(S0002, (("split",), "dev")), (SESSION, (("speakers", 1, "split"), "dev"))],
+                "{session}: $.split: split 'train' is less restrictive than speaker S0002's 'dev'",
+                id="a-session-sits-in-a-split-below-one-of-its-speakers",
+            ),
+            pytest.param(
+                [
+                    (
+                        SESSION,
+                        (("speakers", 1, "code"), "S0001"),
+                        (("tracks", 1, "speaker"), "S0001"),
+                        (("segments", 1, "speaker"), "S0001"),
+                        (("tracks", 1, "provenance"), ["human:S0001"]),
+                        (("provenance",), ["human:S0001"]),
+                    ),
+                    (MANIFEST, (("items", 0, "provenance"), ["human:S0001"])),
+                ],
+                "{session}: $.speakers: the two speakers are not distinct",
+                id="a-session-has-the-same-speaker-twice",
+            ),
+            pytest.param(
+                [
+                    (
+                        SESSION,
+                        (("tracks", 1, "speaker"), "S0001"),
+                        (("tracks", 1, "provenance"), ["human:S0001"]),
+                        (("segments", 1, "speaker"), "S0001"),
+                    )
+                ],
+                "{session}: $.tracks: the tracks do not have one track per speaker",
+                id="both-tracks-belong-to-one-speaker",
+            ),
+            pytest.param(
+                [(SESSION, ((*SEGMENT, "speaker"), "S0002"))],
+                "{session}: $.segments[0].speaker: 'S0002' is not the speaker on track T0001",
+                id="a-segment-names-a-speaker-who-is-not-on-its-track",
+            ),
+            pytest.param(
+                [(SESSION, ((*SEGMENT, "track"), "T0009"))],
+                "{session}: $.segments[0].track: 'T0009' is not a track of this session",
+                id="a-segment-names-a-track-the-session-does-not-have",
+            ),
+            pytest.param(
+                [(SESSION, ((*SEGMENT, "start"), 2.0))],
+                "{session}: $.segments[0]: end 2.0 does not come after start 2.0",
+                id="a-segment-ends-before-it-starts",
+            ),
+            pytest.param(
+                [(SESSION, ((*SEGMENT, "end"), 7.0))],
+                "{session}: $.segments[0]: 7.0 is beyond the end of track T0001",
+                id="a-segment-runs-past-the-end-of-its-track",
+            ),
+            pytest.param(
+                [
+                    (
+                        SESSION,
+                        (("segments", 1, "track"), "T0001"),
+                        (("segments", 1, "speaker"), "S0001"),
+                        (("segments", 1, "start"), 1.0),
+                        (("segments", 1, "end"), 3.0),
+                    )
+                ],
+                "{session}: $.segments[1]: overlaps segment SG0001 on track T0001",
+                id="two-segments-of-one-track-overlap",
+            ),
+            pytest.param(
+                [(SESSION, (("segments", 1, "id"), "SG0001"))],
+                "{session}: $.segments[1].id: segment id 'SG0001' is used twice",
+                id="a-segment-id-is-used-twice",
+            ),
+            pytest.param(
+                [(SESSION, ((*SEGMENT, "translation", "language"), "en"))],
+                "{session}: $.segments[0].translation.language: the translation is in 'en', "
+                "the language of the segment",
+                id="a-translation-is-in-the-language-of-its-segment",
+            ),
+            pytest.param(
+                [
+                    (SESSION, (("provenance",), ["human:S0001"])),
+                    (MANIFEST, (("items", 0, "provenance"), ["human:S0001"])),
+                ],
+                "{session}: $.provenance: must name both speakers, S0001 and S0002, "
+                "as its only producers",
+                id="a-session-provenance-leaves-out-a-speaker",
+            ),
+            pytest.param(
+                [
+                    (SESSION, (("provenance",), ["human:S0001", "human:S0002", "human:R0007"])),
+                    (
+                        MANIFEST,
+                        (("items", 0, "provenance"), ["human:S0001", "human:S0002", "human:R0007"]),
+                    ),
+                ],
+                "{session}: $.provenance: must name both speakers, S0001 and S0002, "
+                "as its only producers",
+                id="a-session-provenance-names-someone-else",
+            ),
+            pytest.param(
+                [(SESSION, (("tracks", 0, "provenance"), ["human:S0002"]))],
+                "{session}: $.tracks[0].provenance: the track of S0001 must be produced "
+                "by 'human:S0001'",
+                id="a-track-provenance-names-another-speaker",
+            ),
+            pytest.param(
+                [(MANIFEST, ((*ITEM, "split"), "dev"))],
+                "{manifest}: $.items[0].split: 'dev' is not the split 'train' of session SE0001",
+                id="a-manifest-item-names-another-split-than-its-session",
+            ),
+            pytest.param(
+                [(MANIFEST, ((*ITEM, "id"), "SE0002"))],
+                "{manifest}: $.items[0].id: 'SE0002' is not the id 'SE0001' of the session record",
+                id="a-manifest-item-names-another-id-than-its-session",
+            ),
+            pytest.param(
+                [(MANIFEST, ((*ITEM, "licence"), "CC0-1.0"))],
+                "{manifest}: $.items[0].licence: 'CC0-1.0' is not the licence 'CC-BY-4.0' "
+                "of session SE0001",
+                id="a-manifest-item-names-another-licence-than-its-session",
+            ),
+            pytest.param(
+                [(MANIFEST, ((*ITEM, "provenance"), ["human:S0001"]))],
+                "{manifest}: $.items[0].provenance: ['human:S0001'] is not the provenance "
+                "of session SE0001",
+                id="a-manifest-item-has-another-provenance-than-its-session",
+            ),
+            pytest.param(
+                [(MANIFEST, (("items",), [example(MANIFEST)["items"][0]] * 2))],
+                "{manifest}: $.items[1].id: session SE0001 is listed twice",
+                id="a-session-is-listed-twice",
+            ),
+            pytest.param(
+                [(MANIFEST, ((*ITEM, "path"), "sessions/SE0009.json"))],
+                "{manifest}: $.items[0].path: sessions/SE0009.json: not found",
+                id="a-manifest-item-points-at-a-session-that-is-not-there",
+            ),
+        ],
+    )
+    def test_it_is_reported_once(self, tmp_path, changes, expected):
+        root = tmp_path / "release"
+        release(root)
+        apply(root, changes)
+
+        assert check_manifests([root / MANIFEST]).problems == [expected.format(**places(root))]
+
+    def test_a_speaker_without_a_record_is_reported(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        (root / S0002).unlink()
+
+        assert check_manifests([root / MANIFEST]).problems == [
+            f"{label(root / SESSION)}: $.speakers[1].code: speaker S0002 has no record in speakers/"
+        ]
+
+
+class TestBrokenFiles:
+    def test_a_session_that_fails_its_schema_reports_only_that(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        speakers = example(SESSION)["speakers"]
+        apply(root, [(SESSION, (("speakers",), speakers + speakers[:1]))])
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / SESSION)}: $.speakers: ")
+
+    def test_a_manifest_that_fails_its_schema_does_not_read_its_sessions(self, tmp_path):
+        root = tmp_path / "release"
+        manifest = release(root)
+        item = example(MANIFEST)["items"][0]
+        del item["licence"]
+        write(root, MANIFEST, {**example(MANIFEST), "items": [item, {**item, "path": "nope.json"}]})
+
+        assert check_manifests([manifest]).problems == [
+            f"{label(manifest)}: $.items[0]: 'licence' is a required property",
+            f"{label(manifest)}: $.items[1]: 'licence' is a required property",
+        ]
+
+    def test_a_file_that_is_not_json_is_reported(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        (root / SESSION).write_text("{not json", encoding="utf-8")
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / SESSION)}: not valid JSON: ")
+
+    def test_a_speaker_record_that_fails_its_schema_is_reported_and_left_out(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        write(root, S0002, changed(example(S0002), (("split",), "valid")))
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / S0002)}: $.split: ")
+
+
+class TestCommand:
+    def test_a_directory_without_a_manifest_exits_2(self, tmp_path, capsys):
+        assert main([str(tmp_path)]) == 2
+        assert capsys.readouterr().err == f"{tmp_path}: manifest.json not found\n"
+
+    def test_one_record_is_checked_against_one_schema(self, capsys):
+        path = EXAMPLE / SESSION
+
+        assert main(["--kind", "session", str(path)]) == 0
+        assert capsys.readouterr().out == f"OK: {path} is a valid session\n"
+
+        assert main(["--kind", "speaker", str(path)]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err.startswith(f"{label(path)}: ")
+        assert captured.err.endswith("problems found\n")
+
+    def test_an_unknown_kind_is_a_usage_error(self):
+        with pytest.raises(SystemExit) as raised:
+            main(["--kind", "track", "x.json"])
+
+        assert raised.value.code == 2

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "SE0001",
+  "scenario_id": "placeholder-scenario",
+  "date": "2026-01-01",
+  "split": "train",
+  "speakers": [
+    { "code": "S0001", "split": "train" },
+    { "code": "S0002", "split": "train" }
+  ],
+  "tracks": [
+    {
+      "id": "T0001",
+      "speaker": "S0001",
+      "audio": "audio/SE0001/T0001.flac",
+      "codec": "flac",
+      "sample_rate": 16000,
+      "channels": 1,
+      "duration": 6.0,
+      "recording": { "device_class": "laptop", "room_noise": "quiet" },
+      "provenance": ["human:S0001"]
+    },
+    {
+      "id": "T0002",
+      "speaker": "S0002",
+      "audio": "audio/SE0001/T0002.wav",
+      "codec": "wav",
+      "sample_rate": 48000,
+      "channels": 1,
+      "duration": 6.5,
+      "recording": { "device_class": "phone", "room_noise": "moderate" },
+      "provenance": ["human:S0002"]
+    }
+  ],
+  "segments": [
+    {
+      "id": "SG0001",
+      "track": "T0001",
+      "speaker": "S0001",
+      "language": "en",
+      "start": 0.0,
+      "end": 2.0,
+      "transcript": {
+        "text": "TRANSCRIPT-PLACEHOLDER-1",
+        "provenance": ["model:parley-asr@0.1.0"],
+        "review": { "status": "reviewed", "by": "R0007" }
+      },
+      "translation": {
+        "language": "es",
+        "text": "TRANSLATION-PLACEHOLDER-1",
+        "provenance": ["human:R0007"],
+        "review": { "status": "unreviewed" }
+      }
+    },
+    {
+      "id": "SG0002",
+      "track": "T0002",
+      "speaker": "S0002",
+      "language": "es",
+      "start": 2.5,
+      "end": 4.25,
+      "transcript": {
+        "text": "TRANSCRIPT-PLACEHOLDER-2",
+        "provenance": ["human:R0008"],
+        "review": { "status": "reviewed", "by": "R0009" }
+      },
+      "translation": {
+        "language": "en",
+        "text": "TRANSLATION-PLACEHOLDER-2",
+        "provenance": ["human:R0008"],
+        "review": { "status": "reviewed", "by": "R0009" }
+      }
+    }
+  ],
+  "licence": "CC-BY-4.0",
+  "provenance": ["human:S0001", "human:S0002"]
+}
