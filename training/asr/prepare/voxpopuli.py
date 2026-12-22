@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from training.asr.corpus import Utterance, audio_seconds, write_list
+from training.asr.corpus import Utterance, atomic_output, audio_seconds, write_list
 from training.asr.prepare import common
 
 ASR_LANGUAGES = (
@@ -78,6 +78,15 @@ def sessions(rows: Sequence[dict]) -> dict[str, list[str]]:
     return {year: sorted(names) for year, names in sorted(found.items())}
 
 
+def _audio_info(path: Path):
+    if path.is_file():
+        try:
+            return sf.info(path)
+        except sf.LibsndfileError:
+            pass
+    return None
+
+
 def cut_session(recording: Path, rows: list[dict], out_dir: Path) -> list[tuple[dict, Path]]:
     """Cut every row's pieces out of ``recording`` into ``out_dir``; return each with its file."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -88,14 +97,25 @@ def cut_session(recording: Path, rows: list[dict], out_dir: Path) -> list[tuple[
         total = len(source)
         for row in rows:
             target = out_dir / f"{session}-{row['id_']}.ogg"
-            if not target.is_file():
+            spans = [
+                (min(int(float(start) * rate), total), min(int(float(end) * rate), total))
+                for start, end in json.loads(row["vad"])
+            ]
+            expected = sum(max(last - first, 0) for first, last in spans)
+            info = _audio_info(target)
+            if info is None or (info.frames, info.samplerate, info.channels) != (
+                expected,
+                rate,
+                source.channels,
+            ):
                 pieces = []
-                for start, end in json.loads(row["vad"]):
-                    first = min(int(float(start) * rate), total)
-                    last = min(int(float(end) * rate), total)
+                for first, last in spans:
                     source.seek(first)
                     pieces.append(source.read(max(last - first, 0), dtype="float32"))
-                sf.write(str(target), np.concatenate(pieces), rate, format="OGG", subtype="VORBIS")
+                with atomic_output(target) as temporary:
+                    sf.write(
+                        temporary, np.concatenate(pieces), rate, format="OGG", subtype="VORBIS"
+                    )
             cut.append((row, target))
     return cut
 
@@ -148,29 +168,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw = home / "raw_audios"
     transcribed = home / "transcribed_data"
     for year, names in sessions(rows).items():
-        missing = [name for name in names if not (raw / year / f"{name}_original.ogg").is_file()]
-        if not missing:
-            continue
+        sizes = {}
+        for name in names:
+            path = raw / year / f"{name}_original.ogg"
+            info = _audio_info(path)
+            sizes[f"original/{year}/{path.name}"] = (
+                path.stat().st_size if info is not None and info.frames > 0 else None
+            )
+        missing = None in sizes.values()
         archive = common.find_or_fetch(
             f"original_{year}.tar",
             RECORDINGS.format(year=year),
             home / "archives",
             archives=args.archives,
-            download=args.download,
+            download=args.download and missing,
             md5=None,
         )
         if archive is None:
+            if not missing:
+                continue
             print(
                 f"the {year} recordings are missing and their archive was not found: "
                 "pass --download or --archives DIR",
                 file=sys.stderr,
             )
             return 2
-        wanted = {f"original/{year}/{name}_original.ogg" for name in missing}
         common.untar_only(
             archive.path,
             raw,
-            wanted.__contains__,
+            sizes,
             strip="original/",
             keep=args.keep_archives or not archive.downloaded,
         )

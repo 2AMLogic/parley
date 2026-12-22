@@ -2,9 +2,9 @@
 
 import pytest
 
-from tests.training.asr.support import run_main, write_audio
+from tests.training.asr.support import audio_bytes, make_archive, run_main, write_audio
 from training.asr.corpus import read_list
-from training.asr.prepare import mls
+from training.asr.prepare import common, mls
 
 SPLIT = "mls_spanish_opus/dev"
 FIRST = "3796_2162_000001\ty á los hijos de los extranjeros\n"
@@ -74,6 +74,21 @@ class TestMain:
 
         rows = read_list(tmp_path / "data" / "mls/spanish/dev.jsonl")
         assert [row.id for row in rows] == ["3796_2162_000001"]
+
+    def test_retry_restores_audio_when_the_transcript_survived(self, tmp_path, monkeypatch):
+        home = tmp_path / "mls"
+        split = home / SPLIT
+        split.mkdir(parents=True)
+        (split / "transcripts.txt").write_text(FIRST)
+        audio = f"{SPLIT}/audio/3796/2162/3796_2162_000001.opus"
+        archive = make_archive(
+            home / "archives/mls_spanish_opus.tar.gz",
+            {f"{SPLIT}/transcripts.txt": FIRST.encode(), audio: audio_bytes(0.5, format="OGG")},
+        )
+        monkeypatch.setitem(mls.ARCHIVE_MD5, "spanish", common.md5_of(archive))
+
+        assert run_main(mls, "--root", tmp_path, "--splits", "dev") == 0
+        assert [row.id for row in read_list(home / "spanish/dev.jsonl")] == ["3796_2162_000001"]
 
     def test_a_partly_unpacked_corpus_asks_for_the_archive(self, tmp_path, capsys):
         audio = tmp_path / "data" / "mls" / "mls_spanish_opus/train/audio/a/b/5_6_000000.opus"

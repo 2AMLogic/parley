@@ -1,6 +1,8 @@
 """LibriSpeech: every transcript line of a split, with the audio it names."""
 
 import shutil
+import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -130,6 +132,52 @@ class TestMain:
                 tmp_path / "archives",
             )
         assert archive.exists()
+
+    def test_retry_restores_a_missing_chapter_from_the_archive(self, tmp_path, monkeypatch):
+        root = tmp_path / "data"
+        home = root / "librispeech"
+        for member, payload in MEMBERS.items():
+            path = home / member
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+        chapter = "LibriSpeech/dev-clean/104/1"
+        members = {
+            **MEMBERS,
+            f"{chapter}/104-1.trans.txt": b"104-1-00001  SECOND CHAPTER\n",
+            f"{chapter}/104-1-00001.flac": audio_bytes(0.5),
+        }
+        archive = archive_at(tmp_path / "archives/dev-clean.tar.gz", members)
+        monkeypatch.setitem(librispeech.MD5, "dev-clean", common.md5_of(archive))
+
+        assert (
+            run_main(
+                librispeech, "--root", root, "--splits", "dev-clean", "--archives", archive.parent
+            )
+            == 0
+        )
+        assert [row.id for row in read_list(home / "dev-clean.jsonl")] == [
+            "103-1240-00001",
+            "103-1240-00002",
+            "104-1-00001",
+        ]
+
+    def test_an_interrupted_extraction_cannot_publish_a_partial_list(self, tmp_path, monkeypatch):
+        archive = self.setUp(tmp_path, monkeypatch)
+        home = tmp_path / "data/librispeech"
+        args = ["--root", home.parent, "--splits", "dev-clean", "--archives", archive.parent]
+
+        def interrupt(tar, destination, **kwargs):
+            (Path(destination) / CHAPTER).mkdir(parents=True)
+            raise OSError("interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tarfile.TarFile, "extractall", interrupt)
+            with pytest.raises(OSError, match="interrupted"):
+                run_main(librispeech, *args)
+        assert not (home / CHAPTER).exists()
+        assert not (home / "dev-clean.jsonl").exists()
+        assert run_main(librispeech, *args) == 0
+        assert len(read_list(home / "dev-clean.jsonl")) == 2
 
     def test_an_extracted_split_is_not_extracted_again(self, tmp_path):
         write_audio(tmp_path / "data" / "librispeech" / CHAPTER / "103-1240-00001.flac", 1.0)

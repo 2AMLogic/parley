@@ -82,23 +82,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     lists = {}
     for split in args.splits:
         unpacked = home / "LibriSpeech" / split
-        if not unpacked.is_dir():
-            archive = common.find_or_fetch(
-                f"{split}.tar.gz",
-                URL.format(split=split),
-                home / "archives",
-                archives=args.archives,
-                download=args.download,
-                md5=MD5[split],
+        if not common.ensure_unpacked(
+            f"{split}.tar.gz",
+            URL.format(split=split),
+            home,
+            unpacked=unpacked.is_dir(),
+            archives=args.archives,
+            download=args.download,
+            keep=args.keep_archives,
+            md5=MD5[split],
+        ):
+            print(
+                f"{split} is not unpacked and its archive was not found: "
+                "pass --download or --archives DIR",
+                file=sys.stderr,
             )
-            if archive is None:
-                print(
-                    f"{split} is not unpacked and its archive was not found: "
-                    "pass --download or --archives DIR",
-                    file=sys.stderr,
-                )
-                return 2
-            common.untar(archive.path, home, keep=args.keep_archives or not archive.downloaded)
+            return 2
         lists[split] = collect(unpacked, args.root)[: args.limit]
         write_list(home / f"{split}.jsonl", lists[split])
     common.report(lists)

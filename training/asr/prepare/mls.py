@@ -75,23 +75,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     home = args.root / "mls"
     unpacked = home / f"mls_{args.language}_opus"
-    if not all((unpacked / split / "transcripts.txt").is_file() for split in args.splits):
-        archive = common.find_or_fetch(
-            f"mls_{args.language}_opus.tar.gz",
-            URL.format(language=args.language),
-            home / "archives",
-            archives=args.archives,
-            download=args.download,
-            md5=ARCHIVE_MD5[args.language],
+    if not common.ensure_unpacked(
+        f"mls_{args.language}_opus.tar.gz",
+        URL.format(language=args.language),
+        home,
+        unpacked=all((unpacked / split / "transcripts.txt").is_file() for split in args.splits),
+        archives=args.archives,
+        download=args.download,
+        keep=args.keep_archives,
+        md5=ARCHIVE_MD5[args.language],
+    ):
+        print(
+            f"MLS {args.language} is not unpacked and its archive was not found: "
+            "pass --download or --archives DIR",
+            file=sys.stderr,
         )
-        if archive is None:
-            print(
-                f"MLS {args.language} is not unpacked and its archive was not found: "
-                "pass --download or --archives DIR",
-                file=sys.stderr,
-            )
-            return 2
-        common.untar(archive.path, home, keep=args.keep_archives or not archive.downloaded)
+        return 2
     lists = {}
     for split in args.splits:
         lists[split] = collect(unpacked / split, args.root)[: args.limit]

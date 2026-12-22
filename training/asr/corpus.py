@@ -7,9 +7,11 @@ to the data root, the transcript as the source wrote it, its length in seconds a
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
@@ -68,6 +70,15 @@ def read_list(path: Path) -> list[Utterance]:
     return rows
 
 
+@contextmanager
+def atomic_output(path: Path) -> Iterator[Path]:
+    """Replace a corpus file only after its writer has finished and closed it."""
+    with TemporaryDirectory(dir=path.parent, prefix=".write-") as staging:
+        temporary = Path(staging) / "output"
+        yield temporary
+        temporary.replace(path)
+
+
 def write_list(path: Path, utterances: Iterable[Utterance]) -> None:
     """Write ``utterances`` to ``path`` as JSON Lines, refusing a repeated id."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +89,7 @@ def write_list(path: Path, utterances: Iterable[Utterance]) -> None:
         if utterance.id in seen:
             raise ValueError(f"{path}: repeated id {utterance.id!r}")
         seen.add(utterance.id)
-    with path.open("w", encoding="utf-8") as handle:
+    with atomic_output(path) as temporary, temporary.open("w", encoding="utf-8") as handle:
         for utterance in rows:
             handle.write(json.dumps(utterance.to_dict(), ensure_ascii=False) + "\n")
 

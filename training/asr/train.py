@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -131,12 +132,14 @@ def train(
     models.configure_training(model, settings)
     model.to(device)
     dataset = UtteranceDataset(kept, root, normaliser, vocab)
-    fittable = [
-        index
-        for index, row in enumerate(kept)
-        if len(dataset.labels(index)) < models.frame_count(model, int(row.seconds * SAMPLE_RATE))
-    ]
-    kept = [kept[index] for index in fittable]
+    fittable = []
+    for index, row in enumerate(kept):
+        labels = dataset.labels(index)
+        # Adjacent identical labels need a separating blank in the CTC alignment.
+        required = len(labels) + sum(a == b for a, b in pairwise(labels))
+        if required <= models.frame_count(model, round(row.seconds * SAMPLE_RATE)):
+            fittable.append(row)
+    kept = fittable
     unfittable = len(dataset) - len(kept)
     dropped_counts["labels_do_not_fit"] = unfittable
     _require_training_rows(kept, dropped_counts)

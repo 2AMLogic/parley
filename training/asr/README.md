@@ -77,6 +77,11 @@ those are kept, while an archive the script downloaded itself is deleted after u
 `--keep-archives` is given. VoxPopuli needs all twelve yearly archives for every language, so keep
 them when preparing both languages.
 
+Interrupted commands can be rerun with the same arguments. For LibriSpeech and MLS, preparation
+records the archive checksum after extraction completes. When recovering an older extraction,
+supply the original archive so the command can restore missing chapters or audio. Complete
+manually unpacked splits can still be used without an archive.
+
 Things to know:
 
 - **VoxPopuli is distributed as whole parliament recordings.** The script downloads the archives,

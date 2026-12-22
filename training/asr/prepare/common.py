@@ -7,11 +7,12 @@ import shutil
 import tarfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from training.asr.corpus import Utterance, list_stats, speaker_overlap
+from training.asr.corpus import Utterance, atomic_output, list_stats, speaker_overlap
 
 CHUNK = 1 << 20
 USER_AGENT = "parley-asr (https://github.com/2AMLogic/parley)"
@@ -85,42 +86,85 @@ def find_or_fetch(
     return Archive(fetch(url, store / name, md5), downloaded=True)
 
 
-def untar(archive: Path, into: Path, *, keep: bool = False) -> None:
-    """Unpack every member of ``archive`` under ``into``, then delete it unless ``keep``."""
-    into.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as tar:
-        try:
-            tar.extractall(into, filter="data")
-        except TypeError:
-            for member in tar.getmembers():
-                _safe(member.name)
-            tar.extractall(into)
-    if not keep:
-        archive.unlink()
+def ensure_unpacked(
+    name: str,
+    url: str,
+    home: Path,
+    *,
+    unpacked: bool,
+    archives: Path | None,
+    download: bool,
+    keep: bool,
+    md5: str,
+) -> bool:
+    """Recover an unfinished extraction, or use a separately unpacked corpus."""
+    state = home / f".{name}.state"
+    previous = state.read_text() if state.is_file() else None
+    if unpacked and previous == md5:
+        return True
+
+    # Older preparations and manually unpacked data have no receipt. If an archive
+    # is available, replay it once to restore even entirely missing chapters.
+    needs_archive = not unpacked or previous is not None
+    archive = find_or_fetch(
+        name,
+        url,
+        home / "archives",
+        archives=archives,
+        download=download and needs_archive,
+        md5=md5,
+    )
+    if archive is None:
+        return not needs_archive
+
+    home.mkdir(parents=True, exist_ok=True)
+    state.write_text("extracting")
+    with TemporaryDirectory(dir=home, prefix=".unpack-") as staging:
+        with tarfile.open(archive.path) as tar:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(staging, filter="data")
+            else:
+                for member in tar.getmembers():
+                    _safe(member.name)
+                tar.extractall(staging)
+        for entry in Path(staging).iterdir():
+            _publish_entry(entry, home / entry.name)
+    with atomic_output(state) as complete:
+        complete.write_text(md5)
+    if archive.downloaded and not keep:
+        archive.path.unlink()
+    return True
+
+
+def _publish_entry(source: Path, target: Path) -> None:
+    # Move new splits as a unit. Overlay complete members when repairing an existing
+    # split or adding another split beneath the shared LibriSpeech directory.
+    if source.is_dir() and not source.is_symlink() and target.is_dir() and not target.is_symlink():
+        for entry in source.iterdir():
+            _publish_entry(entry, target / entry.name)
+    else:
+        source.replace(target)
 
 
 def untar_only(
-    archive: Path, into: Path, wanted: Callable[[str], bool], *, strip: str = "", keep: bool = False
-) -> list[str]:
-    """Copy out of an uncompressed tar only the members ``wanted`` names; return their names.
-
-    ``strip`` is removed from the front of each member name to make its path under ``into``.
-    """
-    found = []
+    archive: Path, into: Path, sizes: Mapping[str, int | None], *, strip: str, keep: bool
+) -> None:
+    """Restore selected tar members. A cached size of None means absent or unreadable."""
+    missing = {name for name, size in sizes.items() if size is None}
     with tarfile.open(archive, "r:") as tar:
         for member in tar:
-            if not member.isfile() or not wanted(member.name):
+            if not member.isfile() or member.name not in sizes or sizes[member.name] == member.size:
                 continue
-            relative = _safe(member.name[len(strip) :] if strip else member.name)
-            target = into / relative
+            target = into / _safe(member.name.removeprefix(strip))
             target.parent.mkdir(parents=True, exist_ok=True)
-            source = tar.extractfile(member)
-            with source, target.open("wb") as out:
-                shutil.copyfileobj(source, out, CHUNK)
-            found.append(member.name)
+            with tar.extractfile(member) as source, atomic_output(target) as temporary:
+                with temporary.open("wb") as out:
+                    shutil.copyfileobj(source, out, CHUNK)
+            missing.discard(member.name)
+    if missing:
+        raise ValueError(f"{archive} lacks requested recording {min(missing)}")
     if not keep:
         archive.unlink()
-    return found
 
 
 def _safe(name: str) -> Path:

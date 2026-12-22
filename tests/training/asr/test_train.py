@@ -62,13 +62,14 @@ class TestPrecision:
 
 
 class TestMain:
-    def data(self, root):
+    def data(self, root, train_text="THE CAT"):
         for split, count in (("train", 6), ("dev", 2)):
             rows = []
             for number in range(count):
                 write_audio(root / f"en/{split}-{number}.wav", 0.5, seed=number)
+                text = train_text if split == "train" else "THE CAT"
                 rows.append(
-                    Utterance(f"{split}-{number}", f"en/{split}-{number}.wav", "THE CAT", 0.5, "S1")
+                    Utterance(f"{split}-{number}", f"en/{split}-{number}.wav", text, 0.5, "S1")
                 )
             write_list(root / f"en/{split}.jsonl", rows)
 
@@ -120,6 +121,22 @@ class TestMain:
         assert report["optimizer_steps"] == 1
         assert report["train_utterances"] == 6
         assert (tmp_path / "runs" / "x" / "best" / "vocab.json").is_file()
+
+    @pytest.mark.parametrize("text", ["AB" * 12, "AAB" * 6])
+    def test_an_exact_ctc_alignment_can_train(self, tmp_path, text):
+        write_register(tmp_path, dump(register_data()))
+        root = tmp_path / "data"
+        self.data(root, train_text=text)  # Both alignments fill all 24 unpadded frames.
+        config = load_config(self.scratch_config(tmp_path))
+        out = tmp_path / "run"
+
+        report = train.train(
+            config, root=root, out=out, device_name="cpu", workers=0, cpu_threads=1
+        )
+
+        assert report["dropped"]["labels_do_not_fit"] == 0
+        assert report["optimizer_steps"] == 1
+        assert (out / "best/model.safetensors").is_file()
 
     def test_the_logged_loss_is_the_mean_over_the_micro_batches(self, tmp_path, monkeypatch):
         write_register(tmp_path, dump(register_data()))
@@ -241,6 +258,7 @@ class TestMain:
         [
             ("length", "by_length=6, no_transcript=0, labels_do_not_fit=0"),
             ("empty", "by_length=0, no_transcript=6, labels_do_not_fit=0"),
+            ("repeats", "by_length=0, no_transcript=0, labels_do_not_fit=6"),
             ("unfittable", "by_length=0, no_transcript=0, labels_do_not_fit=6"),
         ],
     )
@@ -254,7 +272,11 @@ class TestMain:
             config = replace(config, data=replace(config.data, min_seconds=0.75))
         else:
             path = root / "en/train.jsonl"
-            text = "..." if filtered_by == "empty" else "THE CAT " * 20
+            text = {
+                "empty": "...",
+                "repeats": "BOOKKEEPER BOOKKEEPER",
+                "unfittable": "THE CAT " * 20,
+            }[filtered_by]
             write_list(
                 path,
                 [replace(row, text=text) for row in train.read_lists(root, ("en/train.jsonl",))],

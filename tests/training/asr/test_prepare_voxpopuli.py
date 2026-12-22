@@ -1,5 +1,8 @@
 """VoxPopuli: rows are cut out of recordings, and no outside model's output is kept."""
 
+import tarfile
+from pathlib import Path
+
 import pytest
 import soundfile as sf
 
@@ -114,6 +117,35 @@ class TestCutSession:
         assert utterance.audio == f"out/{SESSION}-7.ogg"
         assert (utterance.text, utterance.speaker) == ("Pues sí.", "9")
 
+    @pytest.mark.parametrize("readable_prefix", [False, True])
+    def test_an_incomplete_cut_is_replaced(self, tmp_path, readable_prefix):
+        path = tmp_path / "out" / f"{SESSION}-0.ogg"
+        write_audio(path, 0.25)
+        if not readable_prefix:
+            path.write_bytes(b"")
+
+        cut, _ = self.cut(tmp_path, [cut_row("0", "[[1.0, 2.0]]")])
+
+        assert cut[0][1] == path
+        assert sf.info(path).frames == 16000
+
+    def test_an_interrupted_encoder_does_not_publish_a_cut(self, tmp_path, monkeypatch):
+        recording = self.recording(tmp_path)
+        rows = [cut_row("0", "[[1.0, 2.0]]")]
+        out = tmp_path / "out"
+
+        def interrupt(path, *args, **kwargs):
+            Path(path).write_bytes(b"partial audio")
+            raise OSError("interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(voxpopuli.sf, "write", interrupt)
+            with pytest.raises(OSError, match="interrupted"):
+                voxpopuli.cut_session(recording, rows, out)
+        assert not (out / f"{SESSION}-0.ogg").exists()
+        cut = voxpopuli.cut_session(recording, rows, out)
+        assert sf.info(cut[0][1]).frames == 16000
+
     def test_a_piece_already_cut_is_left_alone(self, tmp_path, monkeypatch):
         recording = self.recording(tmp_path)
         rows = [cut_row("0", "[[1.0, 2.0]]")]
@@ -161,6 +193,31 @@ class TestMain:
 
         assert run_main(voxpopuli, "--root", tmp_path, "--lang", "es", "--keep-raw") == 0
         assert recording.exists()
+
+    def test_retry_restores_an_incomplete_raw_recording(self, tmp_path):
+        recording = self.prepare(tmp_path, line("0", "train", "Hola.", "[[1.0, 2.0]]"))
+        archive = tmp_path / "archives/original_2013.tar"
+        archive.parent.mkdir()
+        with tarfile.open(archive, "w") as tar:
+            tar.add(recording, arcname=f"original/2013/{recording.name}")
+        # A prefix with a readable header can still be shorter than the archived recording.
+        recording.write_bytes(recording.read_bytes()[: recording.stat().st_size // 2])
+
+        assert (
+            run_main(
+                voxpopuli,
+                "--root",
+                tmp_path,
+                "--lang",
+                "es",
+                "--archives",
+                archive.parent,
+                "--keep-raw",
+            )
+            == 0
+        )
+        assert sf.info(recording).frames == 160000
+        assert read_list(tmp_path / "voxpopuli/es/train.jsonl")[0].seconds == 1.0
 
     def test_a_limit_takes_the_first_rows_of_each_split(self, tmp_path):
         self.prepare(
