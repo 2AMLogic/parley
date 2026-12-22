@@ -55,6 +55,14 @@ def tracks(result):
     return {track["id"]: track for track in result["tracks"]}
 
 
+def contents(store):
+    """Every directory and file under ``store``, and the bytes of each file."""
+    return {
+        str(path.relative_to(store)): path.read_bytes() if path.is_file() else None
+        for path in store.rglob("*")
+    }
+
+
 class TestExampleSession:
     def test_the_originals_are_kept_byte_for_byte(self, run):
         metadata, store, result = run
@@ -226,6 +234,29 @@ class TestRunningAgain:
             ingest_session(metadata, store)
         assert stored.read_bytes() == b"an earlier upload"
         assert [path for path in store.rglob("*") if path.is_file()] == [stored]
+
+    def test_an_original_in_another_format_on_the_second_track_adds_nothing(self, tmp_path):
+        metadata = upload(tmp_path / "upload")  # T0002 is uploaded as WAV
+        store = tmp_path / "store"
+        stored = store / "audio" / "SE0001" / T2 / "original.flac"
+        stored.parent.mkdir(parents=True)
+        sf.write(stored, [0.1, -0.1] * 8000, 16000)
+        before = contents(store)
+
+        with pytest.raises(IngestError, match=r"T0002.original\.flac: already holds a different"):
+            ingest_session(metadata, store)
+        assert contents(store) == before
+
+    def test_a_track_uploaded_again_in_another_format_changes_nothing(self, tmp_path):
+        store = tmp_path / "store"
+        ingest_session(upload(tmp_path / "upload"), store)
+        before = contents(store)
+        again = upload(tmp_path / "upload", change=put(("tracks", 1, "audio"), "again.flac"))
+        sf.write(again.parent / "again.flac", [0.1, -0.1] * 8000, 16000)
+
+        with pytest.raises(IngestError, match=r"T0002.original\.wav: already holds a different"):
+            ingest_session(again, store)
+        assert contents(store) == before
 
 
 def drop(path):

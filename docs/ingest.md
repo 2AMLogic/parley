@@ -98,7 +98,9 @@ decoding step in front of ingest.
   below 8 kHz and resampled to 16 kHz; a lower one is resampled up, which adds nothing above what it had. The
   level is left alone: nothing is amplified or compressed.
 - **Running ingest again on the same upload gives the same result.** If the store already holds a different
-  original for a track, ingest stops before writing anything, rather than replace it.
+  original for a track, in the same format or another, ingest stops before writing anything, rather than replace
+  it or keep a second one. An original is put in place whole and never over one that is there, and a run reports
+  an original only after reading back what the store holds.
 
 Audio never goes into git (`CLAUDE.md` rule 4). The store is a directory outside the repository.
 

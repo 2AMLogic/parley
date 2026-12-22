@@ -107,3 +107,57 @@ class TestStoreOriginal:
         with pytest.raises(audio.AudioError, match="already holds a different original"):
             audio.store_original(tmp_path / "upload.wav", tmp_path / "original.wav")
         assert (tmp_path / "original.wav").read_bytes() == b"the first upload"
+
+    def test_one_in_another_container_is_a_different_original(self, tmp_path):
+        (tmp_path / "kept").mkdir()
+        (tmp_path / "kept" / "original.flac").write_bytes(b"the first upload")
+        (tmp_path / "upload.wav").write_bytes(b"another upload")
+
+        with pytest.raises(audio.AudioError, match=r"original\.flac: already holds a different"):
+            audio.store_original(tmp_path / "upload.wav", tmp_path / "kept" / "original.wav")
+        assert [path.name for path in (tmp_path / "kept").iterdir()] == ["original.flac"]
+
+    @pytest.mark.parametrize("step", ["check_original", "shutil.copyfile"])
+    @pytest.mark.parametrize("other", [b"another upload", b"one upload"], ids=["differs", "same"])
+    def test_a_result_is_the_stored_original_when_two_runs_store_at_once(
+        self, tmp_path, monkeypatch, step, other
+    ):
+        # A second run stores its upload while the first is at ``step``: after the first has
+        # found the track free, or as it starts to copy.
+        (tmp_path / "first.wav").write_bytes(b"one upload")
+        (tmp_path / "second.wav").write_bytes(other)
+        destination = tmp_path / "kept" / "original.wav"
+        returned = {}
+
+        def store(name):
+            returned[name] = audio.store_original(tmp_path / name, destination)
+
+        owner, _, attribute = step.rpartition(".")
+        target = getattr(audio, owner) if owner else audio
+        real = getattr(target, attribute)
+        overlapped = []
+
+        def overlapping(*args):
+            if overlapped:
+                return real(*args)
+            overlapped.append(True)
+            if owner:  # the other run gets in before this step
+                store("second.wav")
+                return real(*args)
+            real(*args)  # the other run gets in after it
+            store("second.wav")
+            return None
+
+        monkeypatch.setattr(target, attribute, overlapping)
+        if other == b"one upload":
+            store("first.wav")
+        else:
+            with pytest.raises(audio.AudioError, match="already holds a different original"):
+                store("first.wav")
+
+        assert returned.keys() == (
+            {"first.wav", "second.wav"} if other == b"one upload" else {"second.wav"}
+        )
+        assert set(returned.values()) == {audio.sha256(destination)}
+        assert destination.read_bytes() == other
+        assert [path.name for path in destination.parent.iterdir()] == ["original.wav"]

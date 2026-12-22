@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import glob
 import hashlib
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from math import gcd
 from pathlib import Path
@@ -89,27 +93,49 @@ def sha256(path: Path) -> str:
 
 
 def check_original(source: Path, destination: Path) -> None:
-    """Raise unless ``destination`` is free or already holds ``source`` byte for byte.
+    """Raise unless the track of ``destination`` holds no original, or only ``source`` there.
+
+    A track keeps one original, whatever its container: one stored beside ``destination``
+    under another extension is a different original, as one with other bytes is.
 
     Call it for every track of a session before ``store_original`` for any of them: a
     stored original that differs then stops the run before anything of the session is written.
     """
-    if destination.exists() and sha256(destination) != sha256(source):
-        raise AudioError(f"{destination}: already holds a different original than {source}")
+    stored = set(destination.parent.glob(f"{glob.escape(destination.stem)}.*"))
+    if destination.exists():
+        stored.add(destination)
+    for original in sorted(stored):
+        if original != destination or sha256(original) != sha256(source):
+            raise AudioError(f"{original}: already holds a different original than {source}")
 
 
 def store_original(source: Path, destination: Path) -> str:
     """Copy ``source`` to ``destination`` byte for byte and return its SHA-256.
 
-    An original already stored there is left alone: the same bytes are accepted, and
+    An original already stored for the track is left alone: the same bytes are accepted, and
     different bytes are an error, so a second upload never silently replaces the first.
+
+    The copy is made beside ``destination`` and put in place whole, and only where nothing
+    is: of two runs that store at once, one stores and the other is held to what it stored.
+    The digest is returned only once the file at ``destination`` has been read back and
+    is ``source``.
     """
     digest = sha256(source)
+    if not destination.exists():
+        check_original(source, destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(dir=destination.parent, prefix=".", suffix=".part")
+        os.close(handle)
+        copy = Path(name)
+        try:
+            shutil.copyfile(source, copy)
+            if sha256(copy) != digest:
+                raise AudioError(f"{destination}: the stored copy differs from {source}")
+            # A link is made only if nothing has the name, so it cannot replace what
+            # another run stored since the check above.
+            with contextlib.suppress(FileExistsError):
+                os.link(copy, destination)
+        finally:
+            copy.unlink()
     check_original(source, destination)
-    if destination.exists():
-        return digest
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, destination)
-    if sha256(destination) != digest:
-        raise AudioError(f"{destination}: the stored copy differs from {source}")
     return digest
