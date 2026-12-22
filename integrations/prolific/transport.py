@@ -47,6 +47,14 @@ class SentRequest(NamedTuple):
         return json.loads(self.body) if self.body is not None else None
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers) -> None:
+        # Let urllib raise an HTTPError with the original response.
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 class UrllibTransport:
     """Sends requests with urllib. Only GET is retried, because repeating a write can pay twice."""
 
@@ -63,7 +71,9 @@ class UrllibTransport:
         self._max_retries = max_retries
         self._backoff_seconds = backoff_seconds
         self._sleep = sleep
-        self._opener = opener if opener is not None else urllib.request.build_opener().open
+        self._opener = (
+            opener if opener is not None else urllib.request.build_opener(_NoRedirectHandler()).open
+        )
 
     def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None

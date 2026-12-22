@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote_plus, urlencode, urlsplit
 
 from integrations.prolific.models import Submission
 
@@ -19,17 +19,31 @@ _COMPOSITE_OPERATORS = ("and", "or")
 
 def entry_url(site_url: str, params: Sequence[str] = ENTRY_PLACEHOLDERS) -> str:
     """Add the Prolific placeholders to the site's entry URL."""
-    if not site_url.startswith("https://"):
+    parts = urlsplit(site_url)
+    if parts.scheme != "https" or not parts.hostname:
         raise ValueError(f"site_url must be an absolute https URL, got {site_url!r}")
-    separator = "&" if urlsplit(site_url).query else "?"
-    return site_url + separator + "&".join(f"{name}={{{{%{name}%}}}}" for name in params)
+    placeholders = "&".join(f"{name}={_entry_placeholder(name)}" for name in params)
+    query = "&".join(part for part in (parts.query, placeholders) if part)
+    url = parts._replace(query=query).geturl()
+    if invalid := required_entry_placeholders(url, params):
+        raise ValueError(f"Duplicate or invalid Prolific query parameters for {', '.join(invalid)}")
+    return url
 
 
 def required_entry_placeholders(
     url: str, params: Sequence[str] = ENTRY_PLACEHOLDERS
 ) -> tuple[str, ...]:
-    """Return the placeholders missing from a study URL."""
-    return tuple(name for name in params if f"{{{{%{name}%}}}}" not in url)
+    """Return parameters that lack exactly one matching Prolific placeholder in the query."""
+    values: dict[str, list[str]] = {}
+    for parameter in urlsplit(url).query.split("&"):
+        key, _, value = parameter.partition("=")
+        # Decode keys to catch encoded duplicates, but keep Prolific's template syntax literal.
+        values.setdefault(unquote_plus(key), []).append(value)
+    return tuple(name for name in params if values.get(name) != [_entry_placeholder(name)])
+
+
+def _entry_placeholder(name: str) -> str:
+    return f"{{{{%{name}%}}}}"
 
 
 def completion_redirect_url(code: str) -> str:

@@ -4,6 +4,7 @@ import urllib.error
 import urllib.request
 from email.message import Message
 from pathlib import Path
+from urllib.response import addinfourl
 
 import pytest
 
@@ -155,6 +156,36 @@ def test_urllib_transport_turns_an_http_error_into_a_response():
 
     assert response.status == 400
     assert response.body == b'{"detail": "bad"}'
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(("method", "body"), [("GET", None), ("POST", b"{}")])
+@pytest.mark.parametrize("location", ["/new-path", "https://redirect.example/new-path"])
+def test_default_urllib_transport_refuses_redirects(monkeypatch, status, method, body, location):
+    url = f"{BASE}/studies/"
+    requests = []
+    sleeps = []
+
+    def respond(self, request):
+        assert not requests, "A redirect must not send a second request"
+        requests.append(request)
+        headers = Message()
+        headers["Location"] = location
+        response = addinfourl(io.BytesIO(b"redirect"), headers, url, status)
+        response.msg = "Redirect"
+        return response
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", respond)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    transport = UrllibTransport(sleep=sleeps.append)
+
+    response = transport.request(method, url, AUTH, body)
+
+    assert response == Response(status, {"Location": location}, b"redirect")
+    assert len(requests) == 1
+    assert requests[0].get_method() == method
+    assert requests[0].data == body
+    assert sleeps == []
 
 
 def test_a_rate_limited_get_waits_for_retry_after_and_tries_again():

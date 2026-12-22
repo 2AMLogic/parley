@@ -21,7 +21,6 @@ Only server-side code uses this client. The site's visitors never see it.
 
 ```python
 from integrations.prolific import (
-    CompletionCode,
     ProlificClient,
     choice_ids_for_labels,
     entry_url,
@@ -44,13 +43,13 @@ study = client.create_draft_study(
     peripheral_requirements=["audio", "microphone"],
     device_compatibility=["desktop"],
 )
-client.publish_study(study.id)
+estimated_cost = client.study_cost(study.id, is_projected=True)
 ```
 
 - `reward` is in cents. `study.minimum_reward_per_hour` is the lowest reward per hour Prolific would accept for this
   study; Prolific refuses a study below it.
-- `entry_url` adds the three placeholders Prolific fills in (`PROLIFIC_PID`, `STUDY_ID`, `SESSION_ID`). The client
-  refuses an entry URL without them, unless the study is created with `prolific_id_option="not_required"`.
+- `entry_url` adds the three placeholders Prolific fills in (`PROLIFIC_PID`, `STUDY_ID`, `SESSION_ID`) to the URL
+  query. For studies that collect IDs via URL parameters, each key must occur exactly once with its own placeholder.
 - Filter ids and choice ids belong to the account's catalogue, so they are looked up with `list_filters` and
   `choice_ids_for_labels`, never hard-coded.
 - Without `completion_codes`, the study gets one random `COMPLETED` code that leaves every submission for Parley to
@@ -59,28 +58,31 @@ client.publish_study(study.id)
   generate it.
 - `pause_study`, `resume_study` and `stop_study` change an active study. Prolific makes a stopped study active again
   only after its number of places is increased.
-- `study_cost(study.id)` returns what Prolific will charge.
+- `study_cost(study.id, is_projected=True)` estimates the full study cost before launch.
+  `study_cost(study.id)` returns the costs incurred so far.
+
+After reviewing `estimated_cost`, publish with `client.publish_study(study.id)`.
 
 The site sends a finished participant to `completion_redirect_url(code)`.
 
 ## Review submissions
 
 ```python
-from integrations.prolific import ProlificClient, RejectionCategory, SubmissionStatus
+from integrations.prolific import SubmissionStatus
 
 for submission in client.list_submissions(study.id, status=SubmissionStatus.AWAITING_REVIEW):
-    if passed_ingest(submission.id):  # Parley's own lookup; not part of this module yet
+    if passed_ingest(submission.id):  # Parley's ingest lookup (#7)
         client.approve(submission.id)
     else:
-        client.reject(submission.id, message="...", category=RejectionCategory.FAILED_CHECK)
+        queue_for_review(submission.id)  # Parley's reviewer handoff (#10)
 ```
 
 - `SESSION_ID` in the entry URL is the submission id. Use it to look up the session and to approve or reject.
 - Prolific approves any submission that is still awaiting review 21 days after completion. A review that must
   wait for ingest checks has to finish before that.
-- A rejection needs a message of at least 100 characters and a category. Prolific penalises participants for
-  rejections and asks researchers to keep them to participants who are at fault. Do not reject for a failure on
-  Parley's side: approve, and exclude the track at ingest.
+- The reviewer resolves flagged submissions before the auto-approval deadline. For a Parley-side failure, approve
+  the submission and exclude the track at ingest. Use `client.reject` only when the reviewer confirms a
+  participant-attributable reason, and include a category and a message of at least 100 characters.
 - `bulk_approve` approves many submissions in one request, which avoids the account's limit of 10 requests per second.
 
 ## Pay bonuses
@@ -116,6 +118,7 @@ The full end-to-end run is listed under [Before first use](#before-first-use).
 
 - Only `GET` requests are retried (rate limit, server errors, network errors), with a wait that honours
   `Retry-After`. A write is never repeated automatically.
+- The default transport refuses redirects for every API call and returns the original status to the client.
 - Approving and rejecting are safe to repeat: Prolific ignores a transition it has already applied.
 - Every error is a `ProlificError`. An error status is an `ApiError` with `.status`, `.title`, `.detail` and
   `.error_code`, or one of its subclasses `ValidationError`, `AuthenticationError`, `NotFoundError` and
@@ -162,8 +165,9 @@ These are the three checks issue #20 asks for. All three are still open and belo
    published under CC-BY 4.0. The wording comes from the operator (`CLAUDE.md`, rule 5), and the study's
    `description` field is where it goes.
 3. **Fees and minimum pay.** Record Prolific's current fee and minimum hourly reward for the cost model. The API
-   applies them at publish time: `study.minimum_reward_per_hour` on a draft is the floor, and `study_cost` gives the
-   fee and tax for a study.
+   applies them at publish time. Check `study.minimum_reward_per_hour` on the draft for the floor. Before publishing,
+   use `client.study_cost(study.id, is_projected=True)` to record the estimated rewards, fees and tax. The default
+   `client.study_cost(study.id)` reports incurred costs.
 
 The end-to-end test with Prolific's test-study feature is also still due. It needs the token, the workspace feature,
 an email address that has never had a Prolific account, and a deployed site:

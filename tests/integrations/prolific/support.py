@@ -56,7 +56,7 @@ def draft_study_kwargs():
         "estimated_completion_time": 30,
         "reward": 300,
         "internal_name": "parley-en-2026-12",
-        "maximum_allowed_time": 60,
+        "maximum_allowed_time": 75,
         "completion_codes": [
             CompletionCode("PARLEYCOMPLETED", "COMPLETED", actions=["MANUALLY_REVIEW"]),
             CompletionCode("PARLEYNOPARTNER", "OTHER", actions=["AUTOMATICALLY_APPROVE"]),

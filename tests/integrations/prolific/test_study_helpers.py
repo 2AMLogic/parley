@@ -1,4 +1,5 @@
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -63,7 +64,26 @@ def test_entry_url_keeps_the_parameters_already_on_the_site_url():
     assert "SESSION_ID={{%SESSION_ID%}}" in url
 
 
-@pytest.mark.parametrize("site_url", ["http://parley.example/enter", "parley.example/enter", ""])
+@pytest.mark.parametrize("query", ["", "?lang=es&tag=a%2Bb&tag=c"])
+def test_entry_url_adds_placeholders_to_the_query_before_a_fragment(query):
+    url = entry_url(f"https://parley.example/enter{query}#consent")
+
+    assert urlsplit(url).fragment == "consent"
+    assert urlsplit(url).query.endswith(urlsplit(FULL_ENTRY_URL).query)
+    if query:
+        assert urlsplit(url).query.startswith(query[1:] + "&")
+    assert required_entry_placeholders(url) == ()
+
+
+@pytest.mark.parametrize("existing_key", ["STUDY_ID", "%53TUDY_ID"])
+def test_entry_url_refuses_existing_prolific_query_keys(existing_key):
+    with pytest.raises(ValueError, match="STUDY_ID"):
+        entry_url(f"https://parley.example/enter?{existing_key}=#consent")
+
+
+@pytest.mark.parametrize(
+    "site_url", ["http://parley.example/enter", "parley.example/enter", "https:///enter", ""]
+)
 def test_entry_url_requires_an_https_site_url(site_url):
     with pytest.raises(ValueError, match="https"):
         entry_url(site_url)
@@ -77,6 +97,21 @@ def test_required_entry_placeholders_lists_what_is_missing():
         "STUDY_ID",
         "SESSION_ID",
     )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        FULL_ENTRY_URL + "&STUDY_ID={{%STUDY_ID%}}",
+        FULL_ENTRY_URL + "&%53TUDY_ID=",
+        FULL_ENTRY_URL.replace("STUDY_ID={{%STUDY_ID%}}", "other={{%STUDY_ID%}}"),
+        FULL_ENTRY_URL.replace("STUDY_ID={{%STUDY_ID%}}", "STUDY_ID={{%SESSION_ID%}}"),
+        FULL_ENTRY_URL.replace("STUDY_ID={{%STUDY_ID%}}", "STUDY_ID=%7B%7B%25STUDY_ID%25%7D%7D"),
+        FULL_ENTRY_URL.replace("&STUDY_ID={{%STUDY_ID%}}", "") + "#STUDY_ID={{%STUDY_ID%}}",
+    ],
+)
+def test_required_entry_placeholders_rejects_misplaced_or_duplicate_values(url):
+    assert required_entry_placeholders(url) == ("STUDY_ID",)
 
 
 def test_completion_redirect_url_points_at_prolific_and_encodes_the_code():

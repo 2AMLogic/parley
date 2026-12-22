@@ -108,12 +108,26 @@ class Study:
             raw=data,
         )
 
-    def completion_code(self, code_type: str = "COMPLETED") -> str:
-        """Return the code a participant enters for an outcome, e.g. "COMPLETED"."""
-        for entry in self.completion_codes:
-            if entry.get("code_type") == code_type and entry.get("code"):
-                return str(entry["code"])
-        raise KeyError(f"Study {self.id} has no completion code of type {code_type!r}")
+    def completion_code(self, code_type: str = "COMPLETED", *, action: str | None = None) -> str:
+        """Return the unique code of this type with the given action, if specified."""
+        matches = [
+            str(entry["code"])
+            for entry in self.completion_codes
+            if entry.get("code_type") == code_type
+            and entry.get("code")
+            and (
+                action is None
+                or any(item.get("action") == action for item in (entry.get("actions") or ()))
+            )
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        criteria = f"type {code_type!r}"
+        if action is not None:
+            criteria += f" and action {action!r}"
+        if not matches:
+            raise KeyError(f"Study {self.id} has no completion code with {criteria}")
+        raise ValueError(f"Study {self.id} has multiple completion codes with {criteria}")
 
 
 @dataclass(frozen=True)

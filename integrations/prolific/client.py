@@ -92,11 +92,11 @@ class ProlificClient:
             )
         _require_positive(reward, "reward")
         if prolific_id_option == "url_parameters":
-            missing = required_entry_placeholders(external_study_url)
-            if missing:
+            invalid = required_entry_placeholders(external_study_url)
+            if invalid:
                 raise ValueError(
-                    f"external_study_url must carry the Prolific placeholders {', '.join(missing)} "
-                    f"so the site can identify the submission; got {external_study_url!r}"
+                    "external_study_url must carry exactly one matching Prolific query "
+                    f"placeholder for {', '.join(invalid)}"
                 )
         codes = list(completion_codes) if completion_codes is not None else [CompletionCode()]
         CompletionCode.check_unique(codes)
@@ -157,8 +157,10 @@ class ProlificClient:
     def stop_study(self, study_id: str) -> Study:
         return self.transition_study(study_id, StudyAction.STOP)
 
-    def study_cost(self, study_id: str) -> dict[str, Any]:
-        return dict(self._call("GET", f"/studies/{study_id}/cost/"))
+    def study_cost(self, study_id: str, *, is_projected: bool = False) -> dict[str, Any]:
+        """Return incurred costs by default, or an estimate for the full study."""
+        query = {"is_projected": "true"} if is_projected else None
+        return dict(self._call("GET", f"/studies/{study_id}/cost/", query=query))
 
     def create_test_participant(self, email: str) -> str:
         payload = self._call("POST", "/researchers/participants/", json_body={"email": email})

@@ -78,12 +78,16 @@ lobby under the same wait cap.
 
 ### 6. Completion codes on each study
 
-| Code | `code_type` | Action | Given to | Paid |
+| Parley outcome | `code_type` | Action | Given to | Paid |
 |---|---|---|---|---|
-| random | `COMPLETED` | `MANUALLY_REVIEW` | finished a session | after the ingest checks (#7), within 21 days |
-| random | `OTHER` | `MANUALLY_REVIEW` | partner left | after review, plus any bonus |
-| random | `OTHER` | `AUTOMATICALLY_APPROVE` | waited out the cap with no partner | at once, the full reward |
-| random | `NO_CONSENT` | `REQUEST_RETURN` (to decide) | declined consent before recording | nothing |
+| `COMPLETED` | `COMPLETED` | `MANUALLY_REVIEW` | finished a session | after the ingest checks (#7), within 21 days |
+| `PARTNER_LEFT` | `OTHER` | `MANUALLY_REVIEW` | partner left | after review, plus any bonus |
+| `NO_PARTNER` | `OTHER` | `AUTOMATICALLY_APPROVE` | waited out the cap with no partner | at once, the full reward |
+| `NO_CONSENT` | `NO_CONSENT` | `REQUEST_RETURN` (to decide) | declined consent before recording | nothing |
+
+The site resolves `PARTNER_LEFT` with `study.completion_code("OTHER", action="MANUALLY_REVIEW")` and
+`NO_PARTNER` with `study.completion_code("OTHER", action="AUTOMATICALLY_APPROVE")`. Each lookup must match exactly
+one code on the study.
 
 The client generates a different value for every code of every study, because anyone who learns an automatically
 approved code can type it. The consent row is a question for the operator, not a recommendation: the terms and the

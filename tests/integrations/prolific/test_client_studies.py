@@ -2,10 +2,11 @@ import re
 
 import pytest
 
-from integrations.prolific import MissingTokenError, ProlificClient
+from integrations.prolific import CompletionCode, MissingTokenError, ProlificClient
 from integrations.prolific.models import Study
 from integrations.prolific.transport import Response
 from tests.integrations.prolific.support import (
+    ENTRY_URL,
     STUDY_ID,
     TOKEN,
     StubTransport,
@@ -72,6 +73,7 @@ def test_create_draft_study_sends_the_documented_request_and_returns_the_study(s
     assert study.is_ready_to_publish is True
     assert study.total_available_places == 10
     assert study.estimated_completion_time == 30
+    assert study.maximum_allowed_time == 75
     assert study.reward == 300
     assert study.minimum_reward_per_hour == 500
     assert study.peripheral_requirements == ("audio", "microphone")
@@ -92,6 +94,21 @@ def test_create_draft_study_sends_the_documented_request_and_returns_the_study(s
     ]
     assert all(value is not None for value in sent.values())
     assert len(transport.requests) == 1
+
+
+def test_pairing_codes_of_the_same_type_are_selected_by_payment_action():
+    partner_left = CompletionCode("PARLEYPARTNERLEFT", "OTHER", actions=["MANUALLY_REVIEW"])
+    no_partner = CompletionCode("PARLEYNOPARTNER", "OTHER", actions=["AUTOMATICALLY_APPROVE"])
+    study = Study.from_dict(
+        study_payload(completion_codes=[partner_left.to_dict(), no_partner.to_dict()])
+    )
+
+    assert study.completion_code("OTHER", action="MANUALLY_REVIEW") == partner_left.code
+    assert study.completion_code("OTHER", action="AUTOMATICALLY_APPROVE") == no_partner.code
+    with pytest.raises(ValueError, match="multiple completion codes"):
+        study.completion_code("OTHER")
+    with pytest.raises(KeyError, match="REQUEST_RETURN"):
+        study.completion_code("OTHER", action="REQUEST_RETURN")
 
 
 def test_a_study_without_explicit_completion_codes_gets_a_random_manually_reviewed_one():
@@ -132,6 +149,8 @@ def test_a_study_without_explicit_completion_codes_gets_a_random_manually_review
             },
             "STUDY_ID",
         ),
+        ({"external_study_url": ENTRY_URL.replace("?", "#")}, "PROLIFIC_PID"),
+        ({"external_study_url": ENTRY_URL + "&SESSION_ID="}, "SESSION_ID"),
         ({"total_available_places": 0}, "total_available_places"),
         ({"total_available_places": True}, "total_available_places"),
         ({"estimated_completion_time": 0}, "estimated_completion_time"),
@@ -256,13 +275,22 @@ def test_an_impossible_transition_is_refused_before_any_request(args, kwargs, me
     assert stub.requests == []
 
 
-def test_study_cost(studies):
+def test_study_cost_defaults_to_incurred_costs(studies):
     client, transport = studies
 
     cost = client.study_cost(STUDY_ID)
 
-    assert cost["rewards"]["rewards"] == {"amount": 3000, "currency": "USD"}
+    assert cost["rewards"]["rewards"] == {"amount": 900, "currency": "USD"}
     assert transport.requests[0].url == f"https://api.prolific.com/api/v1/studies/{STUDY_ID}/cost/"
+
+
+def test_study_cost_can_request_a_projection(studies):
+    client, transport = studies
+
+    cost = client.study_cost(STUDY_ID, is_projected=True)
+
+    assert cost["rewards"]["rewards"] == {"amount": 3000, "currency": "USD"}
+    assert transport.requests[0].url.endswith(f"/studies/{STUDY_ID}/cost/?is_projected=true")
 
 
 def test_me(studies):

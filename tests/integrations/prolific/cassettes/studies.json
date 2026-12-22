@@ -31,7 +31,7 @@
           "estimated_completion_time": 30,
           "reward": 300,
           "internal_name": "parley-en-2026-12",
-          "maximum_allowed_time": 60,
+          "maximum_allowed_time": 75,
           "completion_codes": [
             {
               "code": "PARLEYCOMPLETED",
@@ -81,7 +81,7 @@
           "estimated_completion_time": 30,
           "reward": 300,
           "internal_name": "parley-en-2026-12",
-          "maximum_allowed_time": 60,
+          "maximum_allowed_time": 75,
           "status": "UNPUBLISHED",
           "is_ready_to_publish": true,
           "minimum_reward_per_hour": 500,
@@ -151,7 +151,7 @@
           "estimated_completion_time": 30,
           "reward": 300,
           "internal_name": "parley-en-2026-12",
-          "maximum_allowed_time": 60,
+          "maximum_allowed_time": 75,
           "status": "UNPUBLISHED",
           "is_ready_to_publish": true,
           "minimum_reward_per_hour": 500,
@@ -181,7 +181,7 @@
           "estimated_completion_time": 30,
           "reward": 300,
           "internal_name": "parley-en-2026-12",
-          "maximum_allowed_time": 60,
+          "maximum_allowed_time": 75,
           "status": "ACTIVE",
           "is_ready_to_publish": true,
           "minimum_reward_per_hour": 500,
@@ -303,11 +303,55 @@
       }
     },
     {
-      "name": "show the study cost",
+      "name": "show the incurred study cost",
       "request": {
         "method": "GET",
         "path": "/api/v1/studies/60d9aadeb86739de712faee0/cost/",
         "query": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "rewards": {
+            "rewards": {
+              "amount": 900,
+              "currency": "USD"
+            },
+            "fees": {
+              "amount": 33,
+              "currency": "USD"
+            },
+            "tax": {
+              "amount": 7,
+              "currency": "USD"
+            }
+          },
+          "bonuses": {
+            "rewards": {
+              "amount": 0,
+              "currency": "USD"
+            },
+            "fees": {
+              "amount": 0,
+              "currency": "USD"
+            },
+            "tax": {
+              "amount": 0,
+              "currency": "USD"
+            }
+          },
+          "_links": {}
+        }
+      }
+    },
+    {
+      "name": "show the projected study cost",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/studies/60d9aadeb86739de712faee0/cost/",
+        "query": {
+          "is_projected": "true"
+        }
       },
       "response": {
         "status": 200,
