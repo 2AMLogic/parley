@@ -10,6 +10,7 @@ import {
   verifyScript,
 } from "./pages.js";
 import { scheduled, withdraw } from "./withdrawal.js";
+import { track } from "./upload.js";
 
 function currentTerms(env) {
   const version = env.TERMS_VERSION?.trim();
@@ -174,6 +175,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.origin !== env.SITE_ORIGIN) return page("Unknown site", "", 404);
+    if (url.pathname.startsWith("/track/")) {
+      return track(request, env, url, await authorizeRecording(request, env));
+    }
     if (request.method === "GET") return get(request, env, url.pathname);
     if (request.method === "POST") return post(request, env, url.pathname);
     return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });

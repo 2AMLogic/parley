@@ -1,0 +1,417 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import contributor from "../contributor.js";
+import { handoff } from "../handoff.js";
+import { PART_BYTES, objectKey } from "../upload.js";
+import {
+  enroll,
+  openEnv,
+  recorder,
+  registerSession,
+  request,
+  spyBucket,
+  storeTrack,
+  submit,
+} from "./support.js";
+
+const SESSION = "SE0001";
+const START = { language: "en", container: "wav", attempt: "attempt-0001" };
+const COMPLETE = { attempt: "attempt-0001", duration: 131.138, offset: 0.25 };
+
+// Deterministic bytes that are not audio: the storage path never looks inside a track.
+function track(size, seed = 7) {
+  const bytes = new Uint8Array(size);
+  let state = seed;
+  for (let i = 0; i < size; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    bytes[i] = state >>> 24;
+  }
+  return bytes;
+}
+
+// Two eligible speakers in one session, and the private bucket with its multipart calls recorded.
+async function pairing(t) {
+  const { platform, env, mailbox } = await openEnv();
+  t.after(() => platform.dispose());
+  const alice = await enroll(env, mailbox, "alice@example.invalid");
+  const bob = await enroll(env, mailbox, "bob@example.invalid");
+  assert.deepEqual([alice.code, bob.code], ["S0001", "S0002"]);
+  await registerSession(env, SESSION, alice.code, bob.code);
+  const real = env.AUDIO;
+  const { bucket, calls } = spyBucket(real);
+  env.AUDIO = bucket;
+  return {
+    env,
+    mailbox,
+    real,
+    bucket,
+    calls,
+    alice,
+    bob,
+    aliceTrack: recorder(env, alice.cookie),
+    bobTrack: recorder(env, bob.cookie),
+  };
+}
+
+async function refused(promise, status, received) {
+  const result = await promise;
+  assert.equal(result.status, status);
+  assert.ok(result.body.error);
+  if (received !== undefined) assert.equal(result.body.received, received);
+  return result;
+}
+
+const storedBytes = async (real, key) =>
+  new Uint8Array(await (await real.get(key)).arrayBuffer());
+
+// Storage makes the original, then the record of the completion is lost. Returns what restores D1.
+function loseCompletionRecord(env) {
+  const db = env.DATASET;
+  let failing = true;
+  env.DATASET = {
+    prepare(sql) {
+      if (!failing || !sql.includes("UPDATE tracks SET")) return db.prepare(sql);
+      failing = false;
+      return {
+        bind: () => ({ run: async () => { throw Error("simulated D1 failure"); } }),
+      };
+    },
+    batch: (...args) => db.batch(...args),
+  };
+  return () => {
+    env.DATASET = db;
+  };
+}
+
+test("a track is stored in parts, resumes after a lost acknowledgement and completes once", async (t) => {
+  const { env, real, calls, alice, aliceTrack } = await pairing(t);
+  const source = track(2 * PART_BYTES + 1000, 9);
+  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  const state = { session: SESSION, track: "T0001", speaker: alice.code, part_bytes: PART_BYTES };
+
+  const opened = await aliceTrack.start(SESSION, START);
+  assert.deepEqual(opened, {
+    status: 200,
+    body: { ...state, received: 0, sealed: false, completed: false, receipt: null },
+  });
+
+  // The first part is stored but its acknowledgement is lost. Sending it again adds nothing.
+  const first = source.subarray(0, PART_BYTES);
+  await aliceTrack.part(SESSION, START.attempt, 0, first);
+  const again = await aliceTrack.part(SESSION, START.attempt, 0, first);
+  assert.deepEqual(again, {
+    status: 200,
+    body: { ...state, position: 0, size: PART_BYTES, received: PART_BYTES, sealed: false },
+  });
+  // Reconnecting asks for the state and resumes from the retained audio.
+  assert.equal((await aliceTrack.start(SESSION, START)).body.received, PART_BYTES);
+  const second = await aliceTrack.part(
+    SESSION,
+    START.attempt,
+    PART_BYTES,
+    source.subarray(PART_BYTES, 2 * PART_BYTES),
+  );
+  assert.equal(second.body.received, 2 * PART_BYTES);
+  assert.equal(second.body.sealed, false);
+  const last = await aliceTrack.part(
+    SESSION,
+    START.attempt,
+    2 * PART_BYTES,
+    source.subarray(2 * PART_BYTES),
+  );
+  assert.deepEqual(last.body, {
+    ...state,
+    position: 2 * PART_BYTES,
+    size: 1000,
+    received: source.length,
+    sealed: true,
+  });
+
+  const done = await aliceTrack.complete(SESSION, COMPLETE);
+  assert.equal(done.status, 200);
+  const { body: receipt } = done;
+  const object = await real.get(key);
+  assert.deepEqual(receipt, {
+    session: SESSION,
+    track: "T0001",
+    speaker: alice.code,
+    audio: key,
+    size: source.length,
+    etag: object.httpEtag,
+    uploaded: object.uploaded.toISOString(),
+    duration: COMPLETE.duration,
+    offset: COMPLETE.offset,
+    completed_at: receipt.completed_at,
+  });
+  assert.ok(Math.abs(Date.now() / 1000 - receipt.completed_at) < 60);
+  assert.deepEqual(new Uint8Array(await object.arrayBuffer()), source);
+  const saved = await env.DATASET.prepare(
+    "SELECT language, duration, offset, completed_at FROM tracks WHERE session=? AND id='T0001'",
+  )
+    .bind(SESSION)
+    .first();
+  assert.deepEqual(saved, {
+    language: "en",
+    duration: COMPLETE.duration,
+    offset: COMPLETE.offset,
+    completed_at: receipt.completed_at,
+  });
+
+  // The receipt is lost: asking again gives the same acknowledgement and completes nothing again.
+  assert.deepEqual(await aliceTrack.complete(SESSION, COMPLETE), done);
+  assert.equal(calls.complete.length, 1);
+  assert.deepEqual(await aliceTrack.start(SESSION, START), {
+    status: 200,
+    body: { ...state, received: source.length, sealed: true, completed: true, receipt },
+  });
+});
+
+test("an upload is bound to a signed-in participant of its session", async (t) => {
+  const { env, mailbox, alice, bob, aliceTrack, bobTrack } = await pairing(t);
+  assert.equal((await recorder(env, "").start(SESSION, START)).status, 403);
+  const mallory = await enroll(env, mailbox, "mallory@example.invalid");
+  assert.equal(mallory.code, "S0003");
+  assert.equal((await recorder(env, mallory.cookie).start(SESSION, START)).status, 404);
+  assert.equal((await aliceTrack.start("SE0002", START)).status, 404);
+  const elsewhere = request(`/track/${SESSION}/start`, alice.cookie, {
+    method: "POST",
+    body: JSON.stringify(START),
+    headers: { origin: "https://elsewhere.example", "content-type": "application/json" },
+  });
+  assert.equal((await contributor.fetch(elsewhere, env)).status, 403);
+  const form = request(`/track/${SESSION}/start`, alice.cookie, {
+    method: "POST",
+    body: new URLSearchParams(START),
+  });
+  assert.equal((await contributor.fetch(form, env)).status, 415);
+  for (const invalid of [
+    { ...START, language: "fr" },
+    { ...START, container: "exe" },
+    { ...START, attempt: "short" },
+  ]) {
+    assert.equal((await aliceTrack.start(SESSION, invalid)).status, 400);
+  }
+  assert.equal(
+    (await contributor.fetch(request(`/track/${SESSION}/part`, alice.cookie), env)).status,
+    405,
+  );
+
+  // Pausing sign-up pauses recording authorization with it.
+  env.CONTRIBUTOR_SIGNUP = "false";
+  assert.equal((await aliceTrack.start(SESSION, START)).status, 403);
+  env.CONTRIBUTOR_SIGNUP = "true";
+  assert.equal((await aliceTrack.start(SESSION, START)).body.track, "T0001");
+  const partner = await bobTrack.start(SESSION, {
+    ...START,
+    language: "es",
+    attempt: "attempt-0002",
+  });
+  assert.equal(partner.body.track, "T0002");
+  assert.equal(partner.body.speaker, bob.code);
+});
+
+test("parts that do not continue the stored audio are refused, and a new attempt replaces it", async (t) => {
+  const { env, calls, alice, aliceTrack } = await pairing(t);
+  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  const other = "attempt-0002";
+  await aliceTrack.start(SESSION, START);
+  await refused(aliceTrack.part(SESSION, START.attempt, PART_BYTES, track(10)), 409, 0);
+  await refused(aliceTrack.part(SESSION, other, 0, track(10)), 409);
+  assert.equal(
+    (await aliceTrack.part(SESSION, START.attempt, 0, track(PART_BYTES + 1))).status,
+    413,
+  );
+  assert.equal(
+    (await aliceTrack.part(SESSION, START.attempt, 0, new Uint8Array(0))).status,
+    400,
+  );
+  await refused(aliceTrack.part(SESSION, START.attempt, 1, track(10)), 409, 0);
+  const form = request(
+    `/track/${SESSION}/part?attempt=${START.attempt}&position=0`,
+    alice.cookie,
+    { method: "PUT", body: new URLSearchParams({ audio: "no" }) },
+  );
+  assert.equal((await contributor.fetch(form, env)).status, 415);
+  await refused(aliceTrack.complete(SESSION, COMPLETE), 400);
+  await refused(aliceTrack.complete(SESSION, { ...COMPLETE, attempt: other }), 409);
+  for (const invalid of [
+    { ...COMPLETE, duration: -1 },
+    { ...COMPLETE, offset: "0" },
+    { attempt: START.attempt, duration: 1 },
+  ]) {
+    assert.equal((await aliceTrack.complete(SESSION, invalid)).status, 400);
+  }
+
+  const short = track(100, 3);
+  const sealed = await aliceTrack.part(SESSION, START.attempt, 0, short);
+  assert.equal(sealed.body.sealed, true);
+  await refused(aliceTrack.part(SESSION, START.attempt, 100, track(10)), 409, 100);
+  assert.deepEqual(await aliceTrack.part(SESSION, START.attempt, 0, short), sealed);
+  await refused(aliceTrack.part(SESSION, START.attempt, 0, track(101, 3)), 409, 100);
+
+  // The recorder lost its retained audio and records again: the new attempt discards the old one.
+  const uploadId = () => env.DATASET.prepare("SELECT upload_id FROM tracks").first("upload_id");
+  const before = await uploadId();
+  const restarted = await aliceTrack.start(SESSION, { ...START, attempt: other });
+  assert.equal(restarted.body.received, 0);
+  assert.equal(restarted.body.sealed, false);
+  assert.deepEqual(calls.abort, [key]);
+  assert.notEqual(await uploadId(), before);
+  assert.equal(await env.DATASET.prepare("SELECT count(*) AS n FROM track_parts").first("n"), 0);
+  await refused(aliceTrack.part(SESSION, START.attempt, 0, short), 409);
+});
+
+test("a finalization that storage finished before its record was saved is finished by the retry", async (t) => {
+  const { env, real, calls, alice, aliceTrack } = await pairing(t);
+  const source = track(1000, 5);
+  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  await aliceTrack.start(SESSION, START);
+  await aliceTrack.part(SESSION, START.attempt, 0, source);
+
+  const restore = loseCompletionRecord(env);
+  await assert.rejects(aliceTrack.complete(SESSION, COMPLETE), /simulated D1 failure/);
+  restore();
+
+  const retried = await aliceTrack.complete(SESSION, COMPLETE);
+  assert.equal(retried.status, 200);
+  assert.equal(retried.body.size, source.length);
+  assert.equal(calls.complete.length, 1);
+  const object = await real.get(key);
+  assert.deepEqual(new Uint8Array(await object.arrayBuffer()), source);
+  assert.equal(object.httpEtag, retried.body.etag);
+  assert.deepEqual(await aliceTrack.complete(SESSION, COMPLETE), retried);
+});
+
+test("a new attempt discards the original an interrupted finalization left behind", async (t) => {
+  const { env, real, alice, aliceTrack } = await pairing(t);
+  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  await aliceTrack.start(SESSION, START);
+  await aliceTrack.part(SESSION, START.attempt, 0, track(1000, 5));
+  const restore = loseCompletionRecord(env);
+  await assert.rejects(aliceTrack.complete(SESSION, COMPLETE), /simulated D1 failure/);
+  restore();
+  assert.ok(await real.head(key), "storage finished the original");
+
+  // The recorder does not retry the completion: it no longer holds that attempt's audio.
+  const restarted = await aliceTrack.start(SESSION, { ...START, attempt: "attempt-0002" });
+  assert.equal(restarted.body.received, 0);
+  assert.equal(await real.head(key), null);
+  const source = track(700, 8);
+  const done = await storeTrack(aliceTrack, {
+    session: SESSION,
+    container: "wav",
+    language: "en",
+    attempt: "attempt-0002",
+    bytes: source,
+    duration: 1,
+    offset: 0,
+  });
+  assert.equal(done.status, 200);
+  assert.equal(done.body.size, source.length);
+  assert.deepEqual(await storedBytes(real, key), source);
+});
+
+test("a withdrawal during finalization removes the late original, and withdrawal ends an open upload", async (t) => {
+  const { env, real, bucket, calls, alice, bob, aliceTrack, bobTrack } = await pairing(t);
+  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  await aliceTrack.start(SESSION, START);
+  await aliceTrack.part(SESSION, START.attempt, 0, track(1000, 5));
+  const spied = bucket.resumeMultipartUpload;
+  bucket.resumeMultipartUpload = (object, uploadId) => {
+    const upload = spied(object, uploadId);
+    return {
+      ...upload,
+      complete: async (parts) => {
+        // The speaker withdraws after the Worker's check and before storage completes.
+        await env.DATASET.prepare("INSERT INTO withdrawals(code) VALUES (?)")
+          .bind(alice.code)
+          .run();
+        return upload.complete(parts);
+      },
+    };
+  };
+  assert.equal((await aliceTrack.complete(SESSION, COMPLETE)).status, 403);
+  assert.equal(await real.head(key), null, "the late original is deleted");
+  assert.equal((await aliceTrack.start(SESSION, START)).status, 403);
+  await contributor.scheduled({}, env);
+  assert.deepEqual(
+    await env.DATASET.prepare(
+      "SELECT (SELECT count(*) FROM tracks) AS tracks, (SELECT count(*) FROM track_parts) AS parts",
+    ).first(),
+    { tracks: 0, parts: 0 },
+  );
+  const withdrawal = await env.DATASET.prepare(
+    "SELECT completed_at FROM withdrawals WHERE code=?",
+  )
+    .bind(alice.code)
+    .first();
+  assert.ok(withdrawal.completed_at);
+
+  // The other speaker withdraws while their upload is open.
+  const open = objectKey(bob.code, SESSION, "T0002", "wav");
+  const bobStart = { ...START, language: "es", attempt: "attempt-0002" };
+  await bobTrack.start(SESSION, bobStart);
+  await bobTrack.part(SESSION, bobStart.attempt, 0, track(1000, 6));
+  assert.equal((await submit(env, "/withdraw", {}, bob.cookie)).status, 200);
+  assert.ok(calls.abort.includes(open));
+  assert.equal(await env.DATASET.prepare("SELECT count(*) AS n FROM tracks").first("n"), 0);
+  assert.equal((await bobTrack.start(SESSION, bobStart)).status, 403);
+});
+
+test("the handoff writes ingest's metadata and both originals once both tracks are stored", async (t) => {
+  const { env, real, alice, bob, aliceTrack, bobTrack } = await pairing(t);
+  const out = await mkdtemp(join(tmpdir(), "parley-handoff-"));
+  const common = { session: SESSION, container: "wav" };
+  const first = track(1000, 11);
+  const second = track(PART_BYTES + 500, 12);
+  await assert.rejects(handoff(env, "SE0009", out), /Unknown session/);
+  const one = await storeTrack(aliceTrack, {
+    ...common,
+    attempt: "attempt-0001",
+    language: "en",
+    bytes: first,
+    duration: 6,
+    offset: 0,
+  });
+  assert.equal(one.status, 200);
+  await assert.rejects(handoff(env, SESSION, out), /Not stored yet: T0002/);
+  const two = await storeTrack(bobTrack, {
+    ...common,
+    attempt: "attempt-0002",
+    language: "es",
+    bytes: second,
+    duration: 95.5,
+    offset: 0.25,
+    // Its first part is acknowledged twice: the original is still the recording, once.
+    resend: true,
+  });
+  assert.equal(two.status, 200);
+
+  const result = await handoff(env, SESSION, out);
+  assert.deepEqual(result.files, ["T0001.wav", "T0002.wav"]);
+  assert.deepEqual(JSON.parse(await readFile(result.manifest, "utf8")), {
+    session: SESSION,
+    licence: "CC-BY-4.0",
+    tracks: [
+      { id: "T0001", speaker: alice.code, language: "en", audio: "T0001.wav", offset: 0 },
+      { id: "T0002", speaker: bob.code, language: "es", audio: "T0002.wav", offset: 0.25 },
+    ],
+  });
+  assert.deepEqual(new Uint8Array(await readFile(join(out, "T0001.wav"))), first);
+  assert.deepEqual(new Uint8Array(await readFile(join(out, "T0002.wav"))), second);
+  assert.deepEqual(await storedBytes(real, objectKey(bob.code, SESSION, "T0002", "wav")), second);
+  // One whole original per speaker under that speaker's own prefix, and nothing else.
+  assert.deepEqual(
+    (await real.list({ prefix: "tracks/" })).objects.map((object) => [object.key, object.size]),
+    [
+      [objectKey(alice.code, SESSION, "T0001", "wav"), first.length],
+      [objectKey(bob.code, SESSION, "T0002", "wav"), second.length],
+    ],
+  );
+
+  await submit(env, "/withdraw", {}, bob.cookie);
+  await assert.rejects(handoff(env, SESSION, out), /withdrawn/);
+});

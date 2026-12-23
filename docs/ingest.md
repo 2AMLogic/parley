@@ -9,8 +9,10 @@ Ingest takes the two tracks a session uploaded and makes them ready for transcri
 
 It then saves one JSON file for the session, the **ingest result**, with the segments and the flags.
 
-The code is in [`ingest/`](../ingest/) and runs on one machine against local files. Getting tracks out of
-storage and loading the result into the site belong to other parts of the project (#6 and #24).
+The code is in [`ingest/`](../ingest/) and runs on one machine against local files. After a paired session, the
+contribution site writes this metadata and the two originals with its
+[handoff command](../site/README.md#hand-a-session-to-ingest). Loading the result back into the site belongs
+to another part of the project (#24).
 
 ## Running it
 
