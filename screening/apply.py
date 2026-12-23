@@ -48,7 +48,7 @@ def plan_session(session: dict[str, Any], state: SessionState) -> Plan | None:
 
     Each mask hides its entire counterpart field because review records have no word alignment.
     """
-    if state.excluded:
+    if state.exclusion:
         return None
     plan = Plan(dropped=state.dropped())
     for segment in session["segments"]:
@@ -62,7 +62,7 @@ def plan_session(session: dict[str, Any], state: SessionState) -> Plan | None:
         }
     touched = plan.dropped | set(plan.masks)
     plan.partners = {sid: state.partners[sid] for sid in touched if sid in state.partners}
-    plan.holds = [hold for hold in state.holds if hold.disposition == MASKED and hold.place]
+    plan.holds = [hold for hold in state.holds if hold.disposition == MASKED]
     return plan
 
 

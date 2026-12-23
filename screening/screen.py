@@ -91,10 +91,9 @@ def screen_session(
     state = SessionState(
         session=sid,
         screened_at=screened_at or now(),
-        exclusion=previous.excluded if previous else None,
+        exclusion=previous.exclusion if previous else None,
         fill=fill,
         fill_problem=None if kept else fill_problem or "the saved fill is unavailable",
-        id_prefix=previous.id_prefix if previous else "",
         issued={
             segment: dict(by_field)
             for segment, by_field in (previous.issued.items() if previous else ())
@@ -129,7 +128,6 @@ def screen_session(
                             segment["id"],
                             field_name,
                             state.next_index(segment["id"], field_name),
-                            state.id_prefix,
                         ),
                         segment["id"],
                         field_name,
@@ -161,10 +159,9 @@ def held(previous: SessionState, state: SessionState) -> list[Hold]:
     taken = [HOLD_ID.match(hold.id) for hold in holds]
     for segment in sorted({flag.segment for flag in previous.flags}):
         decision = previous.decision(segment)
-        place = previous.places.get(segment)
         if decision is None:
             continue
-        in_place = place is not None and place == state.places.get(segment)
+        in_place = previous.places[segment] == state.places.get(segment)
         carried = state.decision(segment)
         if in_place and (carried == DROPPED or carried == decision == MASKED):
             continue
@@ -174,7 +171,7 @@ def held(previous: SessionState, state: SessionState) -> list[Hold]:
                 hold_id(state.session, segment, index),
                 segment,
                 decision,
-                place,
+                previous.places[segment],
                 previous.partners.get(segment),
             )
         )

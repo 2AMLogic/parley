@@ -178,6 +178,9 @@ class TestResolve:
         flag = load_state(state / "SE0001.json").flags[0]
         assert (flag.disposition, flag.by) == (disposition, "R0007")
         assert flag.at.endswith("Z")
+        assert (load_state(state / "SE0001.json").exclusion is not None) == (
+            disposition == "excluded"
+        )
 
     @pytest.mark.parametrize(
         ("option", "mode"),
@@ -212,38 +215,23 @@ class TestResolve:
             (load_state(state / "SE0001.json").flags[1], "open flag (phone)")
         ]
 
-    @pytest.mark.parametrize("legacy_flag", [True, False])
-    def test_recording_exclusion_survives_rescreen_without_flags(
-        self, tmp_path, capsys, legacy_flag
-    ):
+    def test_recording_exclusion_survives_rescreen_without_flags(self, tmp_path, capsys):
         originals, fills, state = setup(tmp_path)
         path = state / "SE0001.json"
         record = session()
         record["segments"] = record["segments"][1:]
-        if legacy_flag:
-            assert (
-                run("resolve", FIRST, "--as", "excluded", "--reviewer", "R0007", "--state", state)
-                == 0
-            )
-            # Version 1 kept the confirmation only on the matched flag.
-            old = read_json(path)
-            old.pop("exclusion")
-            write_json(path, {**old, "version": 1})
         write_json(originals / "sessions/SE0001.json", record)
         assert run("screen", originals, "--state", state, "--fills", fills) == 0
         assert load_state(path).flags == []
-        if not legacy_flag:
-            assert (
-                run(
-                    "resolve", "SE0001", "--as", "excluded", "--reviewer", "R0007", "--state", state
-                )
-                == 0
-            )
-        exclusion = load_state(path).excluded
+        assert (
+            run("resolve", "SE0001", "--as", "excluded", "--reviewer", "R0007", "--state", state)
+            == 0
+        )
+        exclusion = load_state(path).exclusion
         assert exclusion.by == "R0007" and exclusion.at.endswith("Z")
         write_fills(tmp_path, {"SE0001": kept(seed=4)})
         assert run("screen", originals, "--state", state, "--fills", fills) == 0
-        assert load_state(path).excluded == exclusion
+        assert load_state(path).exclusion == exclusion
         assert run("list", "--state", state) == 0
         assert "SE0001  excluded by R0007" in capsys.readouterr().out
         candidate = tmp_path / "candidate"
@@ -266,7 +254,7 @@ class TestResolve:
         assert "no session is left to publish" in capsys.readouterr().err
         assert run("check", candidate, "--state", state, "--originals", originals) == 1
         assert "candidate: lists no session" in capsys.readouterr().err
-        assert load_state(state / "SE0001.json").excluded.by == "R0007"
+        assert load_state(state / "SE0001.json").exclusion.by == "R0007"
 
     def test_list_open_reports_an_interval_outside_the_recording(self, tmp_path, capsys):
         originals, _, state = setup(tmp_path)
@@ -383,48 +371,39 @@ class TestResolve:
         )
 
 
+class TestOlderRecord:
+    """A record of a shape no longer written is refused by every command, and left as it is."""
+
+    @pytest.mark.parametrize(
+        ("older", "why"),
+        [
+            (lambda data: data | {"version": 4}, "unsupported version or wrong session"),
+            (lambda data: data | {"id_prefix": "m"}, "upgraded from a version before 5"),
+            (lambda data: data | {"places": {}}, "its track and interval were not recorded"),
+        ],
+        ids=["version 4", "upgraded to version 5", "no places"],
+    )
+    def test_every_command_refuses_it_and_leaves_it_as_it_was(self, tmp_path, capsys, older, why):
+        originals, fills, state = setup(tmp_path)
+        path = state / "SE0001.json"
+        write_json(path, older(read_json(path)))
+        before = path.read_bytes()
+        candidate = tmp_path / "candidate"
+
+        assert run("screen", originals, "--state", state, "--fills", fills) == 1
+        assert run("list", "--state", state, "--originals", originals) == 0
+        assert decide(state, FIRST, "cleared") == 1
+        assert run("apply", originals, "--state", state, "--out", candidate) == 1
+        assert run("check", candidate, "--state", state, "--originals", originals) == 1
+
+        out, err = capsys.readouterr()
+        assert err.count(why) == 4 and err.count(f"{path}: SE0001") == 3
+        assert out.count(why) == 1 and any(line.startswith("SE0001: ") for line in out.splitlines())
+        assert path.read_bytes() == before
+
+
 class TestStaleListing:
     """A reviewer listed the flags, then the text was corrected and screened again."""
-
-    @pytest.mark.parametrize("version", [1, 2, 3, 4])
-    def test_upgrade_never_reissues_a_disappeared_legacy_id(self, tmp_path, version):
-        originals, fills, state = setup(tmp_path)
-        record_path = originals / "sessions" / "SE0001.json"
-        review_path = state / "SE0001.json"
-        assert decide(state, SECOND, "cleared") == 0
-        write_json(record_path, changed(session(), (("segments", 0, "transcript", "text"), "Hi.")))
-        assert run("screen", originals, "--state", state, "--fills", fills) == 0
-
-        # The old writer discarded the phone flag. Even v4 could have been upgraded
-        # after that point, with a count only for the surviving translation flag.
-        legacy = read_json(review_path)
-        assert [f["id"] for f in legacy["flags"]] == [SECOND]
-        if version < 4:
-            del legacy["issued"]
-        else:
-            del legacy["issued"]["SG0001"]["transcript"]
-        if version < 3:
-            del legacy["places"], legacy["holds"]
-        if version < 2:
-            del legacy["exclusion"]
-        legacy.pop("id_prefix", None)
-        write_json(review_path, {**legacy, "version": version})
-
-        # Persist the upgrade once while the field still has no matches.
-        assert run("screen", originals, "--state", state, "--fills", fills) == 0
-        write_json(record_path, changed(session(), EMAIL_INSTEAD))
-        assert run("screen", originals, "--state", state, "--fills", fills) == 0
-        email, translation = load_state(review_path).flags
-        assert (translation.id, translation.disposition) == (SECOND, CLEARED)
-        assert email.category == "email" and email.disposition is None
-        before = review_path.read_bytes()
-        assert decide(state, FIRST, "cleared") == 1
-        assert review_path.read_bytes() == before
-        assert decide(state, email.id, "cleared") == 0
-
-        write_json(record_path, session())
-        assert run("screen", originals, "--state", state, "--fills", fills) == 0
-        assert load_state(review_path).flags[0].id not in (FIRST, email.id)
 
     def corrected(self, tmp_path, capsys):
         originals, fills, state = setup(tmp_path)
@@ -582,7 +561,7 @@ class TestHeldDecision:
 
         assert decide(state, HELD, "excluded") == 0
 
-        assert load_state(state / "SE0001.json").excluded.by == "R0007"
+        assert load_state(state / "SE0001.json").exclusion.by == "R0007"
         assert self.rebuilt(tmp_path, originals, state, "excluded") == (0, 0)
         assert not (tmp_path / "excluded" / "sessions" / "SE0001.json").exists()
 
