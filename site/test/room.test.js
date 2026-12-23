@@ -11,6 +11,7 @@ import { getPlatformProxy, unstable_startWorker } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
 import { handoff } from "../handoff.js";
+import { deviceClasses, roomNoise } from "../pages.js";
 import { pair } from "../pair.js";
 import { migrate } from "./migrations.js";
 
@@ -316,6 +317,18 @@ test("a room admits only its assigned speakers and shows each one role's half", 
     assert.match(html, /<textarea name="text" maxlength="2000" rows="4" required>/);
     assert.ok(html.includes(role === "A" ? "Report a problem privately" : "Informar de un problema en privado"));
     assert.ok(html.includes(role === "A" ? "Finish and send your recording" : "Terminar y enviar mi grabación"));
+    const questions = {
+      A: ["What are you recording on?", "How noisy is the place you are recording in?"],
+      B: ["¿Con qué estás grabando?", "¿Cuánto ruido hay en el lugar donde grabas?"],
+    };
+    for (const question of questions[role]) assert.ok(html.includes(question), question);
+    for (const question of questions[role === "A" ? "B" : "A"]) assert.ok(!html.includes(question));
+    const choices = (id) =>
+      [...html.matchAll(new RegExp(`<select id="${id}" required>(.*?)</select>`, "g"))].flatMap(
+        ([, body]) => [...body.matchAll(/<option value="([^"]*)"/g)].map(([, value]) => value),
+      );
+    assert.deepEqual(choices("device-class"), ["", ...deviceClasses]);
+    assert.deepEqual(choices("room-noise"), ["", ...roomNoise]);
     assert.ok(
       html.includes(
         role === "A"
@@ -440,6 +453,16 @@ async function enterWithMicrophone(browser, url, session, who) {
   return { page, errors };
 }
 
+async function answer(page, device, room) {
+  await page.locator("#device-class").selectOption(device);
+  await page.locator("#room-noise").selectOption(room);
+}
+
+const steps = (page) =>
+  page
+    .locator("#room [data-step]")
+    .evaluateAll((els) => els.filter((e) => !e.hidden).map((e) => e.dataset.step));
+
 test("a recording that cannot start releases the microphone and says to reload", async () => {
   const a = await speaker("first@example.invalid", "en");
   const b = await speaker("second@example.invalid", "es");
@@ -453,6 +476,13 @@ test("a recording that cannot start releases the microphone and says to reload",
   // The session clock does not answer, so the recorder cannot place the track.
   await page.route("**/clock", (route) => route.abort());
   await page.locator("#check").click();
+  await page.locator("#join").click();
+  assert.deepEqual(await steps(page), ["passed"]);
+  assert.equal(await page.locator('[data-state="idle"]').isVisible(), true);
+  await page.locator("#device-class").selectOption("phone");
+  await page.locator("#join").click();
+  assert.deepEqual(await steps(page), ["passed"]);
+  await answer(page, "phone", "moderate");
   await page.locator("#join").click();
   const closed = page.locator('[data-status="closed"]');
   await closed.waitFor();
@@ -483,6 +513,7 @@ test("a closed signalling socket while recording keeps the microphone and rejoin
   let sockets = 0;
   await page.routeWebSocket("**/signal", (ws) => (sockets++ === 0 ? ws.close() : ws.connectToServer()));
   await page.locator("#check").click();
+  await answer(page, "laptop", "quiet");
   await page.locator("#join").click();
   await line(/Recording your microphone\./).waitFor({ state: "visible" });
   await page.locator('[data-status="reconnecting"]').waitFor({ state: "visible" });
@@ -582,10 +613,20 @@ test(
     assert.equal(await second.locator("#join").isVisible(), false);
 
     await first.getByRole("button", { name: "Check my microphone" }).click();
+    assert.match(
+      await first.locator("#conditions").innerText(),
+      /What are you recording on\?[\s\S]*How noisy is the place you are recording in\?/,
+    );
+    await answer(first, "laptop", "quiet");
     await first.getByRole("button", { name: "Join the call" }).click();
     await visible(first, "waiting");
     await second.context().grantPermissions(["microphone"], { origin: url });
     await retry.click();
+    assert.match(
+      await second.locator("#conditions").innerText(),
+      /¿Con qué estás grabando\?[\s\S]*¿Cuánto ruido hay en el lugar donde grabas\?/,
+    );
+    await answer(second, "phone", "loud");
     await second.getByRole("button", { name: "Entrar en la llamada" }).click();
     for (const page of [first, second]) await visible(page, "connected");
 
@@ -683,11 +724,12 @@ test(
     const errors = [];
     for (const page of pages) page.on("pageerror", (error) => errors.push(error.message));
 
-    for (const [page, check, join] of [
-      [first, "Check my microphone", "Join the call"],
-      [second, "Comprobar mi micrófono", "Entrar en la llamada"],
+    for (const [page, check, join, said] of [
+      [first, "Check my microphone", "Join the call", ["laptop", "quiet"]],
+      [second, "Comprobar mi micrófono", "Entrar en la llamada", ["phone", "moderate"]],
     ]) {
       await page.getByRole("button", { name: check }).click();
+      await answer(page, ...said);
       await page.getByRole("button", { name: join }).click();
     }
     for (const page of pages) {
@@ -755,13 +797,17 @@ test(
     });
     env = { ...platform.env };
     const { results: tracks } = await env.DATASET.prepare(
-      "SELECT id, speaker, language, duration, offset, object_key, completed_at FROM tracks WHERE session=? ORDER BY id",
+      "SELECT id, speaker, language, duration, offset, object_key, completed_at, device_class, room_noise FROM tracks WHERE session=? ORDER BY id",
     )
       .bind(session)
       .all();
     assert.deepEqual(
       tracks.map((row) => [row.id, row.speaker, row.language]),
       [["T0001", a.code, "en"], ["T0002", b.code, "es"]],
+    );
+    assert.deepEqual(
+      tracks.map((row) => [row.device_class, row.room_noise]),
+      [["laptop", "quiet"], ["phone", "moderate"]],
     );
     const zero = Number(await first.locator("#room").getAttribute("data-zero"));
     for (const row of tracks) {

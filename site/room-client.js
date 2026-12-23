@@ -9,6 +9,8 @@ const element = (id) => document.getElementById(id);
 const panel = document.querySelector(".recorder");
 const role = root.dataset.role;
 const session = root.dataset.session;
+const questions = ["device-class", "room-noise"].map(element);
+const conditions = () => ({ device_class: questions[0].value, room_noise: questions[1].value });
 const step = (name) => {
   for (const el of root.querySelectorAll("[data-step]")) el.hidden = el.dataset.step !== name;
 };
@@ -202,6 +204,7 @@ async function rejoin() {
 
 async function join() {
   if (recorder.state !== "idle") return;
+  if (!questions.every((select) => select.reportValidity())) return;
   step("call");
   status("waiting");
   try {
@@ -222,7 +225,11 @@ async function finish() {
   element("again").hidden = true;
   attempt ??= crypto.randomUUID();
   try {
-    await send(recorder, { session, language: root.dataset.language, attempt }, { progress: upload });
+    await send(
+      recorder,
+      { session, language: root.dataset.language, attempt, ...conditions() },
+      { progress: upload },
+    );
     refusal = "";
     upload();
   } catch (error) {

@@ -100,7 +100,11 @@ export function recorder(env, cookie) {
 // what storage lacks, then complete. ``resend`` loses the acknowledgement of the first part.
 export async function storeTrack(client, recording) {
   const { session, attempt, language, container, bytes, duration, offset, resend } = recording;
-  const state = await client.start(session, { language, container, attempt });
+  const said = {
+    device_class: recording.device_class ?? "laptop",
+    room_noise: recording.room_noise ?? "quiet",
+  };
+  const state = await client.start(session, { language, container, attempt, ...said });
   if (state.status !== 200) return state;
   let { received, part_bytes: partBytes } = state.body;
   while (received < bytes.length) {
@@ -111,7 +115,7 @@ export async function storeTrack(client, recording) {
     if (part.status !== 200) return part;
     received = part.body.received;
   }
-  const completion = await client.complete(session, { attempt, duration, offset });
+  const completion = await client.complete(session, { attempt, duration, offset, ...said });
   return completion;
 }
 

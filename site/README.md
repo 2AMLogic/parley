@@ -80,7 +80,7 @@ The call is WebRTC between the two browsers ([stack decision](../docs/decisions/
 `/recorder.js` is an ES module that records the contributor's own microphone on their device, works out where the track falls on the session clock and sends the track to storage. `recorderPanel(language)` in `pages.js` is its place on the session screen, in English or Spanish. The room page uses both: `room-client.js` is served as `/room.js` and imports the recorder, so there is one copy of it. The page's steps are the whole flow.
 
 1. **Check my microphone** opens the microphone with the recorder's `microphone` constraints. That one stream serves the check, the call and the recording.
-1. **Join the call** starts the recorder from the click, the only place a browser may start audio, and then joins the room. From then on the panel shows the recording and the connection, and it stays in view while the cue card scrolls.
+1. **Join the call** follows two questions about the recording: what device it is made on and how noisy the room is. Both must be answered before the call can be joined. The click then starts the recorder, the only place a browser may start audio, and joins the room. From then on the panel shows the recording and the connection, and it stays in view while the cue card scrolls.
 1. **Finish and send your recording** stops the recorder and sends the track with `send()`. The panel shows how much of it storage has, and the page says when the recording is stored. Until then the browser warns before the page is closed.
 
 ```js
@@ -92,7 +92,7 @@ const stream = await navigator.mediaDevices.getUserMedia({ audio: microphone });
 await recorder.start(stream);      // from a tap or click
 recorder.watch(peerConnection);    // again for each new RTCPeerConnection
 const { audio, duration, offset, sampleRate } = await recorder.stop();
-const receipt = await send(recorder, { session, language, attempt }, { progress });
+const receipt = await send(recorder, { session, language, attempt, device_class, room_noise }, { progress });
 // send() called recorder.acknowledge() once storage had the whole track.
 ```
 
@@ -102,12 +102,13 @@ const receipt = await send(recorder, { session, language, attempt }, { progress 
 - **`audio` is a mono 16-bit PCM WAV `Blob`** at the rate the device captured, about 5.8 MB a minute at 48 kHz. `offset` and `duration` are in seconds, as in [ingest's upload metadata](../docs/ingest.md#the-upload-metadata).
 - **The audio stays in the page until `acknowledge()`**, and the browser warns before the page is closed. Closing or reloading the page loses it. After `acknowledge()` the recorder holds no audio and `stop()` resolves to `null`, so drop your own reference to `audio` too.
 - **The page needs `connect-src 'self'`** in its Content-Security-Policy, to read `GET /clock`.
+- **The room page asks two questions before the call**, in the language of the speaker's role: the kind of device the track is recorded on and how noisy the room is. The answers are what the release's [session record](../docs/dataset-format.md#session-record) needs under `recording`, so ask for them before recording starts, where a refusal by storage cannot strand a recording.
 
 The network plays no part in capturing, so a lost connection leaves no gap. If the device itself stops the microphone, as a phone call does, the panel says so and silence takes the place of what was missed, which keeps the rest in time.
 
 ### Send a track from the page
 
-`send(recorder, { session, language, attempt }, { progress })` is the browser side of the [track uploads](#track-uploads). The page picks `attempt` once per recording. `progress(state, share)` is called with `"sending"` and the share of the audio that storage holds, and with `"retrying"` after an interruption.
+`send(recorder, { session, language, attempt, device_class, room_noise }, { progress })` is the browser side of the [track uploads](#track-uploads). The page picks `attempt` once per recording. `device_class` and `room_noise` are the speaker's answers to the two questions, and `send()` sends both with the start and with the completion. While either is missing it rejects at once and sends nothing, so the recording is not stopped for an upload that storage would refuse. `progress(state, share)` is called with `"sending"` and the share of the audio that storage holds, and with `"retrying"` after an interruption.
 
 Every try asks for the track's state first, so an upload resumes where storage stopped, and a part whose acknowledgement was lost is not sent again. After any interruption `send()` tries again by itself, with a wait that doubles to 30 seconds: a lost network, a request cut off, storage busy, or an upload that has to be asked for its state again. It stops only at a refusal that trying again cannot change, such as a speaker who may no longer record. It then rejects, the recording stays in the page, and the room offers to try the upload again and to report the problem. When storage has the whole track, `send()` calls `acknowledge()` and resolves to the receipt.
 
@@ -275,11 +276,13 @@ The recorder stores each speaker's own microphone track through three routes und
 
 | Route | Request | Response |
 | --- | --- | --- |
-| `POST /track/<session>/start` | JSON `{ language, container, attempt }` | The track's state: `track`, `speaker`, `part_bytes`, `received`, `sealed`, `completed` and `receipt` |
+| `POST /track/<session>/start` | JSON `{ language, container, attempt, device_class, room_noise }` | The track's state: `track`, `speaker`, `part_bytes`, `received`, `sealed`, `completed` and `receipt` |
 | `PUT /track/<session>/part?attempt=…&position=…` | The part's bytes, as `application/octet-stream` | `position`, `size`, `received` and `sealed` |
-| `POST /track/<session>/complete` | JSON `{ attempt, duration, offset }` | The receipt |
+| `POST /track/<session>/complete` | JSON `{ attempt, duration, offset, device_class, room_noise }` | The receipt |
 
 `language` is what the speaker speaks in the session, `en` or `es`. `container` is one of `wav`, `flac`, `ogg`, `oga`, `opus`, `mp3`, `aiff` and `aif`. The recorder picks `attempt` once per recording attempt: 8 to 64 letters, digits, `-` and `_`.
+
+`device_class` and `room_noise` are what the speaker says about the recording, as the release's [session record](../docs/dataset-format.md#session-record) needs it under `recording`. `device_class` is one of `phone`, `tablet`, `laptop`, `desktop` and `other`. `room_noise` is one of `quiet`, `moderate` and `loud`. `deviceClasses` and `roomNoise` in `pages.js` are the two lists: the server refuses anything else with `400`, and the room page renders its questions from them, in the language of the speaker's role. Either request may carry either value. **Start** stores what it carries with the upload it opens, and a value the track already has is kept. **Complete** stores what the track still lacks, and is refused with `400`, the track staying open, while either value is missing: no track is completed without both. A refusal changes nothing, and storage is not asked to assemble anything. A track stored before migration `0008_recording_conditions.sql` has no value and is left as it is.
 
 - **Start** opens the upload. Call it again after any interruption to get the state and resume: `received` bytes are in storage, so continue from that byte of the retained audio, in parts of `part_bytes` bytes. The same `attempt` resumes the open upload. A different one discards it and opens an empty one, and a part or completion of the discarded upload that arrives late gets `409` and changes nothing in the new one. A completed track is only reported.
 - **Part** carries `position`, the byte where the part continues the track. Every part but the last has exactly `part_bytes` bytes. A shorter one ends the track, and the response's `sealed` says so. A part sent again after its acknowledgement was lost stores nothing more and gets the same acknowledgement. A part over `part_bytes` is refused with `413` as soon as the limit is passed, whether or not the request declares its length. A part that leaves a gap, differs in size from the stored part at its position or follows the end is refused with `409` and `received`.
@@ -296,7 +299,7 @@ The room page sends a track through these three routes with `send()` in `recorde
 }
 ```
 
-Each track is one row of the dataset `tracks` table, with its parts in `track_parts`, keyed by speaker code. The duration there is what payouts are calculated from (#13).
+Each track is one row of the dataset `tracks` table, with its parts in `track_parts`, keyed by speaker code. The duration there is what payouts are calculated from (#13). The two recording conditions are columns of the same row, beside the speaker code, and nothing that identifies the contributor is stored with them.
 
 A withdrawal commits the permanent code exclusion and request time before touching R2. The request handler deletes a page of objects, and the five-minute scheduled handler drains pending requests and retries failures. A concurrent uploader or normalizer must check the exclusion when finalizing a write and delete a late object if the code has withdrawn. This also applies when completing an already-issued upload. The track uploads do both: withdrawal lists and deletes the objects under the speaker's prefix before it ends the speaker's open uploads, and a completion checks the exclusion again after storage has written the original and deletes it if the speaker withdrew meanwhile. The deletion comes first so that an open upload storage refuses to end cannot hold it up. An upload that storage reports as gone (`10024`) counts as ended: a new attempt can replace it and a withdrawal completes. Any other refusal leaves the withdrawal pending, with the `tracks` row that names the upload, until a pass ends it.
 
@@ -309,7 +312,7 @@ node handoff.js SE0001 path/to/handoff/SE0001
 python -m ingest path/to/handoff/SE0001/upload.json --out path/to/store
 ```
 
-The directory receives `upload.json` and the two originals, named by track id. The metadata holds the session, the licence and each track's id, speaker, language, audio path and offset, and nothing else: duration, upload state and contributor identity stay in the site. The command refuses an unknown session, a track that is not stored yet and a session with a withdrawn speaker, and it checks for a withdrawal again after reading both originals.
+The directory receives `upload.json` and the two originals, named by track id. The metadata holds the session, the licence and each track's id, speaker, language, audio path and offset, and nothing else: duration, upload state, the recording conditions and contributor identity stay in the site. The command refuses an unknown session, a track that is not stored yet and a session with a withdrawn speaker, and it checks for a withdrawal again after reading both originals.
 
 The three files are prepared in a private directory beside the one you name, `<directory>.partial-…`, and moved into place together. If the handoff fails, that directory is deleted and an earlier handoff at the destination stays as it was. If the command is killed, delete the `.partial-…` directory yourself, because it can hold audio. The destination must be new, empty or an earlier handoff, which a successful run replaces.
 
