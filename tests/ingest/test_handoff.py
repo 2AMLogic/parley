@@ -5,6 +5,7 @@ recorder does and writes the handoff. The existing ingest reader reads the resul
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -100,8 +101,11 @@ def test_the_handoff_decodes_together_with_the_ingest_reader(tmp_path):
         assert decoded.rate == RATES[track.id]
         assert decoded.samples.shape == (info.frames, info.channels)
         receipt = acknowledgement["receipt"]
-        assert receipt["audio"] == (
-            f"tracks/{track.speaker}/{SESSION['id']}/{track.id}/original.{track.source.suffix[1:]}"
+        # Under the speaker's own prefix, in a directory of its own for each upload.
+        assert re.fullmatch(
+            f"tracks/{track.speaker}/{SESSION['id']}/{track.id}/[0-9a-f-]{{36}}/original"
+            + re.escape(track.source.suffix),
+            receipt["audio"],
         )
         assert receipt["size"] == original.stat().st_size
         assert receipt["duration"] == audio.seconds(info.frames, info.samplerate)

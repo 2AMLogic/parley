@@ -3,6 +3,7 @@
 // "Recorder and storage contract", documents the three routes.
 
 export const PART_BYTES = 8 * 1024 * 1024; // R2 keeps every part but the last at 5 MiB or more
+const JSON_BYTES = 4096; // the start and complete requests hold a few short fields
 const ROUTE = /^\/track\/(SE\d{4})\/(start|part|complete)$/;
 const METHOD = { start: "POST", part: "PUT", complete: "POST" };
 const TYPE = {
@@ -34,19 +35,30 @@ function reply(data, status = 200) {
   });
 }
 
-export function objectKey(speaker, session, track, container) {
-  return `tracks/${speaker}/${session}/${track}/original.${container}`;
+const closed = () =>
+  reply({ error: "This upload is not open. Ask for the track's state." }, 409);
+
+// Read a body of at most `limit` bytes, whatever length it declares. A larger one gives null, and
+// leaving the loop cancels the rest of it unread.
+async function readBody(request, limit) {
+  if (Number(request.headers.get("Content-Length")) > limit) return null;
+  const bytes = new Uint8Array(limit);
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    if (size + chunk.byteLength > limit) return null;
+    bytes.set(chunk, size);
+    size += chunk.byteLength;
+  }
+  return size === limit ? bytes : bytes.slice(0, size);
 }
 
 const trackRow = (db, session, track) =>
   db.prepare("SELECT * FROM tracks WHERE session=? AND id=?").bind(session, track).first();
 
-async function storedParts(db, session, track) {
+async function storedParts(db, uploadId) {
   const { results } = await db
-    .prepare(
-      "SELECT position, size, etag FROM track_parts WHERE session=? AND track=? ORDER BY position",
-    )
-    .bind(session, track)
+    .prepare("SELECT position, size, etag FROM track_parts WHERE upload_id=? ORDER BY position")
+    .bind(uploadId)
     .all();
   return results;
 }
@@ -64,23 +76,22 @@ function progress(parts) {
 const withdrawn = (db, speaker) =>
   db.prepare("SELECT 1 FROM withdrawals WHERE code=?").bind(speaker).first();
 
-async function deleteRows(db, row) {
-  await db.batch([
-    db.prepare("DELETE FROM track_parts WHERE session=? AND track=?").bind(row.session, row.id),
-    db
-      .prepare("DELETE FROM tracks WHERE session=? AND id=? AND completed_at IS NULL")
-      .bind(row.session, row.id),
-  ]);
+// Forget an open upload and its parts. False when it is no longer the track's open upload.
+async function forget(db, row) {
+  const deleted = await db
+    .prepare("DELETE FROM tracks WHERE upload_id=? AND completed_at IS NULL")
+    .bind(row.upload_id)
+    .run();
+  return deleted.meta.changes > 0;
 }
 
 // End an open upload: its parts in R2, any original an interrupted finalization left at its key,
 // and its rows. A failure is thrown, so a withdrawal that started one stays pending and is
 // tried again.
 export async function discardUpload(env, db, row) {
-  const key = objectKey(row.speaker, row.session, row.id, row.container);
-  await env.AUDIO.resumeMultipartUpload(key, row.upload_id).abort();
-  await env.AUDIO.delete(key);
-  await deleteRows(db, row);
+  await env.AUDIO.resumeMultipartUpload(row.object_key, row.upload_id).abort();
+  await env.AUDIO.delete(row.object_key);
+  await forget(db, row);
 }
 
 const r2Code = (error) =>
@@ -138,7 +149,7 @@ async function start(env, db, { session, speaker, id }, input) {
   }
   let row = await trackRow(db, session, id);
   if (row?.completed_at != null) {
-    return state(session, speaker, id, row, await storedParts(db, session, id));
+    return state(session, speaker, id, row, await storedParts(db, row.upload_id));
   }
   // The recorder no longer holds the audio of its earlier attempt.
   if (row && row.attempt !== attempt) {
@@ -146,45 +157,42 @@ async function start(env, db, { session, speaker, id }, input) {
     row = null;
   }
   if (!row) {
-    const key = objectKey(speaker, session, id, container);
+    // Every upload has a key of its own, so a late request of an upload that was replaced cannot
+    // reach the audio of the one that replaced it.
+    const key = `tracks/${speaker}/${session}/${id}/${crypto.randomUUID()}/original.${container}`;
     const upload = await env.AUDIO.createMultipartUpload(key, {
       httpMetadata: { contentType: CONTAINERS[container] },
     });
-    row = { session, id, speaker, attempt, completed_at: null, receipt: null };
+    row = { upload_id: upload.uploadId, completed_at: null };
     try {
       await db
         .prepare(
-          `INSERT INTO tracks(session, id, speaker, attempt, language, container, upload_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO tracks(session, id, speaker, attempt, language, container, upload_id,
+          object_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(session, id, speaker, attempt, language, container, upload.uploadId)
+        .bind(session, id, speaker, attempt, language, container, upload.uploadId, key)
         .run();
     } catch (error) {
       await upload.abort().catch(() => {});
       throw error;
     }
   }
-  return state(session, speaker, id, row, await storedParts(db, session, id));
+  return state(session, speaker, id, row, await storedParts(db, row.upload_id));
 }
 
 async function part(env, db, request, { session, id }, params) {
   const row = await trackRow(db, session, id);
   const position = params.get("position");
   if (!row || row.completed_at != null || row.attempt !== params.get("attempt")) {
-    return reply({ error: "This upload is not open. Ask for the track's state." }, 409);
+    return closed();
   }
   if (!/^\d{1,9}$/.test(position ?? "")) {
     return reply({ error: "Name the byte position where this part continues the track." }, 400);
   }
-  if (Number(request.headers.get("Content-Length")) > PART_BYTES) {
-    return reply({ error: `A part is at most ${PART_BYTES} bytes.` }, 413);
-  }
-  const bytes = new Uint8Array(await request.arrayBuffer());
+  const bytes = await readBody(request, PART_BYTES);
+  if (!bytes) return reply({ error: `A part is at most ${PART_BYTES} bytes.` }, 413);
   if (!bytes.length) return reply({ error: "A part holds audio." }, 400);
-  if (bytes.length > PART_BYTES) {
-    return reply({ error: `A part is at most ${PART_BYTES} bytes.` }, 413);
-  }
-  const parts = await storedParts(db, session, id);
+  const parts = await storedParts(db, row.upload_id);
   const { received, sealed } = progress(parts);
   const at = Number(position);
   const conflict = (error) => reply({ error, received }, 409);
@@ -197,15 +205,17 @@ async function part(env, db, request, { session, id }, params) {
   }
   if (at > received) return conflict(`Send the audio from byte ${received}.`);
   if (sealed) return conflict("The end of the track is stored. Complete the upload.");
-  const key = objectKey(row.speaker, session, id, row.container);
-  const { etag } = await env.AUDIO.resumeMultipartUpload(key, row.upload_id).uploadPart(
-    parts.length + 1,
-    bytes,
-  );
-  await db
-    .prepare("INSERT INTO track_parts(session, track, position, size, etag) VALUES (?, ?, ?, ?, ?)")
-    .bind(session, id, at, bytes.length, etag)
+  const upload = env.AUDIO.resumeMultipartUpload(row.object_key, row.upload_id);
+  const { etag } = await upload.uploadPart(parts.length + 1, bytes);
+  const saved = await db
+    .prepare(
+      `INSERT INTO track_parts(upload_id, position, size, etag)
+      SELECT upload_id, ?, ?, ? FROM tracks WHERE upload_id=? AND completed_at IS NULL`,
+    )
+    .bind(at, bytes.length, etag, row.upload_id)
     .run();
+  // The upload ended while this part was on its way.
+  if (!saved.meta.changes) return closed();
   return acknowledgement(
     session,
     id,
@@ -231,15 +241,13 @@ async function complete(env, db, { session, speaker, id }, input) {
       400,
     );
   }
-  let row = await trackRow(db, session, id);
+  const row = await trackRow(db, session, id);
+  if (!row || row.attempt !== attempt) return closed();
   // A retry of a completion whose receipt was lost.
-  if (row?.completed_at != null) return reply(JSON.parse(row.receipt));
-  if (!row || row.attempt !== attempt) {
-    return reply({ error: "This upload is not open. Ask for the track's state." }, 409);
-  }
-  const parts = await storedParts(db, session, id);
+  if (row.completed_at != null) return reply(JSON.parse(row.receipt));
+  const parts = await storedParts(db, row.upload_id);
   if (!parts.length) return reply({ error: "Nothing of this track is stored yet." }, 400);
-  const key = objectKey(speaker, session, id, row.container);
+  const key = row.object_key;
   const upload = env.AUDIO.resumeMultipartUpload(key, row.upload_id);
   if (await withdrawn(db, speaker)) return late(env, db, speaker, key, upload);
 
@@ -257,7 +265,7 @@ async function complete(env, db, { session, speaker, id }, input) {
       if (!object) {
         if (!UNUSABLE.has(r2Code(error))) throw error;
         if (r2Code(error) !== NO_SUCH_UPLOAD) await upload.abort().catch(() => {});
-        await deleteRows(db, row);
+        if (!(await forget(db, row))) return closed();
         return reply(
           { error: "Storage lost the parts of this upload. Start it again.", restart: true },
           409,
@@ -267,7 +275,7 @@ async function complete(env, db, { session, speaker, id }, input) {
   }
   if (object.size !== progress(parts).received) {
     await env.AUDIO.delete(key);
-    await deleteRows(db, row);
+    if (!(await forget(db, row))) return closed();
     return reply({ error: "Stored audio does not match this upload. Start it again." }, 409);
   }
   const receipt = {
@@ -286,15 +294,21 @@ async function complete(env, db, { session, speaker, id }, input) {
   const saved = await db
     .prepare(
       `UPDATE tracks SET duration=?, offset=?, completed_at=?, receipt=?
-      WHERE session=? AND id=? AND completed_at IS NULL
+      WHERE upload_id=? AND completed_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM withdrawals WHERE code=?)`,
     )
-    .bind(duration, offset, receipt.completed_at, JSON.stringify(receipt), session, id, speaker)
+    .bind(duration, offset, receipt.completed_at, JSON.stringify(receipt), row.upload_id, speaker)
     .run();
   if (saved.meta.changes) return reply(receipt);
-  row = await trackRow(db, session, id);
-  // Another request completed this track meanwhile, or the speaker withdrew as storage finished.
-  return row?.completed_at != null ? reply(JSON.parse(row.receipt)) : late(env, db, speaker, key);
+  // Another request completed this upload meanwhile, the speaker withdrew as storage finished, or
+  // a new attempt replaced the upload. In the last two cases this original is not kept.
+  const current = await trackRow(db, session, id);
+  if (current?.upload_id === row.upload_id && current.completed_at != null) {
+    return reply(JSON.parse(current.receipt));
+  }
+  if (await withdrawn(db, speaker)) return late(env, db, speaker, key);
+  await env.AUDIO.delete(key);
+  return closed();
 }
 
 // The upload metadata that docs/ingest.md defines, and nothing else: no duration, no upload
@@ -340,7 +354,14 @@ export async function track(request, env, url, speaker) {
   }
   const binding = { session, speaker, id: speaker === pair.speaker_a ? "T0001" : "T0002" };
   if (action === "part") return part(env, db, request, binding, url.searchParams);
-  const input = await request.json().catch(() => null);
+  const body = await readBody(request, JSON_BYTES);
+  if (!body) return reply({ error: `Send at most ${JSON_BYTES} bytes.` }, 413);
+  let input = null;
+  try {
+    input = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    // Not JSON: the action answers with the fields it needs.
+  }
   if (action === "start") return start(env, db, binding, input);
   return complete(env, db, binding, input);
 }

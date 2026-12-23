@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import contributor from "../contributor.js";
 import { handoff } from "../handoff.js";
-import { PART_BYTES, objectKey } from "../upload.js";
+import { PART_BYTES } from "../upload.js";
 import {
   enroll,
   openEnv,
@@ -64,6 +64,19 @@ async function refused(promise, status, received) {
   return result;
 }
 
+// Where storage puts the original of the track's current upload.
+const keyOf = (env, id = "T0001") =>
+  env.DATASET.prepare("SELECT object_key FROM tracks WHERE session=? AND id=?")
+    .bind(SESSION, id)
+    .first("object_key");
+
+// A directory of its own for one test.
+async function scratch(t) {
+  const directory = await mkdtemp(join(tmpdir(), "parley-handoff-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
 const storedBytes = async (real, key) =>
   new Uint8Array(await (await real.get(key)).arrayBuffer());
 
@@ -89,7 +102,6 @@ function loseCompletionRecord(env) {
 test("a track is stored in parts, resumes after a lost acknowledgement and completes once", async (t) => {
   const { env, real, calls, alice, aliceTrack } = await pairing(t);
   const source = track(2 * PART_BYTES + 1000, 9);
-  const key = objectKey(alice.code, SESSION, "T0001", "wav");
   const state = { session: SESSION, track: "T0001", speaker: alice.code, part_bytes: PART_BYTES };
 
   const opened = await aliceTrack.start(SESSION, START);
@@ -97,6 +109,8 @@ test("a track is stored in parts, resumes after a lost acknowledgement and compl
     status: 200,
     body: { ...state, received: 0, sealed: false, completed: false, receipt: null },
   });
+  const key = await keyOf(env);
+  assert.match(key, /^tracks\/S0001\/SE0001\/T0001\/[0-9a-f-]{36}\/original\.wav$/);
 
   // The first part is stored but its acknowledgement is lost. Sending it again adds nothing.
   const first = source.subarray(0, PART_BYTES);
@@ -215,9 +229,9 @@ test("an upload is bound to a signed-in participant of its session", async (t) =
 
 test("parts that do not continue the stored audio are refused, and a new attempt replaces it", async (t) => {
   const { env, calls, alice, aliceTrack } = await pairing(t);
-  const key = objectKey(alice.code, SESSION, "T0001", "wav");
   const other = "attempt-0002";
   await aliceTrack.start(SESSION, START);
+  const key = await keyOf(env);
   await refused(aliceTrack.part(SESSION, START.attempt, PART_BYTES, track(10)), 409, 0);
   await refused(aliceTrack.part(SESSION, other, 0, track(10)), 409);
   assert.equal(
@@ -260,15 +274,16 @@ test("parts that do not continue the stored audio are refused, and a new attempt
   assert.equal(restarted.body.sealed, false);
   assert.deepEqual(calls.abort, [key]);
   assert.notEqual(await uploadId(), before);
+  assert.notEqual(await keyOf(env), key);
   assert.equal(await env.DATASET.prepare("SELECT count(*) AS n FROM track_parts").first("n"), 0);
   await refused(aliceTrack.part(SESSION, START.attempt, 0, short), 409);
 });
 
 test("a finalization that storage finished before its record was saved is finished by the retry", async (t) => {
-  const { env, real, calls, alice, aliceTrack } = await pairing(t);
+  const { env, real, calls, aliceTrack } = await pairing(t);
   const source = track(1000, 5);
-  const key = objectKey(alice.code, SESSION, "T0001", "wav");
   await aliceTrack.start(SESSION, START);
+  const key = await keyOf(env);
   await aliceTrack.part(SESSION, START.attempt, 0, source);
 
   const restore = loseCompletionRecord(env);
@@ -286,9 +301,9 @@ test("a finalization that storage finished before its record was saved is finish
 });
 
 test("a new attempt discards the original an interrupted finalization left behind", async (t) => {
-  const { env, real, alice, aliceTrack } = await pairing(t);
-  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  const { env, real, aliceTrack } = await pairing(t);
   await aliceTrack.start(SESSION, START);
+  const key = await keyOf(env);
   await aliceTrack.part(SESSION, START.attempt, 0, track(1000, 5));
   const restore = loseCompletionRecord(env);
   await assert.rejects(aliceTrack.complete(SESSION, COMPLETE), /simulated D1 failure/);
@@ -311,13 +326,137 @@ test("a new attempt discards the original an interrupted finalization left behin
   });
   assert.equal(done.status, 200);
   assert.equal(done.body.size, source.length);
-  assert.deepEqual(await storedBytes(real, key), source);
+  assert.deepEqual(await storedBytes(real, done.body.audio), source);
+});
+
+const wav = (attempt, language, bytes) => ({
+  session: SESSION,
+  container: "wav",
+  attempt,
+  language,
+  bytes,
+  duration: 1,
+  offset: 0,
+});
+
+// Run `meanwhile` once, just before the statement holding `fragment` reaches D1.
+function beforeStatement(env, fragment, meanwhile) {
+  const db = env.DATASET;
+  env.DATASET = {
+    prepare(sql) {
+      if (!sql.includes(fragment)) return db.prepare(sql);
+      env.DATASET = db;
+      return {
+        bind: (...values) => ({
+          async run() {
+            await meanwhile();
+            return db.prepare(sql).bind(...values).run();
+          },
+        }),
+      };
+    },
+    batch: (...args) => db.batch(...args),
+  };
+}
+
+test("a completion that a new attempt overtook leaves the new attempt open for its own audio", async (t) => {
+  const { env, real, aliceTrack, bobTrack } = await pairing(t);
+  const again = { ...START, attempt: "attempt-0002" };
+  await aliceTrack.start(SESSION, START);
+  await aliceTrack.part(SESSION, START.attempt, 0, track(3, 5));
+  const old = await keyOf(env);
+
+  // Storage has assembled the first attempt. The second one starts before that is recorded.
+  beforeStatement(env, "UPDATE tracks SET", async () => {
+    assert.ok(await real.head(old), "storage finished the first original");
+    assert.equal((await aliceTrack.start(SESSION, again)).status, 200);
+  });
+  await refused(aliceTrack.complete(SESSION, COMPLETE), 409);
+  const state = (await aliceTrack.start(SESSION, again)).body;
+  assert.deepEqual([state.completed, state.received, state.receipt], [false, 0, null]);
+  assert.equal(await real.head(old), null);
+
+  // The second attempt stores and hands off its own bytes.
+  const mine = track(700, 8);
+  const theirs = track(900, 9);
+  const done = await storeTrack(aliceTrack, wav(again.attempt, "en", mine));
+  assert.equal(done.status, 200);
+  assert.deepEqual(await storedBytes(real, done.body.audio), mine);
+  assert.equal((await storeTrack(bobTrack, wav("attempt-0003", "es", theirs))).status, 200);
+  const out = join(await scratch(t), "SE0001");
+  await handoff(env, SESSION, out);
+  assert.deepEqual(new Uint8Array(await readFile(join(out, "T0001.wav"))), mine);
+  assert.deepEqual(new Uint8Array(await readFile(join(out, "T0002.wav"))), theirs);
+});
+
+test("a late request of a replaced attempt neither adds to nor removes the new recording", async (t) => {
+  const { env, real, aliceTrack } = await pairing(t);
+  const second = { ...START, attempt: "attempt-0002" };
+  await aliceTrack.start(SESSION, START);
+
+  // A part is in storage but not yet recorded when its upload is replaced.
+  beforeStatement(env, "INSERT INTO track_parts", async () => {
+    assert.equal((await aliceTrack.start(SESSION, second)).status, 200);
+  });
+  await refused(aliceTrack.part(SESSION, START.attempt, 0, track(1000, 5)), 409);
+  assert.equal((await aliceTrack.start(SESSION, second)).body.received, 0);
+
+  // The third attempt is stored whole while the second one's completion waits to be recorded.
+  const mine = track(700, 8);
+  let done;
+  await aliceTrack.part(SESSION, second.attempt, 0, track(1000, 6));
+  beforeStatement(env, "UPDATE tracks SET", async () => {
+    done = await storeTrack(aliceTrack, wav("attempt-0003", "en", mine));
+  });
+  const late = { ...COMPLETE, attempt: second.attempt };
+  await refused(aliceTrack.complete(SESSION, late), 409);
+  assert.equal(done.status, 200);
+  assert.deepEqual(await storedBytes(real, done.body.audio), mine);
+  // Asking again does not hand the second attempt the receipt of audio it did not record.
+  await refused(aliceTrack.complete(SESSION, late), 409);
+  assert.deepEqual(
+    (await real.list({ prefix: "tracks/" })).objects.map((object) => object.key),
+    [done.body.audio],
+  );
+});
+
+test("a body over the limit is refused without reading the rest, also when it declares no length", async (t) => {
+  const { env, alice, aliceTrack } = await pairing(t);
+  await aliceTrack.start(SESSION, START);
+  const chunk = 1024 * 1024;
+  const send = async (method, path, type, limit) => {
+    let sent = 0;
+    let cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        // Stop in the end, so a Worker that reads everything fails the test instead of hanging it.
+        if (sent >= limit + 16 * chunk) return controller.close();
+        sent += chunk;
+        controller.enqueue(new Uint8Array(chunk));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const headers = { "content-type": type };
+    const init = { method, body, headers, duplex: "half" };
+    const streamed = request(`/track/${SESSION}/${path}`, alice.cookie, init);
+    assert.equal(streamed.headers.get("content-length"), null);
+    assert.equal((await contributor.fetch(streamed, env)).status, 413);
+    assert.ok(cancelled, "the rest of the body is not read");
+    assert.ok(sent <= limit + 3 * chunk, `read ${sent} bytes`);
+  };
+  const part = `part?attempt=${START.attempt}&position=0`;
+  await send("PUT", part, "application/octet-stream", PART_BYTES);
+  await send("POST", "start", "application/json", 0);
+  await send("POST", "complete", "application/json", 0);
+  assert.equal((await aliceTrack.start(SESSION, START)).body.received, 0);
 });
 
 test("a withdrawal during finalization removes the late original, and withdrawal ends an open upload", async (t) => {
   const { env, real, bucket, calls, alice, bob, aliceTrack, bobTrack } = await pairing(t);
-  const key = objectKey(alice.code, SESSION, "T0001", "wav");
   await aliceTrack.start(SESSION, START);
+  const key = await keyOf(env);
   await aliceTrack.part(SESSION, START.attempt, 0, track(1000, 5));
   const spied = bucket.resumeMultipartUpload;
   bucket.resumeMultipartUpload = (object, uploadId) => {
@@ -351,9 +490,9 @@ test("a withdrawal during finalization removes the late original, and withdrawal
   assert.ok(withdrawal.completed_at);
 
   // The other speaker withdraws while their upload is open.
-  const open = objectKey(bob.code, SESSION, "T0002", "wav");
   const bobStart = { ...START, language: "es", attempt: "attempt-0002" };
   await bobTrack.start(SESSION, bobStart);
+  const open = await keyOf(env, "T0002");
   await bobTrack.part(SESSION, bobStart.attempt, 0, track(1000, 6));
   assert.equal((await submit(env, "/withdraw", {}, bob.cookie)).status, 200);
   assert.ok(calls.abort.includes(open));
@@ -363,9 +502,9 @@ test("a withdrawal during finalization removes the late original, and withdrawal
 
 test("a late original that storage will not delete stays queued past a cleanup pass already running", async (t) => {
   const { env, real, bucket, alice, aliceTrack } = await pairing(t);
-  const key = objectKey(alice.code, SESSION, "T0001", "wav");
   const source = track(1000, 5);
   await aliceTrack.start(SESSION, START);
+  const key = await keyOf(env);
   await aliceTrack.part(SESSION, START.attempt, 0, source);
 
   // The speaker withdraws while the original is being made. The cleanup pass has listed an
@@ -414,7 +553,7 @@ test("a late original that storage will not delete stays queued past a cleanup p
 
 test("the handoff writes ingest's metadata and both originals once both tracks are stored", async (t) => {
   const { env, real, alice, bob, aliceTrack, bobTrack } = await pairing(t);
-  const out = await mkdtemp(join(tmpdir(), "parley-handoff-"));
+  const out = await scratch(t);
   const common = { session: SESSION, container: "wav" };
   const first = track(1000, 11);
   const second = track(PART_BYTES + 500, 12);
@@ -453,16 +592,65 @@ test("the handoff writes ingest's metadata and both originals once both tracks a
   });
   assert.deepEqual(new Uint8Array(await readFile(join(out, "T0001.wav"))), first);
   assert.deepEqual(new Uint8Array(await readFile(join(out, "T0002.wav"))), second);
-  assert.deepEqual(await storedBytes(real, objectKey(bob.code, SESSION, "T0002", "wav")), second);
+  assert.deepEqual(await storedBytes(real, two.body.audio), second);
+  assert.ok(one.body.audio.startsWith(`tracks/${alice.code}/${SESSION}/T0001/`));
+  assert.ok(two.body.audio.startsWith(`tracks/${bob.code}/${SESSION}/T0002/`));
   // One whole original per speaker under that speaker's own prefix, and nothing else.
   assert.deepEqual(
     (await real.list({ prefix: "tracks/" })).objects.map((object) => [object.key, object.size]),
     [
-      [objectKey(alice.code, SESSION, "T0001", "wav"), first.length],
-      [objectKey(bob.code, SESSION, "T0002", "wav"), second.length],
+      [one.body.audio, first.length],
+      [two.body.audio, second.length],
     ],
   );
 
   await submit(env, "/withdraw", {}, bob.cookie);
   await assert.rejects(handoff(env, SESSION, out), /withdrawn/);
+});
+
+test("a handoff that fails leaves no audio behind and keeps an earlier one whole", async (t) => {
+  const { env, real, bucket, bob, aliceTrack, bobTrack } = await pairing(t);
+  const mine = track(700, 8);
+  const theirs = track(900, 9);
+  await storeTrack(aliceTrack, wav("attempt-0001", "en", mine));
+  const { audio } = (await storeTrack(bobTrack, wav("attempt-0002", "es", theirs))).body;
+  const parent = await scratch(t);
+  const out = join(parent, "SE0001");
+
+  // The second original is missing after the first one was read.
+  env.AUDIO = { ...bucket, get: async (key) => (key === audio ? null : real.get(key)) };
+  await assert.rejects(handoff(env, SESSION, out), /T0002 is missing from storage/);
+  assert.deepEqual(await readdir(parent), []);
+  env.AUDIO = bucket;
+
+  // A repeated handoff replaces the earlier one, and only a directory that holds nothing else.
+  await handoff(env, SESSION, out);
+  await handoff(env, SESSION, out);
+  assert.deepEqual(await readdir(parent), ["SE0001"]);
+  await writeFile(join(parent, "notes.txt"), "mine");
+  await assert.rejects(handoff(env, SESSION, parent), /holds other files/);
+  assert.equal(await readFile(join(parent, "notes.txt"), "utf8"), "mine");
+  await rm(join(parent, "notes.txt"));
+
+  // The other speaker withdraws while the last original is being read.
+  env.AUDIO = {
+    ...bucket,
+    async get(key) {
+      const object = await real.get(key);
+      if (key !== audio) return object;
+      return {
+        size: object.size,
+        async arrayBuffer() {
+          const bytes = await object.arrayBuffer();
+          await env.DATASET.prepare("INSERT INTO withdrawals(code) VALUES (?)").bind(bob.code).run();
+          return bytes;
+        },
+      };
+    },
+  };
+  await assert.rejects(handoff(env, SESSION, out), /withdrawn/);
+  assert.deepEqual(await readdir(parent), ["SE0001"]);
+  assert.deepEqual((await readdir(out)).sort(), ["T0001.wav", "T0002.wav", "upload.json"]);
+  assert.deepEqual(new Uint8Array(await readFile(join(out, "T0001.wav"))), mine);
+  assert.deepEqual(new Uint8Array(await readFile(join(out, "T0002.wav"))), theirs);
 });
