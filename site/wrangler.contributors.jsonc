@@ -4,6 +4,7 @@
   "main": "contributor.js",
   "compatibility_date": "2026-12-01",
   "dev": { "port": 8788 },
+  "assets": { "directory": "./review-assets", "binding": "REVIEW_ASSETS", "run_worker_first": true },
   "vars": {
     "CONTRIBUTOR_SIGNUP": "false",
     "SITE_ORIGIN": "http://localhost:8788",

@@ -9,6 +9,7 @@ import { chromium } from "playwright";
 import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
+import { migrate } from "./migrations.js";
 
 const origin = "https://parley.example";
 const email = "speaker@example.invalid";
@@ -34,18 +35,7 @@ beforeEach(async () => {
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
   };
-  for (const [db, name] of [
-    [env.IDENTITY, "identity"],
-    [env.DATASET, "dataset"],
-  ]) {
-    const sql = await readFile(new URL("../migrations/" + name + "/0001.sql", import.meta.url), "utf8");
-    await db.batch(
-      sql
-        .split(";")
-        .filter((s) => s.trim())
-        .map((s) => db.prepare(s)),
-    );
-  }
+  await migrate(env);
 });
 
 afterEach(async () => {
@@ -82,6 +72,18 @@ async function signIn(address) {
   assert.equal((await verify()).status, 403);
   return cookie.split(";")[0];
 }
+
+test("an active reviewer can sign in with enrollment paused and no speaker profile", async () => {
+  env.CONTRIBUTOR_SIGNUP = "false";
+  await env.IDENTITY.prepare("INSERT INTO reviewers(email) VALUES (?)").bind(email).run();
+  const cookie = await signIn(email);
+  const home = await contributor.fetch(request("/", cookie), env);
+  assert.equal(home.headers.get("Location"), "/review");
+  assert.equal((await contributor.fetch(request("/review", cookie), env)).status, 200);
+  assert.equal(await authorizeRecording(request("/", cookie), env), null);
+  await env.IDENTITY.prepare("UPDATE reviewers SET active=0 WHERE email=?").bind(email).run();
+  assert.equal((await contributor.fetch(request("/review", cookie), env)).status, 403);
+});
 
 test("a contributor can request a sign-in link from the browser form", async () => {
   await using server = createServer(async (req, res) => {

@@ -29,6 +29,7 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npx playwright install --with-deps --only-shell chromium
+      - run: command -v flac || sudo apt-get install -y flac
       - run: npm test
       - run: npx wrangler deploy --dry-run --config wrangler.contributors.jsonc
       - run: npx wrangler deploy --dry-run --config wrangler.export.jsonc
