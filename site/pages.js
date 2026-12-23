@@ -18,7 +18,7 @@ export function escapeHtml(value) {
 const policy = (connect = "") =>
   `default-src 'none'; style-src 'unsafe-inline'; script-src 'self';${connect} form-action 'self'; base-uri 'none'; frame-ancestors 'none'`;
 
-export function page(title, body, status = 200, headers = {}) {
+export function page(title, body, status = 200, headers = {}, { home = true } = {}) {
   return new Response(
     `<!doctype html>
 <html lang="en" translate="no"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -35,7 +35,7 @@ export function page(title, body, status = 200, headers = {}) {
   .terms{white-space:pre-wrap;overflow-wrap:anywhere} section{margin-top:2.5rem}
   .recorder{position:sticky;top:0;margin:1rem 0;padding:.6rem 1rem;border:1px solid #718c80;border-radius:.25rem;background:#f9faf6}
   .recorder p{margin:.2rem 0} .recorder .trouble{color:#8f2d12;font-weight:700}
-</style></head><body><header><a href="/">Parley</a></header>
+</style></head><body><header>${home ? '<a href="/">Parley</a>' : "Parley"}</header>
 <main><h1>${title}</h1>${body}</main></body></html>`,
     {
       status,

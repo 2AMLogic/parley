@@ -12,6 +12,34 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-23
 
+- **PR #124**: fix: delete a withdrawn speaker's audio before ending open uploads
+- **PR #122**: chore(site): configure parleyproject.org Cloudflare bindings for staging and production
+- **Issue #102** (closed): A refused multipart abort blocks a withdrawal's audio deletion
+- **PR #104**: feat: record a local microphone track aligned to the session clock
+- **PR #99**: feat: store recorder tracks in resumable parts for ingest
+- **PR #120**: chore: run the Prolific and cue-card tests in the gate job
+- **PR #121**: fix: stop flagging Miércoles and Sábado as names
+- **PR #119**: fix: refuse k2 and version_metadata in the deploy config check
+- **PR #116**: fix: require every top-level binding in each deploy environment
+- **PR #114**: refactor: refuse screening review records from before version 5
+- **PR #113**: perf: pad speech detector tracks without a float64 copy
+- **PR #112**: fix: refuse to resume ASR states that lack their own records
+- **PR #110**: feat: cite sources on translation cards and correct model docs
+- **PR #98**: feat: add paired WebRTC rooms with role-specific cue cards
+- **PR #107**: docs: record MT baseline cards and 8-bit/4-bit quantization results
+- **PR #106**: feat: train ternary-weight translation models and pack them
+- **Issue #93** (closed): Capture a continuous local microphone track and align it to the session clock
+- **Issue #94** (closed): Resume private track uploads and hand the completed pair to ingest
+- **Issue #115** (closed): Run the Prolific tests in CI: let the gate job collect tests by default
+- **Issue #117** (closed): Drop screening word-list entries that no lookup can match, and stop flagging two weekdays as names
+- **Issue #118** (closed): Deploy config check: refuse k2 and version_metadata, and fix two inaccuracies left by #116
+- **Issue #101** (closed): Deploy config check passes when staging and production lack a binding the Worker uses
+- **Issue #89** (closed): Stop reading screening review records from versions 1–4
+- **Issue #97** (closed): Remove the full-track float64 copy from speech detector padding
+- **Issue #70** (closed): Stop resuming speech training states that lack their own records
+- **Issue #109** (closed): docs: correct the quantizer scales shape, and decide on model-card links and source citations
+- **Issue #92** (closed): Pair contributors in a private WebRTC room with role-specific cue cards
+- **Issue #60** (closed): Prolific: permission to publish recordings openly
 - **PR #96**: feat: add staging and production deploy environments for the site
 - **PR #91**: feat: add a private bilingual segment review workspace
 - **PR #83**: Name the AWS profile for GPU training runs

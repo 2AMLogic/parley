@@ -17,6 +17,10 @@ The client reads `PROLIFIC_API_TOKEN` from the environment, or takes `ProlificCl
 permission over the Prolific account and no expiry date, so it stays out of git, out of logs and out of the browser.
 Only server-side code uses this client. The site's visitors never see it.
 
+The contributor Worker holds the same token as a secret, so that it can check a participant's study entry against the
+submission. It makes one read for each entry link opened and nothing else. See
+[Prolific participants](../site/README.md#prolific-participants).
+
 ## Create and publish a study
 
 ```python

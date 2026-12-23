@@ -1,7 +1,9 @@
 # Pairing two Prolific participants for one session
 
-**Status:** proposal. Issue #20 asks for a proposal before any of this is built. Nothing below is implemented, apart
-from the API calls the client in [`prolific.md`](prolific.md) already offers.
+**Status:** proposal. Issue #20 asks for a proposal before the lobby, completion codes and payout are built. Of
+section 2, the entry check and the redirect to a clean URL run on the contributor Worker
+([Prolific participants](../site/README.md#prolific-participants)). The microphone check and the lobby are not built.
+The only API calls are the ones the client in [`prolific.md`](prolific.md) offers.
 
 ## The problem
 
@@ -45,7 +47,8 @@ separate studies Parley recruits each side at its own rate. A single study canno
 1. The server checks the three URL parameters against `GET /api/v1/submissions/{SESSION_ID}/`: the submission is
    ACTIVE, its participant is `PROLIFIC_PID` and its study is `STUDY_ID` (`verify_entry` in the client). For a study
    created with `is_external_study_url_secure`, it also checks Prolific's signature on the URL. A mismatch ends the
-   visit with an explanation and nothing else.
+   visit with an explanation and nothing else. The site does not check that signature yet. It relies on the read
+   from Prolific's API, and the client does not create signed-URL studies.
 2. The server stores the link between `PROLIFIC_PID` and the contributor in the identity store (#5), then redirects
    to a clean URL. From there the site uses its own contributor and session ids. The Prolific id goes into no cookie,
    log line or page.
@@ -137,6 +140,6 @@ logs, test cassettes or git. The client has no method for Prolific's demographic
 
 ## What building it needs
 
-Site entry and the lobby belong to the session work (#6) and the identity store (#5). Review and payout belong to
-ingest (#7) and the payout records (#13). None of them exists yet, which is why this is a proposal and not code. The
-API calls it needs are in `integrations/prolific/`.
+Site entry is built. The lobby belongs to the session work (#6). Review and payout belong to ingest (#7) and the
+payout records (#13). The last three do not exist yet, which is why the rest is a proposal and not code. The API
+calls they need are in `integrations/prolific/`.

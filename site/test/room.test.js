@@ -53,7 +53,7 @@ async function serve() {
 async function speaker(email, language, { split = "train", released = true } = {}) {
   const value = randomBytes(32).toString("hex");
   const [, , account] = await env.IDENTITY.batch([
-    env.IDENTITY.prepare("INSERT INTO logins VALUES (?,?,unixepoch()+86400)").bind(
+    env.IDENTITY.prepare("INSERT INTO logins(session_hash,email,expires_at) VALUES (?,?,unixepoch()+86400)").bind(
       digest(value),
       email,
     ),

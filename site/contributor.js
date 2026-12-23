@@ -9,11 +9,12 @@ import {
   verifyPage,
   verifyScript,
 } from "./pages.js";
+import { enter } from "./prolific.js";
 import { report } from "./problem.js";
 import { recorderScript, recorderWorklet } from "./recorder-client.js";
 import { roomClient } from "./room-client.js";
 import { Room, room } from "./room.js";
-import { scheduled, withdraw } from "./withdrawal.js";
+import { scheduled, withdraw, withdrawOnBehalf } from "./withdrawal.js";
 import { reviewGet, reviewSave } from "./review.js";
 import { track } from "./upload.js";
 
@@ -81,15 +82,17 @@ async function signUp(env, user, form) {
     const [, account] = await env.IDENTITY.batch([
       env.IDENTITY.prepare(
         `
-        INSERT INTO accounts(id, email)
-        SELECT ?, email FROM logins WHERE session_hash=? AND expires_at>unixepoch()
-        AND NOT EXISTS (SELECT 1 FROM accounts WHERE email=logins.email)
+        INSERT INTO accounts(id, email, prolific_pid)
+        SELECT ?, l.email, l.prolific_pid FROM logins l
+        WHERE l.session_hash=? AND l.expires_at>unixepoch()
+        AND NOT EXISTS (SELECT 1 FROM login_accounts x WHERE x.session_hash=l.session_hash)
+        ON CONFLICT DO NOTHING
       `,
       ).bind(crypto.randomUUID(), user.session_hash),
       env.IDENTITY.prepare(
         `
-        SELECT printf('S%04d',a.speaker_number) AS code FROM accounts a
-        JOIN logins l ON l.email=a.email WHERE l.session_hash=? AND l.expires_at>unixepoch()
+        SELECT printf('S%04d',x.speaker_number) AS code FROM login_accounts x
+        WHERE x.session_hash=? AND x.expires_at>unixepoch()
       `,
       ).bind(user.session_hash),
     ]);
@@ -135,11 +138,12 @@ async function recordConsent(env, user, form) {
   return redirect("/");
 }
 
-async function get(request, env, path) {
+async function get(request, env, path, url) {
   const script = (source) =>
     new Response(source, {
       headers: { "Content-Type": "text/javascript", "X-Content-Type-Options": "nosniff" },
     });
+  if (path === "/enter") return enter(request, env, url);
   if (path === "/verify") return verifyPage();
   if (path === "/verify.js") return script(verifyScript);
   if (path === "/recorder.js") return script(recorderScript);
@@ -188,6 +192,7 @@ async function get(request, env, path) {
 }
 
 async function post(request, env, path) {
+  if (path === "/operator/withdraw") return withdrawOnBehalf(request, env);
   if (request.headers.get("Origin") !== env.SITE_ORIGIN) return page("Request denied", "", 403);
   if (env.CONTRIBUTOR_SIGNUP !== "true" && ["/signup", "/consent"].includes(path)) {
     return page("Sign-up is paused", "", 404);
@@ -216,7 +221,7 @@ export default {
     if (url.pathname.startsWith("/track/")) {
       return track(request, env, url, await authorizeRecording(request, env));
     }
-    if (request.method === "GET") return get(request, env, url.pathname);
+    if (request.method === "GET") return get(request, env, url.pathname, url);
     if (request.method === "POST") return post(request, env, url.pathname);
     return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
   },
