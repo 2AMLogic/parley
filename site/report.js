@@ -108,10 +108,11 @@ export async function report(db) {
       )
       .all()
   ).results;
+  // A model draft has no reviewer and no time.
   const time = (
     await db
       .prepare(
-        "SELECT reviewer, pass, sum(active_seconds) AS seconds FROM review_versions GROUP BY reviewer, pass ORDER BY reviewer, pass",
+        "SELECT reviewer, pass, sum(active_seconds) AS seconds FROM review_versions WHERE reviewer IS NOT NULL GROUP BY reviewer, pass ORDER BY reviewer, pass",
       )
       .all()
   ).results;
@@ -166,7 +167,7 @@ function scored(row) {
   );
   return row.type === "transcription"
     ? `word error rate ${share} (${plural(row.errors, "error")} in ${plural(row.reference, "word")})`
-    : `character similarity ${share} (${row.errors} of ${row.reference} characters)`;
+    : `character similarity ${share} (${plural(row.errors, "edit")} in ${plural(row.reference, "character")})`;
 }
 
 export function render({ counts, time, agreement }) {

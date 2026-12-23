@@ -32,7 +32,8 @@ async function version(session, segment, number, reviewer, fields) {
       segment,
       number,
       reviewer,
-      `${session}-${segment}-${number}`,
+      // Only a person's save has a key.
+      reviewer && `${session}-${segment}-${number}`,
       transcript ?? null,
       translation ?? null,
       Number(silent),
@@ -78,7 +79,7 @@ beforeEach(async () => {
       .bind(session)
       .run();
     for (const segment of session === "SE0001"
-      ? ["SG0001", "SG0002", "SG0003", "SG0004", "SG0005"]
+      ? ["SG0001", "SG0002", "SG0003", "SG0004", "SG0005", "SG0006"]
       : ["SG0001"])
       await env.DATASET.prepare("INSERT INTO review_tasks VALUES (?,?,?,0.25,3.75)")
         .bind(session, segment, segment === "SG0002" || segment === "SG0004" ? "T0002" : "T0001")
@@ -136,6 +137,12 @@ const fixture = async () => {
   await version("SE0001", "SG0005", 1, "R0004", {
     transcript: text("placeholder", "human:R0004"),
     translation: text("texto", "human:R0004"),
+  });
+  // A model draft nobody has opened yet. It has no reviewer, so it has no row in any table.
+  await version("SE0001", "SG0006", 1, null, {
+    transcript: text("placeholder", "model:parley-test@0.1.0"),
+    translation: text("texto", "model:parley-test@0.1.0"),
+    done: false,
   });
   // Another session, whose speaker later withdraws.
   await version("SE0002", "SG0001", 1, "R0002", {
@@ -219,10 +226,10 @@ test("the report prints codes and scores, no data for nothing compared, and no e
   const lines = [
     /R0001\s+first\s+transcription\s+en\s+1\s+word error rate 20\.0 % \(1 error in 5 words\)/,
     /R0001\s+first\s+transcription\s+es\s+1\s+word error rate 50\.0 % \(2 errors in 4 words\)/,
-    /R0001\s+first\s+translation\s+es\s+1\s+character similarity 100\.0 % \(0 of 15 characters\)/,
-    /R0002\s+first\s+translation\s+en\s+1\s+character similarity 75\.0 % \(4 of 16 characters\)/,
+    /R0001\s+first\s+translation\s+es\s+1\s+character similarity 100\.0 % \(0 edits in 15 characters\)/,
+    /R0002\s+first\s+translation\s+en\s+1\s+character similarity 75\.0 % \(4 edits in 16 characters\)/,
     /R0003\s+second\s+transcription\s+en\s+2\s+word error rate 28\.6 % \(2 errors in 7 words\)/,
-    /R0003\s+second\s+translation\s+es\s+2\s+character similarity 85\.7 % \(4 of 28 characters\)/,
+    /R0003\s+second\s+translation\s+es\s+2\s+character similarity 85\.7 % \(4 edits in 28 characters\)/,
     /R0001\s+first\s+no usable speech\s+en\s+1\s+0 agreements, 1 disagreement/,
     /R0002\s+first\s+no usable speech\s+es\s+1\s+1 agreement, 0 disagreements/,
     // Work that no second pass has compared yet is no data, not a perfect score.
