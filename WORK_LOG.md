@@ -12,6 +12,9 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-23
 
+- **PR #124**: fix: delete a withdrawn speaker's audio before ending open uploads
+- **PR #122**: chore(site): configure parleyproject.org Cloudflare bindings for staging and production
+- **Issue #102** (closed): A refused multipart abort blocks a withdrawal's audio deletion
 - **PR #104**: feat: record a local microphone track aligned to the session clock
 - **PR #99**: feat: store recorder tracks in resumable parts for ingest
 - **PR #120**: chore: run the Prolific and cue-card tests in the gate job
