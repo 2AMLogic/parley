@@ -360,6 +360,14 @@ test("each browser keeps only its own microphone, through an outage, until stora
     refuse = false;
     const metadata = await page.evaluate((name) => fixture.send(name), String(i));
     recordings.push({ ...metadata, audio: stored[i] });
+    // Until storage confirms the track, stopping again gives the same recording.
+    assert.equal(
+      await page.evaluate(async () => {
+        const { recorder } = fixture;
+        return recorder.recording !== null && (await recorder.stop()) === recorder.recording;
+      }),
+      true,
+    );
     assert.equal(
       await page.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true }))),
       true,
@@ -367,6 +375,8 @@ test("each browser keeps only its own microphone, through an outage, until stora
     await page.evaluate(() => fixture.recorder.acknowledge());
     await shows(page, "You can close this page.");
     assert.equal(await page.evaluate(() => fixture.recorder.recording), null);
+    // Nothing the recorder still holds leads back to the audio.
+    assert.equal(await page.evaluate(async () => (await fixture.recorder.stop()) === null), true);
     assert.equal(
       await page.evaluate(() => dispatchEvent(new Event("beforeunload", { cancelable: true }))),
       true,

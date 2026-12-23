@@ -203,13 +203,15 @@ export class Recorder extends EventTarget {
   #clock; #context; #source; #node; #track; #timeline; #peer; #met; #heard; #timers; #stopping; #lock;
   #batches = [];
   #parts = [];
+  #pageEvents = new AbortController();
 
   constructor(clock) {
     super();
     this.#clock = clock;
-    for (const name of ["online", "offline"]) addEventListener(name, () => this.#checkConnection());
-    addEventListener("online", () => this.#sync());
-    document.addEventListener("visibilitychange", () => this.#stayAwake());
+    const { signal } = this.#pageEvents;
+    for (const name of ["online", "offline"]) addEventListener(name, () => this.#checkConnection(), { signal });
+    addEventListener("online", () => this.#sync(), { signal });
+    document.addEventListener("visibilitychange", () => this.#stayAwake(), { signal });
   }
 
   get seconds() {
@@ -261,10 +263,12 @@ export class Recorder extends EventTarget {
   }
 
   // Resolves to the recording: audio (a WAV Blob), duration, offset and sampleRate. It stays in
-  // this.recording, to send and send again, until acknowledge().
-  stop() {
-    if (!this.#timeline) return Promise.reject(new Error("Nothing has been recorded"));
-    return (this.#stopping ??= this.#finish());
+  // this.recording, to send and send again, until acknowledge(). After that it resolves to null.
+  async stop() {
+    if (!this.#timeline) throw new Error("Nothing has been recorded");
+    // The promise kept here must not hold the recording, or acknowledge() could not let go of it.
+    await (this.#stopping ??= this.#finish());
+    return this.recording;
   }
 
   // Call this only when storage has confirmed the whole track. It lets go of the audio.
@@ -272,6 +276,7 @@ export class Recorder extends EventTarget {
     if (!this.recording) throw new Error("There is no finished recording to acknowledge");
     this.recording = null;
     this.#parts = [];
+    this.#pageEvents.abort();
     removeEventListener("beforeunload", keepPage);
     this.#set("state", "saved");
   }
@@ -310,7 +315,6 @@ export class Recorder extends EventTarget {
     this.#parts = [pcm];
     this.recording = { audio: wav(pcm, { ...layout, sampleRate }), duration, offset, sampleRate };
     this.dispatchEvent(new Event("change"));
-    return this.recording;
   }
 
   #sync() {
