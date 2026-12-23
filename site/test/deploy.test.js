@@ -23,7 +23,12 @@ const noDomains = "There are no custom domains connected to this bucket.";
 
 function environment(identity, dataset, bucket, origin) {
   return {
-    vars: { CONTRIBUTOR_SIGNUP: "false", SITE_ORIGIN: origin, EMAIL_FROM: "signin@example.test" },
+    vars: {
+      CONTRIBUTOR_SIGNUP: "false",
+      SITE_ORIGIN: origin,
+      EMAIL_FROM: "signin@example.test",
+      SECOND_PASS_RATE: "0.1",
+    },
     routes: [{ pattern: new URL(origin).hostname, custom_domain: true }],
     d1_databases: [
       { binding: "IDENTITY", database_id: identity },
@@ -157,6 +162,7 @@ test("an environment needs every binding and variable its Worker uses", () => {
     [contributor, (env) => env.send_email.splice(0, 1), "is missing EMAIL in send_email"],
     [contributor, (env) => env.ratelimits.splice(0, 1), "is missing LINK_LIMITER in ratelimits"],
     [contributor, (env) => delete env.vars.SITE_ORIGIN, "is missing SITE_ORIGIN in vars"],
+    [contributor, (env) => delete env.vars.SECOND_PASS_RATE, "is missing SECOND_PASS_RATE in vars"],
     [contributor, (env) => env.routes.splice(0, 1), "has no custom domain route"],
     [exporter, (env) => env.d1_databases.splice(0, 1), "is missing DATASET in d1_databases"],
   ]) {
@@ -165,6 +171,22 @@ test("an environment needs every binding and variable its Worker uses", () => {
     const found = problems(configs);
     assert.ok(found.includes(`${file} staging ${expected}`), found);
   }
+});
+
+test("the second-pass rate is text from 0 to 1", () => {
+  for (const rate of ["0", "1", "0.1", "0.25"]) {
+    const configs = valid();
+    configs[contributor].production.vars.SECOND_PASS_RATE = rate;
+    assert.equal(problems(configs), "", rate);
+  }
+  for (const rate of ["1.5", "-0.1", "", " ", "abc", "10%", 0, 0.5, null])
+    for (const environment of ["staging", "production"]) {
+      const configs = valid();
+      configs[contributor][environment].vars.SECOND_PASS_RATE = rate;
+      assert.ok(problems(configs).includes(
+        `${contributor} ${environment}: SECOND_PASS_RATE is ${JSON.stringify(rate)} but must be text from "0" to "1"`,
+      ));
+    }
 });
 
 test("staging and production never share a database or a bucket", () => {

@@ -5,14 +5,32 @@ const denied = () => page("Active reviewer access required", '<p><a href="/">Sig
 const unavailable = () => page("Review task unavailable", "", 404);
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+const misconfigured = (body) =>
+  body
+    ? json({ error: "SECOND_PASS_RATE must be a number from 0 to 1." }, 500)
+    : page("Second pass is not configured", "<p>SECOND_PASS_RATE must be a number from 0 to 1.</p>", 500);
+const hour = 3600;
+// Segments whose first pass is done and that wait for a second pass this reviewer may take.
+const waiting = `c.first_completed_at IS NOT NULL AND (c.test OR c.sample < ?) AND c.second_completed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM review_versions v WHERE v.session=c.session AND v.segment=c.segment
+    AND v.pass=1 AND v.reviewer=?)`;
+
+// The rate is a string in the Worker config. Anything but a number from 0 to 1 is refused.
+function secondPassRate(env) {
+  const value = env.SECOND_PASS_RATE?.trim();
+  if (!value || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 1) return null;
+  return Number(value);
+}
 
 function sessionPage(id, tasks) {
   const fields = 'spellcheck="false" autocorrect="off" autocomplete="off" rows="3"';
   const body = `<p><a href="/review">All sessions</a></p>
     <label>Segment <select id="segments" disabled>${tasks
       .map(
-        ({ segment, completed_at }) =>
-          `<option value="${escapeHtml(segment)}">${escapeHtml(segment)}${completed_at ? " · Done" : ""}</option>`,
+        ({ segment, completed_at, second }) =>
+          `<option value="${escapeHtml(segment)}">${escapeHtml(segment)}${completed_at ? " · Done" : ""}${
+            second ? " · Second pass" : ""
+          }</option>`,
       )
       .join("")}</select></label>
     <fieldset id="editor" disabled>
@@ -51,21 +69,26 @@ function taskData(row) {
 
 export async function reviewGet(request, env, path, user) {
   if (!user?.reviewer) return denied();
-  if (path === "/review/editor.js" || path === "/review/editor.css") {
+  if (["/review/editor.js", "/review/editor.css", "/review/active-time.js"].includes(path)) {
     return env.REVIEW_ASSETS.fetch(new Request(request.url));
   }
   const db = env.DATASET;
+  const rate = secondPassRate(env);
+  if (rate === null) return misconfigured();
   if (path === "/review") {
     const { results } = await db
       .prepare(
-        `SELECT session, count(*) AS total, count(completed_at) AS done
-      FROM current_review_tasks GROUP BY session ORDER BY session`,
+        `SELECT c.session, count(*) AS total, count(c.completed_at) AS done, sum(${waiting}) AS second
+      FROM current_review_tasks c GROUP BY c.session ORDER BY c.session`,
       )
+      .bind(rate, user.reviewer)
       .all();
     const list = results
       .map(
-        ({ session, total, done }) =>
-          `<li><a href="/review/${escapeHtml(session)}">${escapeHtml(session)}</a> · ${done} of ${total} done</li>`,
+        ({ session, total, done, second }) =>
+          `<li><a href="/review/${escapeHtml(session)}">${escapeHtml(session)}</a> · ${done} of ${total} done${
+            second ? ` · ${second} for a second pass` : ""
+          }</li>`,
       )
       .join("");
     return page(
@@ -80,10 +103,10 @@ export async function reviewGet(request, env, path, user) {
   if (!item) {
     const { results } = await db
       .prepare(
-        `SELECT segment, completed_at FROM current_review_tasks
-      WHERE session=? ORDER BY segment`,
+        `SELECT c.segment, c.completed_at, ${waiting} AS second FROM current_review_tasks c
+      WHERE c.session=? ORDER BY c.segment`,
       )
-      .bind(session)
+      .bind(rate, user.reviewer, session)
       .all();
     return results.length ? sessionPage(session, results) : unavailable();
   }
@@ -111,7 +134,24 @@ export async function reviewGet(request, env, path, user) {
     .prepare("SELECT * FROM current_review_tasks WHERE session=? AND segment=?")
     .bind(session, item)
     .first();
-  return row ? json(taskData(row)) : unavailable();
+  if (!row) return unavailable();
+  const access = await passAccess(db, row, user.reviewer, rate);
+  return json({ ...taskData(row), next_pass: access.pass, closed: access.closed });
+}
+
+// The pass this reviewer's next save joins, and whether the first pass has closed to them.
+// Only a reviewer who saved no first-pass version may take the second pass, and once it has
+// started they are the only ones who can still save.
+async function passAccess(db, { session, segment, first_completed_at, test, sample }, reviewer, rate) {
+  const { first, second } = await db
+    .prepare(
+      `SELECT EXISTS(SELECT 1 FROM review_versions WHERE session=? AND segment=? AND pass=1 AND reviewer=?) AS first,
+      EXISTS(SELECT 1 FROM review_versions WHERE session=? AND segment=? AND pass=2) AS second`,
+    )
+    .bind(session, segment, reviewer, session, segment)
+    .first();
+  const selected = first_completed_at !== null && (test || sample < rate);
+  return { pass: !first && (second || selected) ? 2 : 1, closed: Boolean(first && second) };
 }
 
 function editedText(previous, text, reviewer) {
@@ -131,15 +171,19 @@ export async function reviewSave(env, path, form, user) {
   if (!user.reviewer) return denied();
   const match = taskPath.exec(path);
   if (!match) return unavailable();
+  const rate = secondPassRate(env);
+  if (rate === null) return misconfigured(true);
   const [, session, segment] = match;
   const db = env.DATASET;
   const key = form.get("key") || "";
   const base = form.get("version");
   const action = form.get("action");
+  const seconds = form.get("seconds") ?? "0";
   if (
     !/^[a-f0-9-]{36}$/i.test(key) ||
     !/^\d{1,10}$/.test(base) ||
-    !["save", "done", "no-speech"].includes(action)
+    !["save", "done", "no-speech"].includes(action) ||
+    !/^\d{1,6}$/.test(seconds)
   )
     return json({ error: "Invalid save request." }, 400);
   const row = await db
@@ -162,12 +206,16 @@ export async function reviewSave(env, path, form, user) {
       : json({ error: "Another save changed this segment. Compare the saved version with your edits." }, 409);
   }
   if (previous.version !== Number(base)) return conflictOrReceipt();
+  const { pass, closed } = await passAccess(db, previous, user.reviewer, rate);
+  // A first-pass reviewer whose save was committed but whose reply was lost has its receipt above.
+  if (closed)
+    return json({ error: "A second reviewer has taken this segment. Its first pass is closed." }, 409);
 
   const silent = action === "no-speech";
-  const transcript = silent
+  let transcript = silent
     ? null
     : editedText(previous.transcript, form.get("transcript")?.trim(), user.reviewer);
-  const translation = silent
+  let translation = silent
     ? null
     : editedText(previous.translation, form.get("translation")?.trim(), user.reviewer);
   if (!silent && (!transcript || (action === "done" && !translation))) {
@@ -186,12 +234,30 @@ export async function reviewSave(env, path, form, user) {
     );
   }
   if (stale) translation.review = { status: "unreviewed" };
+  if (pass === 2 && action === "done") {
+    // Two people have now worked on each text, whether or not the second pass changed it.
+    const reviewed = (text) => text && { ...text, review: { status: "reviewed", by: user.reviewer } };
+    transcript = reviewed(transcript);
+    translation = reviewed(translation);
+  }
   const complete = action === "done" || silent;
+  const { elapsed } = await db
+    .prepare("SELECT unixepoch()-max(saved_at) AS elapsed FROM review_versions WHERE reviewer=?")
+    .bind(user.reviewer)
+    .first();
+  // The browser's figure is a claim. It never exceeds the time since this reviewer's previous
+  // save anywhere, or one hour, so two open tabs cannot count the same minutes twice.
+  const active = Math.max(0, Math.min(Number(seconds), elapsed ?? hour, hour));
+  const unchanged =
+    previous.pass === pass &&
+    previous.no_speech === Number(silent) &&
+    !sourceChanged &&
+    previous.translation?.text === translation?.text;
   const insert = await db
     .prepare(
       `INSERT INTO review_versions
-    (session,segment,version,reviewer,save_key,transcript,translation,translation_stale,no_speech,completed_at)
-    SELECT ?,?,?,?,?,?,?,?,?, CASE WHEN ? THEN COALESCE(?,unixepoch()) END
+    (session,segment,version,reviewer,save_key,transcript,translation,translation_stale,no_speech,pass,active_seconds,completed_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?, CASE WHEN ? THEN COALESCE(?,unixepoch()) END
     FROM current_review_tasks WHERE session=? AND segment=? AND COALESCE(version,0)=?
     ON CONFLICT DO NOTHING RETURNING version,completed_at`,
     )
@@ -205,12 +271,10 @@ export async function reviewSave(env, path, form, user) {
       translation && JSON.stringify(translation),
       stale,
       silent,
+      pass,
+      active,
       complete,
-      previous.no_speech === Number(silent) &&
-        !sourceChanged &&
-        previous.translation?.text === translation?.text
-        ? previous.completed_at
-        : null,
+      unchanged ? previous.completed_at : null,
       session,
       segment,
       previous.version,

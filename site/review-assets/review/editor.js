@@ -1,3 +1,5 @@
+import { activeTime } from "./active-time.js";
+
 const el = (id) => document.getElementById(id);
 const select = el("segments");
 const session = location.pathname;
@@ -7,6 +9,7 @@ let context, buffer, source, started, from, until, cursor;
 let task,
   pending,
   latest,
+  clock = activeTime(),
   busy = false,
   dirty = false;
 
@@ -26,6 +29,7 @@ function position() {
 
 function stop() {
   if (!source) return;
+  clock.act();
   cursor = position();
   source.onended = null;
   source.stop();
@@ -77,11 +81,13 @@ async function play(replay) {
   until = end;
   started = context.currentTime;
   source.onended = () => {
+    clock.act();
     cursor = end;
     source.disconnect();
     source = null;
   };
   source.start(0, begin, end - begin);
+  clock.act();
 }
 
 function show(record) {
@@ -96,17 +102,30 @@ function show(record) {
   el("translation").value = record.translation?.text ?? "";
   el("bounds").textContent =
     record.track + " · " + record.start.toFixed(3) + " – " + record.end.toFixed(3) + " s";
-  const status = record.no_speech ? "Done · No usable speech" : record.completed_at ? "Done" : "In progress";
-  el("state").textContent = record.translation_stale
-    ? "Check the translation against the changed transcript."
-    : status;
-  select.selectedOptions[0].textContent = record.segment + (record.completed_at ? " · Done" : "");
+  const status = record.no_speech
+    ? "Done · No usable speech"
+    : record.completed_at
+      ? "Done"
+      : record.pass === 2
+        ? "Second pass in progress"
+        : "In progress";
+  el("state").textContent = record.closed
+    ? "A second reviewer has taken this segment. Its first pass is closed."
+    : record.translation_stale
+      ? "Check the translation against the changed transcript."
+      : record.next_pass === 2
+        ? "Second pass: check the first reviewer's texts against the audio and change only what is wrong. " +
+          status
+        : status;
+  const second = record.next_pass === 2 && record.second_completed_at === null;
+  select.selectedOptions[0].textContent =
+    record.segment + (record.completed_at ? " · Done" : "") + (second ? " · Second pass" : "");
   el("next").disabled = select.selectedIndex === select.length - 1;
 }
 
 function lock(value) {
   busy = value;
-  el("editor").disabled = value || !task;
+  el("editor").disabled = value || !task || task.closed;
   select.disabled = value;
 }
 
@@ -122,6 +141,7 @@ async function openSegment(id) {
   dirty = false;
   pending = null;
   latest = null;
+  clock = activeTime();
   el("conflict").hidden = true;
   select.value = id;
   notice("Loading segment…");
@@ -135,6 +155,7 @@ async function openSegment(id) {
     buffer = buffers.get(record.track);
     cursor = record.start;
     show(record);
+    clock.act();
     waveform();
     history.replaceState(null, "", "#" + id);
     notice("");
@@ -149,7 +170,7 @@ async function openSegment(id) {
 }
 
 async function save(action) {
-  if (!task || busy) return;
+  if (!task || task.closed || busy) return;
   if (
     action === "no-speech" &&
     (el("transcript").value || el("translation").value) &&
@@ -163,8 +184,13 @@ async function save(action) {
     translation: el("translation").value,
   });
   const payload = fields.toString();
-  if (pending?.payload !== payload) pending = { payload, key: crypto.randomUUID() };
+  // A retry resends the key and the active time of its first attempt.
+  if (pending?.payload !== payload) {
+    clock.act();
+    pending = { payload, key: crypto.randomUUID(), seconds: clock.take() };
+  }
   fields.set("key", pending.key);
+  fields.set("seconds", String(pending.seconds));
   lock(true);
   notice("Saving…");
   const url = session + "/" + task.segment;
@@ -179,6 +205,11 @@ async function save(action) {
     const result = await response.json();
     if (response.status === 409) {
       latest = await (await get(url)).json();
+      if (latest.closed) {
+        task.closed = true;
+        notice(result.error);
+        return;
+      }
       el("comparison").textContent =
         `Version ${latest.version}\nTranscript: ${latest.transcript?.text ?? "—"}\nTranslation: ${latest.translation?.text ?? "—"}`;
       el("conflict").hidden = false;
@@ -222,6 +253,7 @@ for (const action of ["save", "done", "no-speech"]) el(action).onclick = () => s
 for (const field of ["transcript", "translation"])
   el(field).oninput = () => {
     dirty = true;
+    clock.act();
   };
 window.addEventListener("beforeunload", (event) => {
   if (dirty) event.preventDefault();

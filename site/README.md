@@ -63,11 +63,31 @@ Tasks start blank. A Parley draft producer can seed version 1 with a transcript,
 
 Reviewers can find the [English and Spanish guidelines](../docs/transcription-guidelines.md) from the editor. Withdrawal makes both tracks and all review records for the session inaccessible through the review site. The existing withdrawal job deletes the withdrawing speaker's stored tracks.
 
+### Second pass, counts and time
+
+Some finished segments return for a second pass by a reviewer who saved none of their first-pass versions. `SECOND_PASS_RATE` sets the share. Every segment keeps one fixed number, and a finished segment is selected when its number is below the rate. Segments of a speaker in the `test` split are always selected. **All sessions** shows how many segments in each session wait for a second pass that the signed-in reviewer may take. Once a second-pass reviewer saves a segment, its first-pass reviewers can no longer save it, and a retry of a save they already made still gets its receipt. Marking a second pass done sets both texts `reviewed` by that reviewer.
+
+Each saved version stores its pass and the active seconds claimed for it. The server cuts a claim to the time since the reviewer's previous save on any segment, and to one hour. Dataset migration `0006_second_pass.sql` adds both columns and two views:
+
+- `review_work` has one row per piece of work: session, segment, type (`transcription`, `translation`, `no_speech`, `second_pass`), language, reviewer code and completion time. Each is counted once, at the first finished version of its pass.
+- `second_pass_pairs` holds the two versions that the agreement report compares.
+
+Both views read the saved versions, so a withdrawal leaves the counts alone while it takes the session out of the report. The measures, who is credited with what, and what the scores do not say are in [`docs/review-quality.md`](../docs/review-quality.md).
+
+From `site/`, print the task counts, the active time per reviewer and pass, and the agreement between the two passes:
+
+```sh
+node report.js /path/to/private/wrangler.jsonc
+```
+
+Without an argument it reads the local databases. The command takes the same private config as the importer and reads only the dataset database, so it names reviewers by code and prints no address.
+
 ## Operator configuration
 
 - The top level of each Worker config is the local configuration. The deployed settings are the `staging` and `production` environments under `env`. Pass `--config` and `--env staging` or `--env production` with every remote Wrangler command, including `secret put`. Without `--env`, Wrangler uses the local bindings.
 - Set the contributor Worker's `SITE_ORIGIN` to its canonical HTTPS origin and `EMAIL_FROM` to a sender on the configured email domain. [Cloudflare Email Sending Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)
 - Sign-up is off by default. Set `CONTRIBUTOR_SIGNUP=true` to enable enrollment and consent. Turning it off also pauses recording authorization. Existing contributors can still sign in to withdraw.
+- `SECOND_PASS_RATE` is the share of finished segments that return for a second pass, written as text from `"0"` to `"1"` and set in each environment's `vars`. The committed value is `"0.1"`. `npm run check:deploy` refuses anything else, and the review pages answer with an error while the variable is missing. Changing it and deploying again also selects earlier segments whose number is below the new rate.
 - Supply the operator's plain-text terms in `TERMS_TEXT` and an immutable identifier in `TERMS_VERSION`. Change both together whenever the wording changes. Until both are set, the page shows a placeholder and cannot accept consent. Acceptance records are keyed by private account ID and version and timestamped by D1.
 - Set `EXPORT_TOKEN` as a secret on the **export Worker**. Give the release job that endpoint credential. Its only data binding is `DATASET`. `GET /export` with `Authorization: Bearer <token>` returns schema-version-1 `speakers` and eligible `sessions` references (`id`, `speaker_a`, `speaker_b`) in one database snapshot. Release assembly must use a fresh export for each release. New speakers initially receive the `train` split. Sessions require both speakers to be eligible and in the same split.
 

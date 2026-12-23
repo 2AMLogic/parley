@@ -9,6 +9,7 @@
     "CONTRIBUTOR_SIGNUP": "false",
     "SITE_ORIGIN": "http://localhost:8788",
     "EMAIL_FROM": "signin@example.invalid",
+    "SECOND_PASS_RATE": "0.1",
   },
   "d1_databases": [
     {
@@ -35,6 +36,7 @@
         "CONTRIBUTOR_SIGNUP": "false",
         "SITE_ORIGIN": "https://staging.parley.invalid",
         "EMAIL_FROM": "signin@parley.invalid",
+        "SECOND_PASS_RATE": "0.1",
       },
       "d1_databases": [
         {
@@ -60,6 +62,7 @@
         "CONTRIBUTOR_SIGNUP": "false",
         "SITE_ORIGIN": "https://parley.invalid",
         "EMAIL_FROM": "signin@parley.invalid",
+        "SECOND_PASS_RATE": "0.1",
       },
       "d1_databases": [
         {

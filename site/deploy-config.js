@@ -14,7 +14,7 @@ const needs = {
     r2_buckets: ["AUDIO"],
     ratelimits: ["LINK_LIMITER"],
     send_email: ["EMAIL"],
-    vars: ["CONTRIBUTOR_SIGNUP", "SITE_ORIGIN", "EMAIL_FROM"],
+    vars: ["CONTRIBUTOR_SIGNUP", "SITE_ORIGIN", "EMAIL_FROM", "SECOND_PASS_RATE"],
   },
   [workers.exporter]: { d1_databases: ["DATASET"] },
 };
@@ -24,6 +24,12 @@ const resources = {
   r2_buckets: { kind: "R2 bucket", id: "bucket_name" },
 };
 
+const isSecondPassRate = (rate) =>
+  typeof rate === "string" &&
+  rate.trim() !== "" &&
+  Number.isFinite(Number(rate)) &&
+  Number(rate) >= 0 &&
+  Number(rate) <= 1;
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
 const placeholderHost = (host) => host?.endsWith(".invalid") === true;
 
@@ -71,6 +77,12 @@ export function checkDeployConfigs(configs) {
           if (!found) problems.push(`${file} ${env} is missing ${name} in ${field}`);
         }
       }
+      // Text, because a numeric 0 above reads as missing. The review site refuses anything else.
+      const rate = config.vars?.SECOND_PASS_RATE;
+      if (file === workers.contributor && rate !== undefined && !isSecondPassRate(rate))
+        problems.push(
+          `${file} ${env}: SECOND_PASS_RATE is ${JSON.stringify(rate)} but must be text from "0" to "1"`,
+        );
       // Every binding counts here, not only the ones in `needs`: any of them gives the Worker access.
       for (const [field, { kind, id }] of Object.entries(resources))
         for (const entry of config[field] ?? []) {
