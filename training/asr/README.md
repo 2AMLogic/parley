@@ -150,10 +150,8 @@ in `last.pt`, in its symbols or in their order, the command names the difference
 it changes anything in the run directory. Continue with transcripts that give the saved
 vocabulary, or start a fresh run with another `--out`.
 
-Older `last.pt` files lack these two records. For these files, `--resume` uses
-`checkpoint/config.yml` and `checkpoint/vocab.json` only after it verifies that every saved model
-tensor matches across the two checkpoints. If a fresh run replaced `checkpoint/` and stopped
-before replacing `last.pt`, use a different `--out` to start again.
+`--resume` refuses a `last.pt` written before 2026-12-22 18:32 UTC, which lacks these two records:
+start a fresh run with another `--out`.
 
 On a GPU the run uses bf16 where the card supports it and fp32 otherwise (`train.precision`).
 `--workers` sets how many processes load audio (default 2). On a CPU, `--cpu-threads` bounds the
