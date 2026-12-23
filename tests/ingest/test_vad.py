@@ -1,5 +1,7 @@
 """The detector finds speech-like sound, ignores noise, and cuts it into bounded segments."""
 
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -15,6 +17,32 @@ def noise(seconds, level, seed=3):
 
 def spans(samples):
     return vad.detect(np.asarray(samples, dtype=np.float32)).spans
+
+
+class TestFeatures:
+    def test_a_track_is_padded_without_a_wider_copy_of_it(self, monkeypatch):
+        monkeypatch.setattr(vad, "_BLOCK", 64)  # so the track outweighs the transforms
+        samples = np.zeros(60 * RATE, dtype=np.float32)
+
+        tracemalloc.start()
+        try:
+            vad.features(samples)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert peak < 2 * samples.nbytes  # one padded float32 copy, and the work on each block
+
+    def test_the_type_and_layout_of_the_samples_do_not_matter(self):
+        wide = voice(1.003, RATE, [(0.2, 0.8)])
+        plain = wide.astype(np.float32)
+        strided = np.repeat(plain, 2)[::2]
+
+        expected = vad.features(plain)
+
+        assert expected[0].shape == (101,)  # the last 10 ms is only partly filled
+        for samples in (wide, strided):
+            np.testing.assert_array_equal(vad.features(samples), expected)
 
 
 class TestDetect:
