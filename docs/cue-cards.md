@@ -13,7 +13,7 @@ private details stay hidden and the conversation stays unscripted.
 | [`scenarios/details.py`](../scenarios/details.py) | The fill: one invented value per detail, and its text in each language |
 | [`scenarios/view.py`](../scenarios/view.py) | One role's half of a filled card |
 | [`scenarios/preview.py`](../scenarios/preview.py) | The static preview |
-| [`site/`](../site/) | The preview's Workers configuration |
+| [`site/`](../site/) | The preview's Workers configuration, and the pairing command that fills a card for a session ([instructions](../site/README.md)) |
 | [`tests/scenarios/`](../tests/scenarios/) | The tests |
 
 The three committed cards are placeholders with `status: example`. Their text is not production text: paid
@@ -117,7 +117,9 @@ The `status` makes that visible to the site:
 | `production` | Written by one paid writer and checked by another. | required | required, and a different code |
 
 `half()` refuses an `example` or `draft` card unless it is called with `allow_unchecked=True`, which the
-preview does. The site should choose cards for a recorded session from `production` only.
+preview does. The site should choose cards for a recorded session from `production` only. The pairing command,
+`node pair.js`, does the same: it refuses an unchecked card unless the operator passes `--allow-unchecked`, which
+is for staging and tests only ([site instructions](../site/README.md)).
 
 ## A fill, and what a session keeps
 
@@ -153,9 +155,13 @@ and constraints with the values filled in, and each permitted detail with its la
 constraints and private details are not in it. A site renders a half on the server, as the preview does, and
 sends only that to the speaker.
 
-The generator is Python. The site runs on Workers, where #6 picks the framework; it can port `details.py`,
-which is small, or run the package as it is. The record above is the contract either way: whatever fills a card,
-the session keeps the values it used.
+`python -m scenarios session <card> --seed N [--today D] [--allow-unchecked]` prints one fill as a single JSON
+document: the card's id, version, status and role languages, the `record(fill)`, and both halves of that fill.
+Each of `fill`, `half` and `session` takes a card id or the path of a card file.
+
+The generator is Python. The site runs on Workers, which does not run it: the pairing command, `node pair.js`
+([site instructions](../site/README.md)), calls `session` once and stores the record and the two halves beside the
+session. That is the contract above in use: whatever fills a card, the session keeps the values it used.
 
 ## Local commands
 
@@ -170,6 +176,7 @@ python -m pytest tests/scenarios             # the tests
 
 python -m scenarios fill pharmacy-pickup --seed 3            # the record, as JSON
 python -m scenarios half pharmacy-pickup --role B --seed 3 --allow-unchecked   # one role's half
+python -m scenarios session pharmacy-pickup --seed 3 --allow-unchecked        # one fill with both halves
 
 python -m scenarios preview --seed 7          # write site/dist/ (a new seed each time when left out)
 python -m http.server 8000 --directory site/dist   # then open http://localhost:8000/
@@ -206,7 +213,8 @@ Checked with wrangler 4.176.2 on 2026-12-22: `wrangler deploy --dry-run` reads t
 
 ## Not here
 
-- Recording sessions, pairing and showing halves to contributors (#6).
+- Recording, aligning and uploading audio (#93, #94). Pairing two speakers and showing each one their half is
+  `site/pair.js` and `site/room.js` ([site instructions](../site/README.md)).
 - Screening transcripts for personal data (#14).
 - Production card text, which paid bilingual writers supply.
 - Regional varieties of English and Spanish.

@@ -1,12 +1,17 @@
-"""The command line validates cards, fills one, shows one role's half and builds the preview."""
+"""The command line: validate, fill, show a half, prepare a session and build the preview."""
 
+import datetime as dt
 import json
 
 import pytest
 
 from scenarios.__main__ import main
-from scenarios.details import person_names
-from tests.scenarios.support import card, dump, write
+from scenarios.details import fill, person_names, record
+from scenarios.view import half
+from tests.scenarios.support import card, changed, dump, write
+
+TODAY = dt.date(2026, 12, 22)
+ROLES = ("A", "B")
 
 
 def run(*argv):
@@ -87,6 +92,85 @@ class TestHalf:
         assert run("half", "front-desk-checkin", "--role", "A", "--seed", "3") == 1
 
         assert "example" in capsys.readouterr().err
+
+
+class TestCardFile:
+    def test_fill_and_half_read_a_card_by_id_or_by_file(self, capsys, tmp_path):
+        path = write(tmp_path, "one.yml", dump(card("lost-property")))
+
+        for name in ("lost-property", str(path)):
+            assert run("fill", name, "--seed", "3") == 0
+            assert json.loads(capsys.readouterr().out)["card"] == "lost-property"
+
+            assert run("half", name, "--role", "A", "--seed", "3", "--allow-unchecked") == 0
+            assert json.loads(capsys.readouterr().out)["card"] == "lost-property"
+
+    def test_an_invalid_card_file_fails_with_its_problems(self, capsys, tmp_path):
+        broken = changed(card(), (("roles", "A"), "language", "fr"))
+        path = write(tmp_path, "bad.yml", dump(broken))
+
+        assert run("session", str(path), "--seed", "3") == 1
+
+        assert "$.roles.A.language: 'fr' is not one of ['en', 'es']" in capsys.readouterr().err
+
+
+class TestSession:
+    def test_session_prints_one_fill_and_each_roles_half_of_it(self, capsys):
+        source = card("pharmacy-pickup")
+
+        assert (
+            run(
+                "session",
+                "pharmacy-pickup",
+                "--seed",
+                "3",
+                "--today",
+                "2026-12-22",
+                "--allow-unchecked",
+            )
+            == 0
+        )
+
+        data = json.loads(capsys.readouterr().out)
+        assert (data["card"], data["version"], data["status"]) == ("pharmacy-pickup", 1, "example")
+        assert data["languages"] == {"A": "en", "B": "es"}
+        one = fill(source, seed=3, today=TODAY)
+        assert data["fill"] == record(one)
+        for role in ROLES:
+            assert data["halves"][role] == half(source, one, role, allow_unchecked=True)
+
+    def test_a_detail_both_roles_share_reads_the_same_and_a_private_one_is_on_one_half(
+        self, capsys
+    ):
+        assert (
+            run(
+                "session",
+                "pharmacy-pickup",
+                "--seed",
+                "3",
+                "--today",
+                "2026-12-22",
+                "--allow-unchecked",
+            )
+            == 0
+        )
+
+        halves = json.loads(capsys.readouterr().out)["halves"]
+        shown = {
+            role: {detail["key"]: detail["text"] for detail in halves[role]["details"]}
+            for role in ROLES
+        }
+        assert shown["A"]["customer_name"] == shown["B"]["customer_name"]
+        assert "prescription_number" in shown["A"] and "prescription_number" not in shown["B"]
+        assert {"ready_time", "pharmacy_phone"} <= set(shown["B"])
+        assert not {"ready_time", "pharmacy_phone"} & set(shown["A"])
+
+    def test_an_example_card_needs_the_flag(self, capsys):
+        assert run("session", "pharmacy-pickup", "--seed", "3") == 1
+
+        err = capsys.readouterr()
+        assert "example" in err.err
+        assert err.out == ""
 
 
 class TestPreview:
