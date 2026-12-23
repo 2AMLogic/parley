@@ -12,6 +12,18 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-23
 
+- **PR #133**: feat: reserve test speakers and keep model drafts out of their texts
+- **PR #111**: feat: add a sampled second review pass with agreement and work counts
+- **PR #130**: feat: wire the room page to recording, upload and problem reports
+- **PR #128**: fix: fail the deploy config check on any unlisted config field
+- **PR #100**: feat: let Prolific participants enter with a verified study link
+- **Issue #11** (closed): Held-out test set protocol
+- **Issue #10** (closed): Review and correction interface for transcripts and translations
+- **Issue #25** (closed): Review quality and accounting: second-pass sampling, agreement report, time and task counts
+- **Issue #126** (closed): Deploy config check: list the fields a config may use instead of 40 binding types it may not
+- **Issue #76** (closed): Translation: 8-bit and 4-bit post-training quantization with a shared evaluation
+- **Issue #57** (closed): Deploy the contribution site: staging, then production
+- **Issue #58** (closed): Let Prolific participants take part without giving an email address
 - **PR #124**: fix: delete a withdrawn speaker's audio before ending open uploads
 - **PR #122**: chore(site): configure parleyproject.org Cloudflare bindings for staging and production
 - **Issue #102** (closed): A refused multipart abort blocks a withdrawal's audio deletion
