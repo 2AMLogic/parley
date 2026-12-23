@@ -95,6 +95,10 @@ record holds:
 It never holds the matched text, a transcript, or anything from the audio. `list` reads the text at
 the offsets from the originals when it shows a flag.
 
+A review record from before version 5, or one upgraded from such a record, is refused by every
+command, which names it and changes nothing on disk; move it aside and screen the session again
+into a new record, making its decisions again.
+
 ### Flag ids
 
 A reviewer decides by id, from a listing, so an id has to go on meaning what the listing showed. A
@@ -103,10 +107,6 @@ field gives out once. The first screen numbers a field's matches from 0 in text 
 text and saved fill are unchanged keeps its flags and their ids at the next screen. A field that is
 screened afresh, because its text or the fill changed or its segment came back, gets the next
 numbers that field has never used, even for a match that looks the same as before.
-
-After upgrading a version 1–4 review record, new flag ids have an `m` before the number, as in
-`SE0001/SG0001/transcript#m0`. Older records can lack the history of retired ids. The prefix
-keeps an old listing from naming a newly issued flag. Surviving flags keep their ids and decisions.
 
 So after a correction, the id from the earlier listing names no flag, and never the match that took
 its place. `resolve` with such an id decides nothing, says that the field was screened afresh, and
@@ -189,10 +189,6 @@ A held decision is silenced, never cut: its segment is no longer there to remove
 under other segments would move their times. This holds for a held drop too. Settling a held decision
 decides its audio only. The text of the record as it now stands is screened by the rules like any
 other.
-
-For older review records that lack intervals, screen the session again and listen to both tracks.
-Apply any masks or drops the recording needs, then explicitly clear the held decision once the
-original speech has been accounted for. The reviewer can also exclude the recording.
 
 ## Commands
 

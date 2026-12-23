@@ -25,7 +25,6 @@ from screening.state import (
     StateError,
     digest,
     flag_id,
-    from_json,
     hold_id,
     load_state,
     lock_path,
@@ -64,7 +63,8 @@ def flag(category="phone", disposition=None, segment="SG0001", field="transcript
     )
 
 
-def state(*flags, partners=None, places=None, holds=()):
+def state(*flags, partners=None, places=None, holds=(), exclusion=None):
+    """A record of ``flags``, with ``SG0001`` where it was screened unless ``places`` says."""
     return SessionState(
         "SE0001",
         STAMP,
@@ -73,7 +73,8 @@ def state(*flags, partners=None, places=None, holds=()):
         "abc",
         None,
         partners or {},
-        places=places or {},
+        exclusion=exclusion,
+        places={"SG0001": HEARD} if places is None else places,
         holds=list(holds),
     )
 
@@ -96,7 +97,14 @@ class TestFlagIds:
         )
 
     @pytest.mark.parametrize(
-        "value", ["SE0001", "SE0001/SG0001/transcript", "SE0001/SG0002/name#0", "flag"]
+        "value",
+        [
+            "SE0001",
+            "SE0001/SG0001/transcript",
+            "SE0001/SG0002/name#0",
+            "SE0001/SG0001/transcript#m0",
+            "flag",
+        ],
     )
     def test_anything_else_is_not_a_flag_id(self, value):
         with pytest.raises(ValueError, match="not a flag id"):
@@ -135,14 +143,6 @@ class TestIdsAreGivenOnce:
         assert loaded.flags == [] and loaded.issued == record.issued
         assert loaded.next_index("SG0001", "transcript") == 1
 
-    def test_a_record_from_before_ids_were_counted_starts_after_its_flags(self):
-        data = to_json(state(flag(index=1), places={"SG0001": HEARD}))
-        del data["issued"]
-
-        loaded = from_json({**data, "version": 3}, "SE0001")
-
-        assert loaded.issued == {"SG0001": {"transcript": 2}}
-
     def test_an_id_that_was_given_and_is_gone_was_replaced(self):
         record = state(flag(index=1))
 
@@ -161,10 +161,7 @@ class TestRecord:
             flag("email", DROPPED, segment="SG0002", index=2),
             partners={"SG0002": Partner(OFFSET, "R0007", STAMP, offset=0.5)},
             places={"SG0001": HEARD, "SG0002": Place("T0002", 3.5, 5.0)},
-            holds=[
-                hold(DROPPED, partner=Partner(INTERVAL, "R0007", STAMP, start=1.0, end=3.0)),
-                hold(place=None, disposition=CLEARED, index=1),
-            ],
+            holds=[hold(DROPPED, partner=Partner(INTERVAL, "R0007", STAMP, start=1.0, end=3.0))],
         )
         original.flags[0].by, original.flags[0].at = "R0007", STAMP
 
@@ -175,25 +172,48 @@ class TestRecord:
         assert read_json(path)["version"] == 5
         assert "private field text" not in path.read_text(encoding="utf-8")
 
-    def test_a_record_from_before_intervals_were_kept_reads_without_them(self, tmp_path):
-        data = to_json(state(flag(disposition=MASKED), places={"SG0001": HEARD}, holds=[hold()]))
-        del data["places"], data["holds"]
-
-        loaded = load_state(write_json(tmp_path / "SE0001.json", {**data, "version": 2}))
-
-        assert loaded.places == {} and loaded.holds == []
-        assert loaded.flags[0].disposition == MASKED
-
     def test_a_file_of_another_session_is_refused(self, tmp_path):
         with pytest.raises(StateError, match="wrong session"):
             load_state(write_json(tmp_path / "SE0002.json", to_json(state())))
+
+    OLDER = {
+        "version 4": (lambda data: data | {"version": 4}, "unsupported version"),
+        "upgraded to version 5": (
+            lambda data: data | {"id_prefix": "m"},
+            "upgraded from a version before 5",
+        ),
+        "no places": (
+            lambda data: data | {"places": {}},
+            "SE0001/SG0001: its track and interval were not recorded when it was screened",
+        ),
+        "a held decision with no place": (
+            lambda data: data | {"holds": [{**data["holds"][0], "place": None}]},
+            "SE0001/SG0001/audio#0: not a track and an interval",
+        ),
+    }
+
+    @pytest.mark.parametrize(("older", "why"), OLDER.values(), ids=OLDER.keys())
+    def test_a_record_of_a_shape_no_longer_written_is_refused(self, tmp_path, older, why):
+        data = to_json(state(flag(CLEARED), places={"SG0001": HEARD}, holds=[hold()]))
+        data["partners"] = {}
+
+        with pytest.raises(StateError, match=why) as refused:
+            load_state(write_json(tmp_path / "SE0001.json", older(data)))
+
+        assert refused.value.args[0].startswith("SE0001")
+
+    def test_a_record_written_with_an_empty_id_prefix_still_loads(self, tmp_path):
+        written = state(flag(CLEARED), places={"SG0001": HEARD}, holds=[hold()])
+        data = to_json(written) | {"id_prefix": ""}
+
+        loaded = load_state(write_json(tmp_path / "SE0001.json", data))
+
+        assert loaded == written and "id_prefix" not in to_json(loaded)
 
     @pytest.mark.parametrize(
         "breaks",
         [
             lambda data: data.update(version=6),
-            lambda data: data.pop("id_prefix"),
-            lambda data: data.update(id_prefix="unknown"),
             lambda data: data.pop("issued"),
             lambda data: data.update(issued=[]),
             lambda data: data["issued"].update(SG0001=3),
@@ -396,12 +416,15 @@ class TestUnresolved:
         assert [f.id for f, _ in pending.unresolved()] == [flag(disposition=DROPPED).id]
 
     def test_an_excluded_session_resolves_every_flag(self):
+        confirmed = Exclusion("R0007", STAMP)
         excluded = state(
-            flag(disposition=EXCLUDED), flag("name"), flag("email", MASKED, segment="SG0002")
+            flag(disposition=EXCLUDED),
+            flag("name"),
+            flag("email", MASKED, segment="SG0002"),
+            exclusion=confirmed,
         )
 
-        assert excluded.excluded == Exclusion(None, None)
-        assert excluded.unresolved() == []
+        assert excluded.exclusion == confirmed and excluded.unresolved() == []
 
 
 class TestPlaces:
@@ -425,27 +448,16 @@ class TestPlaces:
             "SG0001": "removed since screening"
         }
 
-    def test_a_record_that_kept_no_interval_cannot_place_its_segment(self):
-        assert state().moved(session(specs=[SPEC])) == {
-            "SG0001": "its track and interval were not recorded when it was screened"
-        }
-
 
 class TestHeld:
     def test_a_held_decision_nobody_settled_is_outstanding(self):
-        waiting = state(holds=[hold(), hold(DROPPED, place=None, index=1)])
+        retimed = Place("T0001", 0.75, 2.25)
+        waiting = state(holds=[hold(), hold(DROPPED, retimed, index=1)])
 
         assert [why for _, why in waiting.outstanding()] == [
             "a mask of T0001 0.5–2.5 is no longer carried by a flag; settle it as masked or "
             "cleared",
-            "a drop with no recorded interval: clear it after checking both tracks or exclude "
-            "the recording",
-        ]
-
-    def test_a_saved_mask_without_a_place_cannot_silence_the_held_speech(self):
-        missing = hold(disposition=MASKED, place=None, partner=Partner(NO_PICKUP))
-        assert state(holds=[missing]).outstanding({}) == [
-            (missing, f"{missing}: clear it after checking both tracks or exclude the recording")
+            f"a drop of {retimed} is no longer carried by a flag; settle it as masked or cleared",
         ]
 
     def test_a_cleared_one_is_settled(self):
@@ -496,22 +508,12 @@ class TestHeld:
 
         assert not partly.covered(partly.holds[0]) and len(partly.outstanding()) == 1
 
-    @pytest.mark.parametrize("segment", ["SG0001", "SG0002"])
-    def test_one_without_an_interval_requires_explicit_review(self, segment):
-        current = state(
-            flag(disposition=MASKED, segment=segment),
-            places={segment: HEARD},
-            partners={segment: Partner(NO_PICKUP)},
-            holds=[hold(place=None)],
+    def test_an_excluded_session_has_nothing_outstanding(self):
+        excluded = state(
+            flag(disposition=EXCLUDED), holds=[hold()], exclusion=Exclusion("R0007", STAMP)
         )
 
-        assert not current.covered(current.holds[0])
-
-    def test_an_excluded_session_has_nothing_outstanding(self):
-        assert state(flag(disposition=EXCLUDED), holds=[hold()]).outstanding() == []
-
-    def test_one_settled_by_excluding_excludes_the_recording(self):
-        assert state(holds=[hold(disposition=EXCLUDED)]).excluded == Exclusion(None, None)
+        assert excluded.outstanding() == []
 
 
 class TestPartnerSpan:

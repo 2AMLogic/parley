@@ -121,14 +121,14 @@ def _list(args: argparse.Namespace) -> int:
             lines.append(f"{sid}: {problem}")
             continue
         intervals = None
-        if sid in records and (state.partners or state.holds) and not state.excluded:
+        if sid in records and (state.partners or state.holds) and not state.exclusion:
             from screening.audio import interval_problems
 
             intervals = interval_problems(args.originals, records[sid], state)
         unresolved = {flag.id: why for flag, why in state.unresolved(intervals)}
         outstanding = {hold.id: why for hold, why in state.outstanding(intervals)}
-        if state.excluded:
-            lines.append(f"{sid}  excluded by {state.excluded.by} at {state.excluded.at}")
+        if state.exclusion:
+            lines.append(f"{sid}  excluded by {state.exclusion.by} at {state.exclusion.at}")
         elif state.fill is None:
             lines.append(f"{sid}  PENDING: names were not screened: {state.fill_problem}")
         else:
@@ -137,7 +137,7 @@ def _list(args: argparse.Namespace) -> int:
                 f"{sid}  screened {state.screened_at}  {_count(len(state.flags), 'flag')}, "
                 f"{_count(len(unresolved), 'unresolved flag')}{held}"
             )
-        if sid in records and not state.excluded:
+        if sid in records and not state.exclusion:
             lines += [
                 f"  {sid}/{segment}: {why}; screen it again"
                 for segment, why in state.moved(records[sid]).items()
@@ -232,14 +232,6 @@ def _decide(args: argparse.Namespace, path: Path, segment: str | None) -> int:
             ],
             "",
         )
-    if hold is not None and args.disposition == MASKED and hold.place is None:
-        return _report(
-            [
-                f"{args.flag}: no interval was recorded for it, so there is nothing to silence; "
-                "clear it once the speech is dealt with, or exclude the recording"
-            ],
-            "",
-        )
     stamp = now()
     if args.partner is not None:
         partner = _partner(args, stamp)
@@ -249,7 +241,7 @@ def _decide(args: argparse.Namespace, path: Path, segment: str | None) -> int:
             hold.partner = partner
         else:
             state.partners[segment] = partner
-    if args.disposition == EXCLUDED and not state.excluded:
+    if args.disposition == EXCLUDED and state.exclusion is None:
         state.exclusion = Exclusion(args.reviewer, stamp)
     for decided in (flag, hold):
         if decided is not None:

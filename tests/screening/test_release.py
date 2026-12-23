@@ -575,32 +575,6 @@ class TestEditedAfterADecision:
         assert rebuilt(tmp_path, "settled") == ([], [])
         assert silent(tmp_path, "settled", "T0002.wav", (1.0, 3.0))
 
-    def test_a_record_that_kept_no_intervals_must_be_screened_again(self, tmp_path):
-        record = session()
-        _, states, _, _ = build(
-            tmp_path, record, decide=lambda state: resolve(state, MASKED, partner=PICKUP)
-        )
-        path = states / "SE0001.json"
-        old = read_json(path)
-        del old["places"], old["holds"]
-        write_json(path, {**old, "version": 2})
-
-        applied, checked = rebuilt(tmp_path, "old")
-        stale = (
-            "SE0001/SG0001: its track and interval were not recorded when it was screened; "
-            "screen it again"
-        )
-        assert stale in applied and stale in checked
-
-        rescreened(tmp_path, record)
-        save_state(resolve(load_state(path), MASKED, partner=PICKUP), path)
-        applied, checked = rebuilt(tmp_path, "again")
-        assert any("no recorded interval" in problem for problem in applied)
-        assert any("no recorded interval" in problem for problem in checked)
-
-        save_state(settle(load_state(path), CLEARED), path)
-        assert rebuilt(tmp_path, "reconciled") == ([], [])
-
 
 class TestNoValidRelease:
     def test_a_copy_without_a_session_is_not_a_release(self, tmp_path):
@@ -609,7 +583,7 @@ class TestNoValidRelease:
         )
 
         assert check(tmp_path, fills=False) == [NO_SESSION]
-        assert load_state(states / "SE0001.json").excluded is not None
+        assert load_state(states / "SE0001.json").exclusion is not None
         assert check_manifests([candidate / "manifest.json"]).problems
 
     def test_a_drop_that_empties_a_track_blocks_the_release(self, tmp_path):

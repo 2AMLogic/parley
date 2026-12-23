@@ -13,6 +13,13 @@ from scenarios.details import fill, record
 from screening.apply import apply_release
 from screening.screen import screen_session
 from screening.state import (
+    EXCLUDED,
+    Exclusion,
+    Partner,
+    save_state,
+    state_path,
+)
+from screening.state import (
     INTERVAL as INTERVAL_MODE,
 )
 from screening.state import (
@@ -20,11 +27,6 @@ from screening.state import (
 )
 from screening.state import (
     OFFSET as OFFSET_MODE,
-)
-from screening.state import (
-    Partner,
-    save_state,
-    state_path,
 )
 
 TODAY = dt.date(2026, 12, 22)
@@ -271,11 +273,14 @@ def resolve(state, disposition, flags=None, partner=None, by=REVIEWER, at=STAMP)
     """Record a reviewer's ``disposition`` on ``flags`` (all by default); return ``state``.
 
     ``partner`` is ``NO_PICKUP``, an offset in seconds, or a verified ``(start, end)`` on the other
-    track; it is recorded for every segment a flag of ``flags`` sits on.
+    track; it is recorded for every segment a flag of ``flags`` sits on. As the command does, a
+    confirmation also excludes the recording.
     """
     flags = state.flags if flags is None else flags
     for flag in flags:
         flag.disposition, flag.by, flag.at = disposition, by, at
+    if disposition == EXCLUDED and state.exclusion is None:
+        state.exclusion = Exclusion(by, at)
     if partner is not None:
         for segment in {flag.segment for flag in flags}:
             state.partners[segment] = other_track(partner, by, at)

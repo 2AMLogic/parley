@@ -11,8 +11,6 @@ from screening.state import (
     NO_PICKUP,
     Place,
     digest,
-    from_json,
-    to_json,
 )
 from tests.screening.support import (
     PICKUP,
@@ -329,19 +327,6 @@ class TestDecisionsStayWithTheSpeech:
 
         assert third.holds == second.holds and third.outstanding({}) == []
 
-    def test_a_record_that_kept_no_intervals_reopens_its_masks_and_holds_them(self):
-        record = session()
-        old = to_json(resolve(screen_session(record, kept()), MASKED, partner=PICKUP))
-        del old["places"], old["holds"]
-        first = from_json({**old, "version": 2}, "SE0001")
-
-        second = screen_session(record, kept(), first)
-
-        assert all(flag.disposition is None for flag in second.flags)
-        assert held(second) == [("SE0001/SG0001/audio#0", MASKED, None, None)]
-        assert len(second.outstanding()) == 1
-        assert len(resolve(second, MASKED, partner=PICKUP).outstanding({})) == 1
-
 
 FIRST_ID = "SE0001/SG0001/transcript#0"
 EMAIL_INSTEAD = (
@@ -429,18 +414,6 @@ class TestAnIdNamesOneMatch:
 
         assert not {f.id for f in first.flags} & {f.id for f in second.flags}
         assert all(second.replaced(f.id) for f in first.flags)
-
-    def test_a_record_from_before_ids_were_counted_gives_new_ids_after_its_flags(self):
-        record = session()
-        old = to_json(screen_session(record, kept()))
-        del old["issued"]
-        first = from_json({**old, "version": 3}, "SE0001")
-        corrected = changed(record, EMAIL_INSTEAD)
-
-        second = screen_session(corrected, kept(), first)
-
-        assert identified(corrected, second)["SE0001/SG0001/transcript#m1"][0] == "email"
-        assert second.replaced(FIRST_ID)
 
 
 class TestLoadFill:

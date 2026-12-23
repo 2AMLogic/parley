@@ -175,7 +175,7 @@ class TestADecisionAndAScreen:
 
         assert outcome == (0, 0, False)
         record = load_state(state / "SE0001.json")
-        assert record.excluded.by == "R0007"
+        assert record.exclusion.by == "R0007"
         assert record.fields["SG0002"]["transcript"] == digest(NEW_TEXT)
 
     def test_a_screen_that_waits_for_an_exclusion_carries_it(self, tmp_path, monkeypatch):
@@ -191,7 +191,7 @@ class TestADecisionAndAScreen:
 
         assert outcome == (0, 0, False)
         record = load_state(state / "SE0001.json")
-        assert record.excluded.by == "R0007"
+        assert record.exclusion.by == "R0007"
         assert record.fields["SG0002"]["transcript"] == digest(NEW_TEXT)
 
     @pytest.mark.parametrize("screen_first", [True, False])
