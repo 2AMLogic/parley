@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T14:50:51Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T17:36:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -26,7 +26,7 @@ _None._
 
 - **#6**: Paired recording session in the browser *(held)*
 - **#59**: Contributor terms, privacy notice and study description from the operator *(held)*
-- **#95**: Complete the contributor recording flow and verify the two-device play-test
+- **#95**: Complete the contributor recording flow and verify the two-device play-test *(held)*
 
 ## Ready
 
@@ -44,21 +44,19 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#25**: Review quality and accounting: second-pass sampling, agreement report, time and task counts
-- **#95**: Complete the contributor recording flow and verify the two-device play-test
-- **#126**: Deploy config check: list the fields a config may use instead of 40 binding types it may not
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#111**: feat: add a sampled second review pass with agreement and work counts
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#128**: fix: fail the deploy config check on any unlisted config field — closes #126
+_None._
 
 ## Proposed
 
@@ -67,9 +65,8 @@ Issues carrying `loom:curated`.
 - **#8**: Bootstrap speech recognition models (English, Spanish) from accepted sources *(curated)* *(held)*
 - **#12**: Bootstrap English-Spanish translation model *(curated)* *(held)*
 - **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
-- **#25**: Review quality and accounting: second-pass sampling, agreement report, time and task counts *(curated)*
 - **#79**: Translation: ternary (1.58-bit) quantization-aware training *(curated)* *(held)*
-- **#95**: Complete the contributor recording flow and verify the two-device play-test *(curated)*
+- **#95**: Complete the contributor recording flow and verify the two-device play-test *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
@@ -87,11 +84,11 @@ Issues carrying `loom:curated`.
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 8 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 6 |
+| In Progress (`loom:building`) | 0 |
+| Held, no other bucket | 5 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 5 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
