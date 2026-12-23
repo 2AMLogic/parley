@@ -49,12 +49,13 @@ export async function sendLink(request, form, env) {
     `
     INSERT INTO magic_links(email, token_hash, intent_hash, sent_at)
     SELECT ?, ?, ?, unixepoch() WHERE ? OR EXISTS (SELECT 1 FROM accounts WHERE email=?)
+    OR EXISTS (SELECT 1 FROM reviewers WHERE email=? AND active=1)
     ON CONFLICT(email) DO UPDATE SET token_hash=excluded.token_hash,
       intent_hash=excluded.intent_hash, sent_at=excluded.sent_at
     WHERE magic_links.sent_at <= unixepoch()-60
   `,
   )
-    .bind(email, tokenHash, await hash(intent), env.CONTRIBUTOR_SIGNUP === "true", email)
+    .bind(email, tokenHash, await hash(intent), env.CONTRIBUTOR_SIGNUP === "true", email, email)
     .run();
   if (result.meta.changes) {
     try {
@@ -112,8 +113,10 @@ export async function signedIn(request, env) {
   if (!tokenFormat.test(token)) return null;
   return env.IDENTITY.prepare(
     `
-    SELECT l.session_hash, x.account_id AS id, CASE WHEN x.account_id IS NOT NULL THEN printf('S%04d',x.speaker_number) END AS code
+    SELECT l.session_hash, x.account_id AS id, CASE WHEN x.account_id IS NOT NULL THEN printf('S%04d',x.speaker_number) END AS code,
+           CASE WHEN r.active=1 THEN printf('R%04d',r.reviewer_number) END AS reviewer
     FROM logins l LEFT JOIN login_accounts x ON x.session_hash=l.session_hash
+    LEFT JOIN reviewers r ON r.email=l.email
     WHERE l.session_hash=? AND l.expires_at > unixepoch()
   `,
   )

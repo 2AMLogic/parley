@@ -5,7 +5,7 @@ This directory contains three Cloudflare Workers. See the [site stack decision](
 | Worker | Wrangler config | Purpose |
 | --- | --- | --- |
 | Cue-card preview | `wrangler.jsonc` (default) | Serves the generated static files in `dist/`. |
-| Contributor accounts | `wrangler.contributors.jsonc` | Handles email and Prolific sign-in, adult enrollment, consent and withdrawal. |
+| Contributor and reviewer accounts | `wrangler.contributors.jsonc` | Handles email and Prolific sign-in, adult enrollment, consent, withdrawal, paired recording rooms and private segment review. |
 | Dataset export | `wrangler.export.jsonc` | Serves the release job through a dataset-only D1 binding. |
 
 ## Cue-card preview
@@ -32,7 +32,7 @@ npx wrangler dev --local --config wrangler.contributors.jsonc --var CONTRIBUTOR_
 
 Visit `http://localhost:8788` and enter a synthetic email. Wrangler prints the path to the simulated email text. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days.
 
-To run the browser sign-in, contributor and export checks, install Chromium with `npx playwright install --with-deps --only-shell chromium`, then run `npm test`. The tests use temporary local databases, a private test bucket and a simulated email binding. The Prolific checks call a stand-in for Prolific's API and use invented IDs.
+To run the site's checks, install ingest (`python -m pip install --group ../pyproject.toml:ingest ..`, with pip 25.1 or later), the `flac` command and Chromium (`npx playwright install --with-deps chromium`), then run `npm test`. The tests generate audio in a temporary directory and use local databases, a private test bucket and a simulated email binding. The room test uses full Chromium to set microphone permissions independently for each participant. The Prolific checks call a stand-in for Prolific's API and use invented IDs.
 
 ## Prolific participants
 
@@ -52,10 +52,100 @@ curl --fail -X POST "https://<site origin>/operator/withdraw" \
 
 It answers `{"status":"complete"}`, or `{"status":"pending"}` with status 202 while audio deletion is retried. `{"error":"unknown_participant"}` means no Prolific participant with that id has an account, because they never created a profile or have already withdrawn.
 
+## Pair contributors in a room
+
+A room is one paired session. The operator names the two speakers and a card; each contributor then joins from this site, checks their microphone and hears their partner over a live call. From `site/`, with the package installed and the dataset migrations applied:
+
+```sh
+node pair.js S0001 S0002 pharmacy-pickup
+```
+
+The command registers the session and both speaker codes in the dataset `sessions` table, with the first speaker as role A and the second as role B, and keeps the card beside the session in the `rooms` table: its id, its version, the invented details of one fill, and each role's half of that fill. The session ID is chosen inside the insert, so two pairings cannot take the same one. The card is named by its id or by the path of a card file. `--seed N` fixes the fill and `--today YYYY-MM-DD` the day its dates count from.
+
+For a deployed site, pass a private Wrangler config as the last argument. Give its `DATASET` binding `"remote": true` and authenticate Wrangler as the operator; the command writes to that database through Wrangler's platform proxy. Wrangler warns that the `Room` Durable Object will not work in local development; the command does not use it.
+
+Pairing refuses what could never be released, or should not be recorded:
+
+- An unknown speaker, or one who has withdrawn.
+- Two speakers in different dataset splits. The export drops such a session, so it could never be released.
+- A speaker whose first language is not the language of their role. The primary language subtag is compared, so `es-MX` matches a role that speaks `es`.
+- An `example` or `draft` card. Contributors record with `production` cards only ([who writes the text](../docs/cue-cards.md#who-writes-the-text)). `--allow-unchecked` admits an unchecked card. It is off by default and is for staging and tests only: the first staging session (#95) runs with a placeholder card.
+
+Each contributor opens `/room/<session>` signed in. Entry calls `authorizeRecording`, so a signed-out, ineligible or withdrawn contributor, or one without current consent, cannot enter, and a speaker who is not assigned to the room cannot either. The page and `GET /room/<session>/card` hold that speaker's role and half of the card and nothing of the other role. The browser reads its ICE servers from the same JSON.
+
+The call is WebRTC between the two browsers ([stack decision](../docs/decisions/0001-stack.md)). `GET /room/<session>/signal` is a WebSocket to the `Room` Durable Object, which relays the signalling between the two browsers; it refuses a request without the site's own `Origin`. `ROOM_ICE_SERVERS` is a JSON list of `RTCIceServer` values, empty by default: local tests need none. Malformed JSON or an invalid server list prevents joining the call. Set the list as a secret when it holds credentials. With a TURN server in the list, the call uses the relay only, so neither contributor's browser learns the other's address and a strict NAT or firewall does not block the call. The list reaches the browsers as it is, so its credentials must stay valid for the session; issuing short-lived TURN credentials on the server is left for #95.
+
+## Record a microphone
+
+`/recorder.js` is an ES module that records the contributor's own microphone on their device and works out where the track falls on the session clock. `recorderPanel(language)` in `pages.js` is its place on the session screen, in English or Spanish. No page uses them yet: #95 connects them to the room (#92) and the upload (#94).
+
+```js
+const { Recorder, SessionClock, microphone, showStatus } = await import("/recorder.js");
+
+const recorder = new Recorder(new SessionClock(zero));
+showStatus(document.querySelector(".recorder"), recorder);
+const stream = await navigator.mediaDevices.getUserMedia({ audio: microphone });
+await recorder.start(stream);      // from a tap or click
+recorder.watch(peerConnection);    // again for each new RTCPeerConnection
+const { audio, duration, offset, sampleRate } = await recorder.stop();
+// Send recorder.recording as often as it takes. Then, once storage has the whole track:
+recorder.acknowledge();
+```
+
+- **`zero` is the start of the session clock**, in server milliseconds (`Date.now()` in the Worker). The server must give both participants the same value, from before either starts recording. Offsets count from it.
+- **Only the stream passed to `start` is recorded.** Give the same stream to the call, so the page opens the microphone once. The call compresses its own copy.
+- **`microphone` turns the browser's voice processing off**, echo cancellation included. A contributor without headphones would record their partner from the loudspeaker.
+- **`audio` is a mono 16-bit PCM WAV `Blob`** at the rate the device captured, about 5.8 MB a minute at 48 kHz. `offset` and `duration` are in seconds, as in [ingest's upload metadata](../docs/ingest.md#the-upload-metadata).
+- **The audio stays in the page until `acknowledge()`**, and the browser warns before the page is closed. Closing or reloading the page loses it. After `acknowledge()` the recorder holds no audio and `stop()` resolves to `null`, so drop your own reference to `audio` too.
+- **The page needs `connect-src 'self'`** in its Content-Security-Policy, to read `GET /clock`.
+
+The network plays no part in capturing, so a lost connection leaves no gap. If the device itself stops the microphone, as a phone call does, the panel says so and silence takes the place of what was missed, which keeps the rest in time.
+
+### Alignment
+
+Every 30 seconds the recorder asks `/clock` for the server's time, and it stamps the audio as it is captured. From the two it measures how fast the device's audio clock really runs, and writes that rate in the WAV header, for example 48003 Hz. The samples are not changed. Without this, two ordinary devices can drift apart by more than 50 ms in 15 minutes. A moment in a track is at `offset + frame / sample rate` on the session clock.
+
+What it cannot see is the delay inside a device between the microphone and the browser, which differs between devices. The device run in #95 measures that.
+
+`test/recorder.test.js` is a fixture with two inputs. One test simulates 15 minutes on two devices with different clocks. The other records two browsers in a real call for 24 seconds, through an outage and an interruption. Both read the files back with ingest and report the difference between the tracks at two cues. To record a full session in real time:
+
+```sh
+RECORDING_SECONDS=900 node --test --test-name-pattern="own microphone" test/recorder.test.js
+```
+
+## Reviewer access and session import
+
+Apply the identity and dataset migrations before enabling review. From `site/`, an operator can grant or deactivate a reviewer by executing SQL in **IDENTITY**. Use `--local` for practice or `--remote` with the deployed configuration. The address below is a placeholder. Use the sign-in address with its domain in lower case. For live addresses, keep the SQL in a private file outside the checkout and pass it with `--file` to avoid leaving it in shell history.
+
+```sh
+npx wrangler d1 execute IDENTITY --local --config wrangler.contributors.jsonc --command "INSERT INTO reviewers(email) VALUES ('reviewer@example.invalid') ON CONFLICT(email) DO UPDATE SET active=1"
+npx wrangler d1 execute IDENTITY --local --config wrangler.contributors.jsonc --command "UPDATE reviewers SET active=0 WHERE email='reviewer@example.invalid'"
+```
+
+Granting access assigns a stable reviewer number. Reactivating an address reuses its code. An active reviewer uses the contributor site's usual sign-in link even when sign-up is paused. The home page opens the review queue. Reviewers who also have a speaker profile can reach withdrawal through **Contributor account**.
+
+Run the import after ingest, using the private store on the operator's machine. The default config writes to the same local D1 and R2 state as Wrangler dev.
+
+```sh
+node import.js /path/to/private-store/ingest/SE0001.json
+```
+
+For production, pass a second argument naming a private Wrangler config with the deployed `DATASET` D1 database and `AUDIO` R2 bucket. Set **`"remote": true` on both bindings** in that config and authenticate Wrangler as the operator. The importer uses Wrangler's platform proxy. Only those two bindings are needed. A config using local bindings imports into local storage.
+
+Both speakers must already exist and neither may have withdrawn. The importer checks the recorder's session pair in either order, or registers it if missing. It copies only the two normalised tracks under `tracks/<speaker>/<session>/<track>/normalised.flac`. A session appears in the queue after both tracks and all segments are in place. Rerun the same command after interruption. A changed recording or segment layout for the same session ID is refused so saved work stays attached to its original audio.
+
+### Review history and initial drafts
+
+The stable task key is the pair `(session, segment)`. Each save appends a row in `review_versions` with a reviewer code, client save key and database time. The latest row supplies the current text. Each text is a JSON object with the dataset format's `text`, `provenance` and `review` fields. Translation uses the other language of the pair. A changed source marks a carried translation stale and checking it again is required to finish. A completion has a `completed_at` time. A `no_speech` completion has no texts to export.
+
+Tasks start blank. A Parley draft producer can seed version 1 with a transcript, a translation, or both, using `INSERT ... ON CONFLICT DO NOTHING` on `(session, segment, version)`. Supply schema-format texts with the versioned Parley model in provenance and `{"status":"unreviewed"}`. Leave the reviewer and save key null. This slot is shared with the first human save, so a late draft loses the insert and preserves the edits. A reviewer who accepts an unchanged model text keeps its provenance and is recorded as its reviewer. A human edit stays unreviewed pending the second pass.
+
+Reviewers can find the [English and Spanish guidelines](../docs/transcription-guidelines.md) from the editor. Withdrawal makes both tracks and all review records for the session inaccessible through the review site. The existing withdrawal job deletes the withdrawing speaker's stored tracks.
+
 ## Operator configuration
 
-- Pass `--config wrangler.contributors.jsonc` when deploying the contributor Worker and `--config wrangler.export.jsonc` when deploying the export Worker or setting its secret.
-- Set the contributor Worker's `SITE_ORIGIN` to its canonical HTTPS origin and `EMAIL_FROM` to a sender on the configured email domain. Replace the local database IDs in the contributor and export configs, apply each database's own migrations, and bind the private R2 bucket. [Cloudflare Email Sending Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)
+- The top level of each Worker config is the local configuration. The deployed settings are the `staging` and `production` environments under `env`. Pass `--config` and `--env staging` or `--env production` with every remote Wrangler command, including `secret put`. Without `--env`, Wrangler uses the local bindings.
+- Set the contributor Worker's `SITE_ORIGIN` to its canonical HTTPS origin and `EMAIL_FROM` to a sender on the configured email domain. [Cloudflare Email Sending Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)
 - Sign-up is off by default. Set `CONTRIBUTOR_SIGNUP=true` to enable enrollment and consent. Turning it off also pauses recording authorization. Existing contributors can still sign in to withdraw.
 - To let Prolific participants in, set `PROLIFIC_API_TOKEN` as a secret on the contributor Worker. It is the researcher token from [the Prolific integration](../docs/prolific.md), which has full permission over the Prolific account. The Worker uses it for one kind of request only: reading the submission named in an entry link. It goes into no response, cookie or log. For a local run, keep it in `site/.dev.vars`, which is not committed.
 - Set `OPERATOR_TOKEN` as a secret on the contributor Worker, as a long random value. It authorizes `POST /operator/withdraw` and nothing else.
@@ -63,11 +153,124 @@ It answers `{"status":"complete"}`, or `{"status":"pending"}` with status 202 wh
 - Supply the operator's plain-text terms in `TERMS_TEXT` and an immutable identifier in `TERMS_VERSION`. Change both together whenever the wording changes. Until both are set, the page shows a placeholder and cannot accept consent. Acceptance records are keyed by private account ID and version and timestamped by D1.
 - Set `EXPORT_TOKEN` as a secret on the **export Worker**. Give the release job that endpoint credential. Its only data binding is `DATASET`. `GET /export` with `Authorization: Bearer <token>` returns schema-version-1 `speakers` and eligible `sessions` references (`id`, `speaker_a`, `speaker_b`) in one database snapshot. Release assembly must use a fresh export for each release. New speakers initially receive the `train` split. Sessions require both speakers to be eligible and in the same split.
 
+## Deploy
+
+Staging and production each have their own identity database, dataset database, private bucket and hostnames. Wrangler deploys each Worker under `parley-contributors-<environment>` or `parley-dataset-export-<environment>`. Nothing deploys from CI or on merge. Run the commands in this section from `site/` with the project's Cloudflare credential.
+
+### Before the first deploy
+
+1. Create the databases and buckets the configs name: `parley-identity-staging`, `parley-dataset-staging`, `parley-private-tracks-staging`, and the three with `-production`. Use `npx wrangler d1 create <name>` and `npx wrangler r2 bucket create <name>`.
+2. Replace the placeholder database IDs in both configs with the IDs that `d1 create` returns.
+3. Replace every hostname that ends in `.invalid`: the custom domains in `routes`, `SITE_ORIGIN` and `EMAIL_FROM`. Each custom domain must belong to a zone in the Cloudflare account, and `SITE_ORIGIN` must be exactly `https://` followed by the contributor Worker's custom domain, with no trailing slash, port or path.
+4. Set the secrets for each environment. Repeat the three commands with `--env production`.
+
+   ```sh
+   npx wrangler secret put EXPORT_TOKEN --env staging --config wrangler.export.jsonc
+   npx wrangler secret put TERMS_VERSION --env staging --config wrangler.contributors.jsonc
+   npx wrangler secret put TERMS_TEXT --env staging --config wrangler.contributors.jsonc
+   ```
+
+   To let [Prolific participants](#prolific-participants) in, also set `PROLIFIC_API_TOKEN` and `OPERATOR_TOKEN` on the contributor Worker in the same way.
+
+`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable that the same config declares at its top level, or if staging and production share a D1 database, an R2 bucket or a rate limiter namespace under any binding name. Wrangler does not carry most binding types from the top level into a named environment, so each binding of those types has to be written into both environments. Every D1 binding needs a `database_id`, every R2 binding a `bucket_name` and every rate limiter a `namespace_id`, because Wrangler looks up a database by name when its ID is missing. Every variable needs a non-empty string. The check has rules for variables, D1, R2, rate limiter, email and Durable Object bindings. A config that declares any other binding type that a named environment does not inherit fails until the check has a rule for it. A type that Wrangler does carry into a named environment, such as `assets`, needs no rule. The check also fails when the two Workers do not bind the same dataset database in an environment, when identity and dataset are the same database, when a custom domain is missing or is not a lowercase hostname, or when `SITE_ORIGIN` is not exactly the HTTPS origin of the contributor Worker's custom domain. CI runs it on every change.
+
+### Deploy an environment
+
+```sh
+npm run deploy -- staging
+```
+
+The command stops and lists any placeholder that is left. It then runs these steps in order:
+
+```sh
+npx wrangler d1 migrations apply IDENTITY --remote --env staging --config wrangler.contributors.jsonc
+npx wrangler d1 migrations apply DATASET --remote --env staging --config wrangler.contributors.jsonc
+npx wrangler deploy --env staging --config wrangler.contributors.jsonc
+npx wrangler deploy --env staging --config wrangler.export.jsonc
+npm run verify -- staging
+```
+
+`--remote` is what makes a migration apply to the deployed database instead of the local one. Each `wrangler deploy` prints a version ID. Keep both IDs with the check results.
+
+A person starts every production deploy from a terminal. Run `npm run deploy -- production` only after the staging checks pass.
+
+Variables and secrets are set in different places, because a deploy deletes variables that are not in the config and never deletes secrets:
+
+- `CONTRIBUTOR_SIGNUP` is a variable in each environment's `vars`. Change it there and deploy again. A value set only in the dashboard is lost at the next deploy.
+- `TERMS_VERSION` and `TERMS_TEXT` are secrets. Their wording stays out of this repository.
+
+### Check after each deploy
+
+```sh
+npm run verify -- staging
+```
+
+The `deploy` command runs the same four checks. Only the bucket check needs the credential.
+
+| Check | Request | Passes when |
+| --- | --- | --- |
+| Site loads | `GET /` | 200 with the heading "Contributor sign-in" |
+| Sign-up is off | `GET /terms`, signed out | 404 |
+| Bucket is private | `wrangler r2 bucket dev-url get` and `wrangler r2 bucket domain list` | The r2.dev address is disabled and no custom domain is connected |
+| Export refuses | `GET /export`, no token | 403 |
+
+A 403 also comes back when `EXPORT_TOKEN` was never set. After the first deploy, confirm the secret exists with `npx wrangler secret list --env staging --config wrangler.export.jsonc`.
+
+### Rollback
+
+Roll back the Workers and the databases as separate steps.
+
+1. **Workers.** `npx wrangler rollback --env staging --config wrangler.contributors.jsonc --message "<reason>"` returns the contributor Worker to the version that served before the current one. Run it for `wrangler.export.jsonc` as well. To go back further, pass a version ID from `npx wrangler versions list --env staging --config wrangler.contributors.jsonc`. A rollback changes code and bindings, not data.
+2. **Databases.** `npx wrangler d1 time-travel restore DATASET --env staging --config wrangler.contributors.jsonc --timestamp <RFC 3339 time>` restores the dataset database. Use `IDENTITY` for the identity database. The time must lie inside the retention window: 7 days on Workers Free and 30 days on Workers Paid. Before a restore, follow the recovery steps in the last paragraph of the next section. R2 is not restored.
+3. Run `npm run verify -- staging` after either step.
+
 ## Recorder and storage contract
 
-Call `await authorizeRecording(request, env)` from `contributor.js` on the server when issuing recording access. It returns the signed-in speaker's code or `null`. Register both speaker codes in the dataset `sessions` table. Every durable original, normalized track and temporary copy belongs under `tracks/<speaker-code>/` in the private bucket, for example `tracks/S0001/SE0001/original.wav`.
+Call `await authorizeRecording(request, env)` from `contributor.js` on the server when issuing recording access. It returns the signed-in speaker's code or `null`. Register both speaker codes in the dataset `sessions` table. Every durable original, normalized track and temporary copy belongs under `tracks/<speaker-code>/` in the private bucket, for example `tracks/S0001/SE0001/T0001/normalised.flac`.
 
-A withdrawal commits the permanent code exclusion and request time before touching R2. The request handler deletes a page of objects, and the five-minute scheduled handler drains pending requests and retries failures. A concurrent uploader or normalizer must check the exclusion when finalizing a write and delete a late object if the code has withdrawn. This also applies when completing an already-issued upload.
+### Track uploads
+
+The recorder stores each speaker's own microphone track through three routes under `/track/<session>/`. Each is sent same-origin with the session cookie and checked with `authorizeRecording`, and only a speaker the session row names can use it: the first speaker of the row owns track `T0001` and the second `T0002`. A track never passes through the Worker in one piece. It arrives in parts of 8 MiB, and R2 assembles them into one original at `tracks/<speaker-code>/<session>/<track-id>/<upload>/original.<container>`. `<upload>` is a random ID the site gives each upload, so no two uploads share a key. The upload in progress and the completed object both sit under the speaker's prefix.
+
+| Route | Request | Response |
+| --- | --- | --- |
+| `POST /track/<session>/start` | JSON `{ language, container, attempt }` | The track's state: `track`, `speaker`, `part_bytes`, `received`, `sealed`, `completed` and `receipt` |
+| `PUT /track/<session>/part?attempt=…&position=…` | The part's bytes, as `application/octet-stream` | `position`, `size`, `received` and `sealed` |
+| `POST /track/<session>/complete` | JSON `{ attempt, duration, offset }` | The receipt |
+
+`language` is what the speaker speaks in the session, `en` or `es`. `container` is one of `wav`, `flac`, `ogg`, `oga`, `opus`, `mp3`, `aiff` and `aif`. The recorder picks `attempt` once per recording attempt: 8 to 64 letters, digits, `-` and `_`.
+
+- **Start** opens the upload. Call it again after any interruption to get the state and resume: `received` bytes are in storage, so continue from that byte of the retained audio, in parts of `part_bytes` bytes. The same `attempt` resumes the open upload. A different one discards it and opens an empty one, and a part or completion of the discarded upload that arrives late gets `409` and changes nothing in the new one. A completed track is only reported.
+- **Part** carries `position`, the byte where the part continues the track. Every part but the last has exactly `part_bytes` bytes. A shorter one ends the track, and the response's `sealed` says so. A part sent again after its acknowledgement was lost stores nothing more and gets the same acknowledgement. A part over `part_bytes` is refused with `413` as soon as the limit is passed, whether or not the request declares its length. A part that leaves a gap, differs in size from the stored part at its position or follows the end is refused with `409` and `received`.
+- **Complete** names the recorded `duration` in seconds and the `offset` of the track's first sample on the session clock. Its receipt identifies the stored original: the key, `size`, `etag` and `uploaded` time that storage reports, the duration and offset, and the site's `completed_at`. Call it again with the same `attempt` after a lost response and it returns the same receipt. It also does so when storage assembled the original before the site could record that.
+
+```json
+{
+  "session": "SE0001", "track": "T0001", "speaker": "S0001",
+  "audio": "tracks/S0001/SE0001/T0001/5f0c1c1e-6a0b-4b0e-9d5b-2f1f6c1f7a52/original.wav",
+  "size": 8396801, "etag": "\"8f3c…-2\"", "uploaded": "2026-12-23T05:57:41.814Z",
+  "duration": 131.138, "offset": 0.25, "completed_at": 1798006261
+}
+```
+
+Each track is one row of the dataset `tracks` table, with its parts in `track_parts`, keyed by speaker code. The duration there is what payouts are calculated from (#13).
+
+A withdrawal commits the permanent code exclusion and request time before touching R2. The request handler deletes a page of objects, and the five-minute scheduled handler drains pending requests and retries failures. A concurrent uploader or normalizer must check the exclusion when finalizing a write and delete a late object if the code has withdrawn. This also applies when completing an already-issued upload. The track uploads do both: withdrawal ends the speaker's open uploads before it lists objects, and a completion checks the exclusion again after storage has written the original and deletes it if the speaker withdrew meanwhile.
+
+### Hand a session to ingest
+
+When both tracks of a session are complete and neither speaker has withdrawn, write the originals and the metadata that [the ingest guide](../docs/ingest.md#the-upload-metadata) defines. From `site/`:
+
+```sh
+node handoff.js SE0001 path/to/handoff/SE0001
+python -m ingest path/to/handoff/SE0001/upload.json --out path/to/store
+```
+
+The directory receives `upload.json` and the two originals, named by track id. The metadata holds the session, the licence and each track's id, speaker, language, audio path and offset, and nothing else: duration, upload state and contributor identity stay in the site. The command refuses an unknown session, a track that is not stored yet and a session with a withdrawn speaker, and it checks for a withdrawal again after reading both originals.
+
+The three files are prepared in a private directory beside the one you name, `<directory>.partial-…`, and moved into place together. If the handoff fails, that directory is deleted and an earlier handoff at the destination stays as it was. If the command is killed, delete the `.partial-…` directory yourself, because it can hold audio. The destination must be new, empty or an earlier handoff, which a successful run replaces.
+
+The command reads the local databases and bucket that `wrangler dev` uses. For the deployed site, pass a third argument naming a private Wrangler config whose `DATASET` and `AUDIO` bindings are `"remote": true`, and authenticate Wrangler as the operator.
 
 Withdrawal clears the live email or Prolific id, every login session of the account and outstanding links. The private account ID, versioned consent history and code reservation remain for audit. The dataset keeps the exclusion after audio deletion completes. Anyone enrolling again must verify their email, or enter through a new Prolific study link, and create a new profile.
 

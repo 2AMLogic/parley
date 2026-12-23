@@ -10,7 +10,7 @@ import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
 import { signedIn } from "../auth.js";
-import { migrate, migrations } from "./migrations.js";
+import { apply, migrate, migrations } from "./migrations.js";
 
 const origin = "https://parley.example";
 const email = "speaker@example.invalid";
@@ -20,6 +20,9 @@ let platform, env, sent;
 beforeEach(async () => {
   sent = undefined;
   platform = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
+  // Each stub below has to replace a binding the configuration declares.
+  for (const name of ["EMAIL", "LINK_LIMITER", "EMAIL_FROM", "SITE_ORIGIN", "CONTRIBUTOR_SIGNUP"])
+    assert.ok(Object.hasOwn(platform.env, name), name);
   env = {
     ...platform.env,
     EMAIL: {
@@ -36,12 +39,7 @@ beforeEach(async () => {
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
   };
-  for (const [db, name] of [
-    [env.IDENTITY, "identity"],
-    [env.DATASET, "dataset"],
-  ]) {
-    await migrate(db, name);
-  }
+  await migrate(env);
 });
 
 afterEach(async () => {
@@ -90,7 +88,7 @@ test("the identity migration keeps existing email accounts and tells the two acc
   const prolificId = "invented-prolific-id";
   try {
     const files = await migrations("identity");
-    await migrate(identity, "identity", files.slice(0, 1));
+    await apply(identity, "identity", files.slice(0, 1));
     await identity.batch([
       identity.prepare("INSERT INTO accounts(id, email) VALUES ('existing-account', ?)").bind(email),
       identity
@@ -102,7 +100,7 @@ test("the identity migration keeps existing email accounts and tells the two acc
         .bind(email, "a".repeat(64), "b".repeat(64)),
     ]);
 
-    await migrate(identity, "identity", files.slice(1));
+    await apply(identity, "identity", files.slice(1));
 
     assert.deepEqual(await identity.prepare("SELECT * FROM accounts").first(), {
       speaker_number: 1,
@@ -128,7 +126,7 @@ test("the identity migration keeps existing email accounts and tells the two acc
     );
     assert.deepEqual(
       await signedIn(new Request(origin, { headers: { cookie: "__Host-parley=" + token } }), { IDENTITY: identity }),
-      { session_hash: digest, id: "existing-account", code: "S0001" },
+      { session_hash: digest, id: "existing-account", code: "S0001", reviewer: null },
     );
 
     for (const statement of [
@@ -166,6 +164,18 @@ test("the identity migration keeps existing email accounts and tells the two acc
   } finally {
     await fresh.dispose();
   }
+});
+
+test("an active reviewer can sign in with enrollment paused and no speaker profile", async () => {
+  env.CONTRIBUTOR_SIGNUP = "false";
+  await env.IDENTITY.prepare("INSERT INTO reviewers(email) VALUES (?)").bind(email).run();
+  const cookie = await signIn(email);
+  const home = await contributor.fetch(request("/", cookie), env);
+  assert.equal(home.headers.get("Location"), "/review");
+  assert.equal((await contributor.fetch(request("/review", cookie), env)).status, 200);
+  assert.equal(await authorizeRecording(request("/", cookie), env), null);
+  await env.IDENTITY.prepare("UPDATE reviewers SET active=0 WHERE email=?").bind(email).run();
+  assert.equal((await contributor.fetch(request("/review", cookie), env)).status, 403);
 });
 
 test("a contributor can request a sign-in link from the browser form", async () => {

@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 
-from training.mt import quantize, vocabulary
+from training.mt import quantize, ternary, vocabulary
 from training.mt.common import (
     CHECKPOINT_FORMAT,
     PAD,
@@ -310,6 +310,10 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
             raise MtError(f"the {name} checkpoint was trained with a different vocabulary")
         model.load_state_dict(previous["model"])
         run_record["init_from"] = {"run": name, "checkpoint_sha256": sha256_file(init_path)}
+    if model_args["ternary"]:
+        run_record["ternary"] = ternary.run_record(
+            model, model_args["ternary_group_size"], run_record["init_from"]
+        )
 
     optimizer = torch.optim.AdamW(
         model.parameters(),

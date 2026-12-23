@@ -405,7 +405,6 @@ NOT_SPANISH_STREET_NAMES = {
     "va",
     "es",
     "esta",
-    "está",
     "hay",
     "y",
     "o",
@@ -415,12 +414,10 @@ NOT_SPANISH_STREET_NAMES = {
     "para",
     "con",
     "sin",
-    "kilómetros",
     "minutos",
     "manzanas",
     "cuadras",
     "horas",
-    "días",
 }
 
 
@@ -454,17 +451,13 @@ TITLES = {
     "dr",
     "prof",
     "professor",
-    "señor",
     "senor",
-    "señora",
     "senora",
-    "señorita",
     "senorita",
     "sr",
     "sra",
     "srta",
     "don",
-    "doña",
     "dona",
     "dra",
     "doctor",
@@ -503,9 +496,7 @@ NOT_NAMES = {
     "dios",
     "english",
     "spanish",
-    "inglés",
     "ingles",
-    "español",
     "espanol",
     "american",
     "mexican",
@@ -521,7 +512,7 @@ NOT_NAMES = {
     "easter",
     "hanukkah",
     "ramadan",
-} | {name.lower() for names in (*WEEKDAYS.values(), *MONTHS.values()) for name in names}
+} | {_fold(name) for names in (*WEEKDAYS.values(), *MONTHS.values()) for name in names}
 # Pronouns and the words a sentence starts with, with every ending an apostrophe can bring: a
 # capitalised "That's" or "We're" is never a name.
 NOT_NAMES |= {

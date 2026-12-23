@@ -7,10 +7,7 @@ from pathlib import Path
 
 import torch
 import yaml
-from safetensors import safe_open
 from transformers import Wav2Vec2ForCTC
-from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
-from transformers.utils.hub import get_checkpoint_shard_files
 
 from training.asr.config import Config
 from training.asr.vocabulary import Vocabulary
@@ -37,24 +34,6 @@ def save_trained(directory: Path, model: Wav2Vec2ForCTC, vocab: Vocabulary, conf
     vocab.save(directory / VOCAB_FILE)
     text = yaml.safe_dump(config.to_dict(), sort_keys=False, allow_unicode=True)
     (directory / CONFIG_FILE).write_text(text, encoding="utf-8")
-
-
-def weights_match(directory: Path, state: dict[str, torch.Tensor]) -> bool:
-    """Compare the tensors save_pretrained wrote with a training state, one tensor at a time."""
-    files = [directory / SAFE_WEIGHTS_NAME]
-    if not files[0].is_file():
-        files, _ = get_checkpoint_shard_files(directory, directory / SAFE_WEIGHTS_INDEX_NAME)
-    remaining = set(state)
-    for path in files:
-        with safe_open(path, framework="pt") as shard:
-            for name in shard.keys():
-                if name not in remaining:
-                    return False
-                tensor = shard.get_tensor(name)
-                if tensor.dtype != state[name].dtype or not torch.equal(tensor, state[name].cpu()):
-                    return False
-                remaining.remove(name)
-    return not remaining
 
 
 def load_trained(directory: Path, *, device: str | torch.device = "cpu") -> Trained:

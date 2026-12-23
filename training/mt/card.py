@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from training.mt import quantize
+from training.mt import quantize, ternary
 from training.mt.common import MtError, read_json, register_root
 from training.mt.config import Config, load_register_at
 
@@ -141,6 +141,18 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         f"torch {versions.get('torch')}, tokenizers {versions.get('tokenizers')}, "
         f"sacrebleu {versions.get('sacrebleu')}",
     ]
+    if run.get("ternary"):
+        record = run["ternary"]
+        route = (
+            "trained from scratch"
+            if record["init_from"] is None
+            else f"learned by quantization-aware training from run `{record['init_from']['run']}`"
+        )
+        lines.append(
+            f"- **Weights:** ternary (-1, 0 or +1 times a scale) in the "
+            f"{len(record['ternary_tensors'])} attention and feed-forward matrices, "
+            f"{record['scales']}, {route}; {ternary.FULL_PRECISION} stay float32"
+        )
     if run.get("init_from"):
         init = run["init_from"]
         lines.append(
@@ -173,6 +185,8 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         source = register.get(ref)
         if source is not None:
             lines.append(f"- {source.name}: {source.licence_statement}")
+            if source.citation is not None:
+                lines.append(f"  - Citation: {source.citation}")
     lines.append("")
     return "\n".join(lines)
 
@@ -205,6 +219,8 @@ def _precision(metrics: dict[str, Any]) -> str:
     quantization = metrics.get("quantization")
     if not quantization:
         return FLOAT32
+    if quantization["method"] == ternary.METHOD:
+        return ternary.label(quantization["group_size"])
     return quantize.label(quantization["bits"], quantization["group_size"])
 
 

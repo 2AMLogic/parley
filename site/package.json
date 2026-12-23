@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "check:deploy": "node deploy.js check",
+    "deploy": "node deploy.js deploy",
+    "verify": "node deploy.js verify"
   },
   "devDependencies": {
     "ajv": "8.20.0",

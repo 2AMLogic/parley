@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, test } from "node:test";
+import { chromium } from "playwright";
+import { getPlatformProxy } from "wrangler";
+import contributor from "../contributor.js";
+import { importSession } from "../import.js";
+import { withdraw } from "../withdrawal.js";
+import { migrate } from "./migrations.js";
+
+const origin = "https://parley.example";
+const session = "/review/SE0001";
+const segment = session + "/SG0001";
+const key = "tracks/S0001/SE0001/T0001/normalised.flac";
+let platform, env, store, path, reviewer, other, speaker, flac;
+
+async function login(email) {
+  const token = createHash("sha256").update(email).digest("hex");
+  await env.IDENTITY.prepare("INSERT INTO logins(session_hash,email,expires_at) VALUES (?,?,unixepoch()+3600)")
+    .bind(createHash("sha256").update(token).digest("hex"), email)
+    .run();
+  return "__Host-parley=" + token;
+}
+
+function request(path, cookie = reviewer, fields) {
+  return contributor.fetch(
+    new Request(origin + path, {
+      method: fields ? "POST" : "GET",
+      headers: { origin, cookie },
+      body: fields && new URLSearchParams(fields),
+    }),
+    env,
+  );
+}
+
+function fields(version, transcript, translation, action = "save") {
+  return { version, transcript, translation, action, key: crypto.randomUUID() };
+}
+
+async function fixture(id = "SE0001") {
+  const tracks = [
+    { id: "T0001", speaker: "S0001", language: "en" },
+    { id: "T0002", speaker: "S0002", language: "es" },
+  ];
+  for (const t of tracks) {
+    const dir = `audio/${id}/${t.id}`;
+    Object.assign(t, {
+      audio: dir + "/normalised.flac",
+      sample_rate: 16000,
+      channels: 1,
+      codec: "flac",
+      duration: 4,
+    });
+    await mkdir(join(store, dir), { recursive: true });
+    await writeFile(join(store, t.audio), flac);
+  }
+  const segments = tracks.map((t, index) => ({
+    id: "SG000" + (index + 1),
+    track: t.id,
+    speaker: t.speaker,
+    language: t.language,
+    start: 0.25,
+    end: 3.75,
+  }));
+  segments.push({ ...segments[0], id: "SG0003", start: 3.8, end: 4 });
+  const path = join(store, "ingest", id + ".json");
+  await writeFile(path, JSON.stringify({ ingest_version: 1, session: id, tracks, segments }));
+  return path;
+}
+
+beforeEach(async () => {
+  platform = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
+  env = { ...platform.env, SITE_ORIGIN: origin };
+  await migrate(env);
+  for (const code of ["S0001", "S0002", "S0003"]) {
+    await env.DATASET.prepare(
+      "INSERT INTO speakers(code,first_language,region,age_band) VALUES (?,'en','Test','25-34')",
+    )
+      .bind(code)
+      .run();
+  }
+  for (const email of ["first@example.invalid", "second@example.invalid"]) {
+    await env.IDENTITY.prepare("INSERT INTO reviewers(email) VALUES (?)").bind(email).run();
+  }
+  reviewer = await login("first@example.invalid");
+  other = await login("second@example.invalid");
+  await env.IDENTITY.prepare(
+    "INSERT INTO accounts(id,email) VALUES ('synthetic','speaker@example.invalid')",
+  ).run();
+  speaker = await login("speaker@example.invalid");
+  store = await mkdtemp(join(tmpdir(), "parley-review-"));
+  await mkdir(join(store, "ingest"));
+  // Generate four seconds of synthetic samples. No recording is checked in.
+  const pcm = Buffer.alloc(4 * 16000 * 2);
+  for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 11)), i * 2);
+  const generated = join(store, "tone.flac");
+  execFileSync(
+    "flac",
+    [
+      "--silent",
+      "--output-name=" + generated,
+      "--force-raw-format",
+      "--endian=little",
+      "--sign=signed",
+      "--channels=1",
+      "--bps=16",
+      "--sample-rate=16000",
+      "--input-size=" + pcm.length,
+      "-",
+    ],
+    { input: pcm },
+  );
+  flac = await readFile(generated);
+  path = await fixture();
+});
+
+afterEach(async () => {
+  await platform?.dispose();
+  if (store) await rm(store, { recursive: true, force: true });
+});
+
+test("both participants fence import, tasks, streamed FLAC and saves; IDs are scoped to the session", async () => {
+  await env.DATASET.prepare("INSERT INTO sessions VALUES ('SE0001','S0002','S0001')").run();
+  await importSession(env, path);
+  await importSession(env, await fixture("SE0002"));
+  assert.equal((await (await request(session + "/T0001.flac")).arrayBuffer()).byteLength, flac.length);
+  assert.equal(await env.DATASET.prepare("SELECT count(*) FROM review_tasks").first("count(*)"), 6);
+  for (const cookie of ["", speaker, other]) {
+    if (cookie === other)
+      await env.IDENTITY.prepare("UPDATE reviewers SET active=0 WHERE reviewer_number=2").run();
+    for (const url of ["/review", session, segment, session + "/T0001.flac"]) {
+      assert.equal((await request(url, cookie)).status, 403);
+    }
+    assert.equal((await request(segment, cookie, fields(0, "placeholder", ""))).status, 403);
+  }
+  await withdraw(env, "S0001");
+  assert.equal(await env.AUDIO.head(key), null);
+  assert.doesNotMatch(await (await request("/review")).text(), /SE0001/);
+  for (const url of [session, segment, session + "/T0002.flac"])
+    assert.equal((await request(url)).status, 404);
+  assert.equal((await request(segment, reviewer, fields(0, "placeholder", ""))).status, 404);
+  await assert.rejects(importSession(env, path), /withdrawn/);
+});
+
+test("import rejects unknown or mismatched speakers and cleans up a withdrawal during an upload", async () => {
+  await env.DATASET.prepare("DELETE FROM speakers WHERE code='S0002'").run();
+  await assert.rejects(importSession(env, path), /Unknown/);
+  await env.DATASET.prepare(
+    "INSERT INTO speakers(code,first_language,region,age_band) VALUES ('S0002','es','Test','25-34')",
+  ).run();
+  await env.DATASET.prepare("INSERT INTO sessions VALUES ('SE0001','S0001','S0003')").run();
+  await assert.rejects(importSession(env, path), /mismatched/);
+  assert.equal(await env.AUDIO.head(key), null);
+  await env.DATASET.prepare("DELETE FROM sessions").run();
+  const audio = env.AUDIO;
+  env.AUDIO = {
+    delete: (keys) => audio.delete(keys),
+    async put(...args) {
+      await withdraw({ ...env, AUDIO: audio }, "S0002");
+      await audio.put(...args);
+    },
+  };
+  await assert.rejects(importSession(env, path), /withdrew/);
+  assert.equal(await audio.head(key), null);
+  assert.equal((await request(session)).status, 404);
+  // Recover a matching writer that stopped after its R2 put and before its final check.
+  await audio.put(key, flac);
+  await assert.rejects(importSession(env, path), /withdrawn/);
+  assert.equal(await audio.head(key), null);
+});
+
+test("a matching import retry removes late audio after another writer published the session", async () => {
+  await importSession(env, path);
+  assert.equal((await withdraw(env, "S0001")).status, 200);
+  // Seed the storage state left by an interrupted upload to the already published session.
+  await env.AUDIO.put(key, flac);
+  await assert.rejects(importSession(env, path), /withdrawn/);
+  assert.equal(await env.AUDIO.head(key), null);
+  assert.ok(await env.AUDIO.head("tracks/S0002/SE0001/T0002/normalised.flac"));
+});
+
+test("a failed late deletion stays queued until a fresh withdrawal pass drains the speaker prefix", async () => {
+  await importSession(env, path);
+  assert.equal((await withdraw(env, "S0001")).status, 200);
+  const audio = env.AUDIO;
+  const failedDelete = {
+    async delete() {
+      throw Error("temporary storage failure");
+    },
+  };
+  const olderPass = {
+    async list(options) {
+      const page = await audio.list(options);
+      assert.equal(page.objects.length, 0);
+      await audio.put(key, flac);
+      await assert.rejects(importSession({ ...env, AUDIO: failedDelete }, path), /temporary storage failure/);
+      return page;
+    },
+  };
+  assert.equal((await withdraw({ ...env, AUDIO: olderPass }, "S0001")).status, 202);
+  const completion = () =>
+    env.DATASET.prepare("SELECT completed_at FROM withdrawals WHERE code='S0001'").first("completed_at");
+  assert.equal(await completion(), null);
+  assert.ok(await audio.head(key));
+  await contributor.scheduled({}, env);
+  assert.equal(await audio.head(key), null);
+  assert.ok(await completion());
+  assert.ok(await audio.head("tracks/S0002/SE0001/T0002/normalised.flac"));
+});
+
+// The machine-draft writer is allowed to seed only version one.
+function draft() {
+  const text = (value) =>
+    JSON.stringify({
+      text: value,
+      provenance: ["model:parley-test@0.1.0"],
+      review: { status: "unreviewed" },
+    });
+  return env.DATASET.prepare(
+    `INSERT INTO review_versions(session,segment,version,transcript,translation)
+    VALUES ('SE0001','SG0001',1,?,?) ON CONFLICT DO NOTHING`,
+  )
+    .bind(text("placeholder source"), text("placeholder target"))
+    .run();
+}
+
+test("review keeps immutable versions, completion, idempotency and field-level provenance", async () => {
+  await importSession(env, path);
+  await draft();
+  const accepted = fields(1, "placeholder source", "placeholder target", "done");
+  const retry = await Promise.all([
+    request(segment, reviewer, accepted),
+    request(segment, reviewer, accepted),
+  ]);
+  const receipts = await Promise.all(retry.map((r) => r.json()));
+  assert.deepEqual(receipts[0], receipts[1]);
+  assert.equal(receipts[0].version, 2);
+  assert.ok(Math.abs(Date.now() / 1000 - receipts[0].completed_at) < 60);
+  const current = async () => (await request(segment)).json();
+  let saved = await current();
+  assert.deepEqual(saved.transcript.review, { status: "reviewed", by: "R0001" });
+  assert.deepEqual(saved.transcript.provenance, ["model:parley-test@0.1.0"]);
+  assert.equal((await request(segment, other, fields(1, "stale", ""))).status, 409);
+  const edit = async (base, code, source, target, action) => {
+    assert.equal((await request(segment, code, fields(base, source, target, action))).status, 200);
+  };
+  await edit(2, reviewer, "first edit", "placeholder target");
+  saved = await current();
+  assert.equal(saved.translation_stale, 1);
+  assert.equal(saved.completed_at, null);
+  assert.deepEqual(saved.transcript.review, { status: "unreviewed" });
+  await edit(3, other, "second edit", "revised target");
+  await edit(4, reviewer, "third edit", "revised target");
+  await edit(5, reviewer, "third edit", "revised target", "done");
+  await draft();
+  await importSession(env, path);
+  saved = await current();
+  assert.equal(saved.version, 6);
+  assert.equal(saved.translation_stale, 0);
+  assert.deepEqual(saved.transcript.provenance, ["model:parley-test@0.1.0", "human:R0002", "human:R0001"]);
+  assert.deepEqual(saved.translation.review, { status: "unreviewed" });
+  const history = (await env.DATASET.prepare("SELECT * FROM review_versions ORDER BY version").all()).results;
+  assert.equal(history.length, 6);
+  assert.equal(JSON.parse(history[2].transcript).text, "first edit");
+  assert.deepEqual(
+    history.slice(1).map((r) => r.reviewer),
+    ["R0001", "R0001", "R0002", "R0001", "R0001"],
+  );
+  assert.ok(history.every((r) => Math.abs(Date.now() / 1000 - r.saved_at) < 60));
+  assert.ok(!JSON.stringify(history).includes("@example.invalid"));
+  const badOrigin = new Request(origin + segment, {
+    method: "POST",
+    body: new URLSearchParams(accepted),
+    headers: { cookie: reviewer, origin: "https://other.example" },
+  });
+  assert.equal((await contributor.fetch(badOrigin, env)).status, 403);
+  const badType = new Request(origin + segment, {
+    method: "POST",
+    body: "{}",
+    headers: { origin, cookie: reviewer },
+  });
+  assert.equal((await contributor.fetch(badType, env)).status, 415);
+  const changed = JSON.parse(await readFile(path));
+  changed.segments[0].end = 3;
+  await writeFile(path, JSON.stringify(changed));
+  await assert.rejects(importSession(env, path), /Different audio or segments/);
+});
+
+test("an interrupted import stays hidden and concurrent first saves cannot replace each other", async () => {
+  const audio = env.AUDIO;
+  env.AUDIO = {
+    async put(name, ...args) {
+      if (name.includes("T0002")) throw Error("interrupted upload");
+      return audio.put(name, ...args);
+    },
+  };
+  await assert.rejects(importSession(env, path), /interrupted upload/);
+  assert.equal((await request(session)).status, 404);
+  assert.equal((await request(session + "/T0001.flac")).status, 404);
+  env.AUDIO = audio;
+  await importSession(env, path);
+  const results = await Promise.all(
+    [reviewer, other].map((cookie, i) => request(segment, cookie, fields(0, "placeholder " + i, ""))),
+  );
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  assert.equal((await draft()).meta.changes, 0);
+  assert.equal((await (await request(segment)).json()).version, 1);
+});
+
+test("a reviewer completes a bilingual session in Chromium using the segment waveform and shortcuts", async () => {
+  await importSession(env, path);
+  await using browser = await chromium.launch();
+  const page = await browser.newPage();
+  const reads = [];
+  await page.route(origin + "/**", async (route) => {
+    const input = route.request();
+    const url = new URL(input.url());
+    const body = input.postData();
+    const response = await request(url.pathname, reviewer, body ? new URLSearchParams(body) : undefined);
+    if (url.pathname.endsWith(".flac")) reads.push(url.pathname);
+    await route.fulfill({
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: Buffer.from(await response.arrayBuffer()),
+    });
+  });
+  // Observe the real Web Audio start calls while still decoding and playing the generated FLAC.
+  await page.addInitScript(() => {
+    window.plays = [];
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
+      window.plays.push({ offset, duration, rate: this.buffer.sampleRate, time: this.context.currentTime });
+      window.playContext = this.context;
+      return start.call(this, when, offset, duration);
+    };
+  });
+  await page.goto(origin + "/review");
+  await page.getByRole("link", { name: "SE0001" }).click();
+  await page.waitForFunction(
+    () => location.hash === "#SG0001" || !document.querySelector("#segments").disabled,
+  );
+  assert.equal(new URL(page.url()).hash, "#SG0001", await page.locator("#notice").innerText());
+  const source = page.locator("#transcript");
+  const target = page.locator("#translation");
+  await source.focus();
+  await source.press("Alt+p");
+  await page.waitForFunction(
+    () => window.plays.length && window.playContext.currentTime - window.plays[0].time > 0.12,
+  );
+  await source.press("Alt+r");
+  await page.waitForFunction(() => window.plays.length === 2);
+  const [play, replay] = await page.evaluate(() => window.plays);
+  assert.equal(play.rate, 16000);
+  assert.equal(play.offset, 0.25);
+  assert.equal(play.duration, 3.5);
+  assert.equal(replay.offset, play.offset);
+  assert.ok(replay.duration > 0 && replay.duration <= 2);
+  await page.waitForFunction(
+    () => window.playContext.currentTime > window.plays[1].time + window.plays[1].duration + 0.1,
+  );
+  await source.press("Alt+p");
+  await page.waitForFunction(
+    () =>
+      window.plays.length === 3 &&
+      window.playContext.currentTime > window.plays[2].time + window.plays[2].duration + 0.1,
+  );
+  await source.press("Alt+r");
+  await page.waitForFunction(() => window.plays.length === 4);
+  const tail = await page.evaluate(() => window.plays[3]);
+  assert.equal(tail.offset, 1.75);
+  assert.equal(tail.duration, 2);
+  assert.equal(await source.inputValue(), "");
+  assert.equal(await source.getAttribute("lang"), "en");
+  assert.equal(await target.getAttribute("lang"), "es");
+  await source.fill("placeholder one");
+  await target.fill("placeholder two");
+  // A second tab has saved in the meantime. Keep both typed fields for reconciliation.
+  assert.equal((await request(segment, other, fields(0, "concurrent edit", ""))).status, 200);
+  await page.getByRole("button", { name: "Mark done" }).click();
+  await page
+    .locator("#comparison")
+    .getByText(/concurrent edit/)
+    .waitFor();
+  assert.equal(await source.inputValue(), "placeholder one");
+  assert.equal(await target.inputValue(), "placeholder two");
+  await page.getByRole("button", { name: "Use this version as my editing base" }).click();
+  await page.getByRole("button", { name: "Mark done" }).click();
+  await page.getByRole("status").getByText("Saved version 2.").waitFor();
+  await target.press("Alt+n");
+  await page.waitForFunction(() => location.hash === "#SG0002");
+  assert.equal(await source.getAttribute("lang"), "es");
+  assert.equal(await target.getAttribute("lang"), "en");
+  await source.fill("placeholder three");
+  await target.fill("placeholder four");
+  await page.getByRole("button", { name: "Mark done" }).click();
+  await page.getByRole("status").getByText("Saved version 1.").waitFor();
+  await source.press("Alt+n");
+  await page.waitForFunction(() => location.hash === "#SG0003");
+  await page.getByRole("button", { name: "No usable speech" }).click();
+  await page.getByRole("status").getByText("Saved version 1.").waitFor();
+  const silent = await (await request(session + "/SG0003")).json();
+  assert.equal(silent.transcript, null);
+  assert.equal(silent.translation, null);
+  assert.equal(silent.no_speech, 1);
+  assert.ok(silent.completed_at);
+  assert.deepEqual(reads, [session + "/T0001.flac", session + "/T0002.flac"]);
+  await page.getByRole("link", { name: "All sessions" }).click();
+  await page.getByText(/3 of 3 done/).waitFor();
+});

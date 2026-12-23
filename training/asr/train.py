@@ -18,12 +18,11 @@ import numpy as np
 import torch
 import transformers
 import yaml
-from safetensors import SafetensorError
 from torch.utils.data import DataLoader
 
 from training.asr import model as models
 from training.asr.batches import select, training_batches
-from training.asr.checkpoint import CONFIG_FILE, VOCAB_FILE, save_trained, weights_match
+from training.asr.checkpoint import save_trained
 from training.asr.config import Config, load_config
 from training.asr.corpus import SAMPLE_RATE, Utterance, list_stats, read_list
 from training.asr.data import UtteranceDataset, collate
@@ -96,24 +95,6 @@ def starting_weights(config: Config) -> dict:
     }
 
 
-def _checkpoint_records(out: Path, saved: dict) -> dict:
-    """What the checkpoint beside a saved training state records of it, or nothing.
-
-    Its config and vocabulary are evidence only if its model matches the state. A fresh run can
-    replace the checkpoint and stop before it replaces last.pt.
-    """
-    try:
-        directory = out / "checkpoint"
-        init = yaml.safe_load((directory / CONFIG_FILE).read_text(encoding="utf-8"))["init"]
-        records = {
-            "init": {key: init[key] for key in ("mode", "checkpoint", "revision")},
-            "vocab": Vocabulary.load(directory / VOCAB_FILE).symbols,
-        }
-        return records if weights_match(directory, saved["model"]) else {}
-    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError, SafetensorError):
-        return {}
-
-
 def _described(start: dict) -> str:
     if start["mode"] == "scratch":
         return "random weights"
@@ -123,23 +104,20 @@ def _described(start: dict) -> str:
 def resumable_state(out: Path, config: Config, device: torch.device) -> dict | None:
     """The training state in ``out``, if there is one, to continue ``config`` from.
 
-    The state returned names its starting weights and its vocabulary. A state trained from other
-    starting weights is refused: restoring it would continue those weights while the run's files
-    name the ones ``config`` starts from.
+    The state returned names its starting weights and its vocabulary; one that lacks either is
+    refused. So is a state trained from other starting weights: restoring it would continue those
+    weights while the run's files name the ones ``config`` starts from.
     """
     path = out / LAST_FILE
     if not path.is_file():
         return None
     saved = torch.load(path, map_location=device, weights_only=False)
-    if not RECORDS.keys() <= saved.keys():
-        # Older states do not carry their records. The checkpoint saved beside them does.
-        saved = {**_checkpoint_records(out, saved), **saved}
     missing = [what for record, what in RECORDS.items() if record not in saved]
     wanted = starting_weights(config)
     if missing:
         problem = (
-            f"{path} has no record of its {' and '.join(missing)} that can be verified against "
-            f"the saved checkpoint, so --resume cannot confirm that {config.name} continues it"
+            f"{path} has no record of its {' and '.join(missing)}, so --resume cannot confirm "
+            f"that {config.name} continues it"
         )
     elif saved["init"] != wanted:
         problem = (
@@ -267,18 +245,7 @@ def train(
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         step = saved["step"]
-        if "next_batch" in saved:
-            first_epoch, first_batch = saved["epoch"], saved["next_batch"]
-        else:
-            # Older checkpoints always saved the next epoch, even when the cap stopped
-            # mid-epoch. Recover the position from the completed optimizer updates.
-            remaining = step
-            for epoch_steps in steps_by_epoch:
-                if remaining < epoch_steps:
-                    break
-                remaining -= epoch_steps
-                first_epoch += 1
-            first_batch = remaining * settings.grad_accumulation_steps
+        first_epoch, first_batch = saved["epoch"], saved["next_batch"]
         best_dev, last_dev = saved["best_dev"], saved["last_dev"]
         train_seconds, dev_seconds = saved["train_seconds"], saved["dev_seconds"]
         log(f"resumed at step {step}, epoch {first_epoch}, batch {first_batch}")

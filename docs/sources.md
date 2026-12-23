@@ -23,6 +23,7 @@ Each record is keyed by an id that configs and manifests use to name the source.
 | `status` | `accepted`, `rejected` or `pending`. |
 | `accepted_by` | On an accepted source: the operator ruling that accepted it. |
 | `rejected_reason` | On a rejected source: why it was rejected. |
+| `citation` | When the source asks to be cited: the work to cite. Generated translation model cards print it. |
 | `notes` | Anything else a reader should know, such as a condition attached to the ruling. |
 
 ## Statuses

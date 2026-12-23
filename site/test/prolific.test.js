@@ -80,12 +80,7 @@ beforeEach(async () => {
     PROLIFIC_API_TOKEN: prolificToken,
     OPERATOR_TOKEN: operatorToken,
   };
-  for (const [db, name] of [
-    [env.IDENTITY, "identity"],
-    [env.DATASET, "dataset"],
-  ]) {
-    await migrate(db, name);
-  }
+  await migrate(env);
   for (const level of Object.keys(real.console)) {
     console[level] = (...args) => logs.push(args.map(String).join(" "));
   }

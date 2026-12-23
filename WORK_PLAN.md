@@ -7,12 +7,13 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T05:07:57Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T13:37:02Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#83**: Name the AWS profile for GPU training runs *(held: champion merge-risk hold)*
+- **#100**: feat: let Prolific participants enter with a verified study link *(held: champion merge-risk hold)*
+- **#111**: feat: add a sampled second review pass with agreement and work counts *(held: champion critical-file hold)*
 
 ## Very Important
 
@@ -24,8 +25,12 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#6**: Paired recording session in the browser
-- **#24**: Reviewer workspace: segment player, transcript correction and translation
+- **#6**: Paired recording session in the browser *(held)*
+- **#57**: Deploy the contribution site: staging, then production
+- **#58**: Let Prolific participants take part without giving an email address
+- **#59**: Contributor terms, privacy notice and study description from the operator *(held)*
+- **#95**: Complete the contributor recording flow and verify the two-device play-test
+- **#102**: A refused multipart abort blocks a withdrawal's audio deletion
 
 ## Ready
 
@@ -43,31 +48,39 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#25**: Review quality and accounting: second-pass sampling, agreement report, time and task counts
+- **#57**: Deploy the contribution site: staging, then production
+- **#58**: Let Prolific participants take part without giving an email address
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#122**: chore(site): configure parleyproject.org Cloudflare bindings for staging and production
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#83**: Name the AWS profile for GPU training runs *(held: champion merge-risk hold)*
+- **#100**: feat: let Prolific participants enter with a verified study link — closes #58 *(held: champion merge-risk hold)*
+- **#111**: feat: add a sampled second review pass with agreement and work counts — closes #25 *(held: champion critical-file hold)*
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
+- **#8**: Bootstrap speech recognition models (English, Spanish) from accepted sources *(curated)* *(held)*
+- **#12**: Bootstrap English-Spanish translation model *(curated)* *(held)*
 - **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
+- **#25**: Review quality and accounting: second-pass sampling, agreement report, time and task counts *(curated)*
+- **#57**: Deploy the contribution site: staging, then production *(curated)*
+- **#58**: Let Prolific participants take part without giving an email address *(curated)*
 - **#76**: Translation: 8-bit and 4-bit post-training quantization with a shared evaluation *(curated)* *(held)*
+- **#79**: Translation: ternary (1.58-bit) quantization-aware training *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
-- **#70**: Stop resuming speech training states that lack their own records *(hermit)* *(held)*
-- **#89**: Stop reading screening review records from versions 1–4 *(hermit)* *(held)*
+- **#105**: Let the session lock alone guard ingest originals *(hermit)* *(held)*
 
 ## Epics
 
@@ -77,15 +90,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 2 |
 | Very important | 0 |
-| Important | 2 |
+| Important | 6 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 13 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 2 |
-| Architect / Hermit proposals | 2 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 7 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 8 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->

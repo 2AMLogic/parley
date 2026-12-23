@@ -2,10 +2,14 @@ import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import { page } from "./pages.js";
 import { pidFormat } from "./prolific.js";
+import { discardUpload } from "./upload.js";
 
 async function cleanUp(env, code) {
   const queue = env.DATASET;
-  await queue.prepare("UPDATE withdrawals SET attempted_at=unixepoch() WHERE code=?").bind(code).run();
+  const generation = await queue
+    .prepare("UPDATE withdrawals SET attempted_at=unixepoch() WHERE code=? RETURNING cleanup_generation")
+    .bind(code)
+    .first("cleanup_generation");
 
   // The code is reserved for life. Keep the private acceptance history under its opaque account ID.
   const number = Number(code.slice(1));
@@ -19,15 +23,24 @@ async function cleanUp(env, code) {
     env.IDENTITY.prepare("UPDATE accounts SET email=NULL, prolific_pid=NULL WHERE speaker_number=?").bind(number),
   ]);
 
+  // A track still uploading is the speaker's audio as well: end its upload and drop its state.
+  const pending = await queue
+    .prepare("SELECT * FROM tracks WHERE speaker=? AND completed_at IS NULL")
+    .bind(code)
+    .all();
+  for (const row of pending.results) await discardUpload(env, queue, row);
+
   // Each pass drains one bounded page. Restarting at the prefix also covers a partial delete.
   const listed = await env.AUDIO.list({ prefix: "tracks/" + code + "/", limit: 500 });
   if (listed.objects.length) await env.AUDIO.delete(listed.objects.map((object) => object.key));
   if (listed.truncated) return false;
-  await queue
-    .prepare("UPDATE withdrawals SET completed_at=COALESCE(completed_at, unixepoch()) WHERE code=?")
-    .bind(code)
-    .run();
-  return true;
+  // A late upload can requeue this prefix after the list. Only complete the pass we started.
+  const completed = await queue
+    .prepare(`UPDATE withdrawals SET completed_at=COALESCE(completed_at, unixepoch())
+      WHERE code=? AND cleanup_generation=? RETURNING completed_at`)
+    .bind(code, generation)
+    .first();
+  return completed !== null;
 }
 
 async function attempt(env, code) {

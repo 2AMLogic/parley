@@ -10,7 +10,14 @@ import {
   verifyScript,
 } from "./pages.js";
 import { enter } from "./prolific.js";
+import { recorderScript, recorderWorklet } from "./recorder-client.js";
+import { roomClient } from "./room-client.js";
+import { Room, room } from "./room.js";
 import { scheduled, withdraw, withdrawOnBehalf } from "./withdrawal.js";
+import { reviewGet, reviewSave } from "./review.js";
+import { track } from "./upload.js";
+
+export { Room };
 
 function currentTerms(env) {
   const version = env.TERMS_VERSION?.trim();
@@ -131,16 +138,32 @@ async function recordConsent(env, user, form) {
 }
 
 async function get(request, env, path, url) {
-  if (path === "/enter") return enter(request, env, url);
-  if (path === "/verify") return verifyPage();
-  if (path === "/verify.js")
-    return new Response(verifyScript, {
+  const script = (source) =>
+    new Response(source, {
       headers: { "Content-Type": "text/javascript", "X-Content-Type-Options": "nosniff" },
     });
+  if (path === "/enter") return enter(request, env, url);
+  if (path === "/verify") return verifyPage();
+  if (path === "/verify.js") return script(verifyScript);
+  if (path === "/recorder.js") return script(recorderScript);
+  if (path === "/recorder-worklet.js") return script(recorderWorklet);
+  // The time that both recorders of a session measure themselves against.
+  if (path === "/clock") return Response.json({ now: Date.now() }, { headers: { "Cache-Control": "no-store" } });
+  if (path === "/room.js") return script(roomClient);
+  if (path === "/room" || path.startsWith("/room/")) {
+    const [id, ...routes] = path.slice(6).split("/");
+    return room(request, env, id, routes, await authorizeRecording(request, env));
+  }
   const open = env.CONTRIBUTOR_SIGNUP === "true";
-  if (path !== "/" && !(open && path === "/terms")) return page("Page unavailable", "", 404);
+  if (path === "/review" || path.startsWith("/review/")) {
+    return reviewGet(request, env, path, await signedIn(request, env));
+  }
+  if (path !== "/" && path !== "/account" && !(open && path === "/terms")) {
+    return page("Page unavailable", "", 404);
+  }
   const user = await signedIn(request, env);
   if (!user) return signInPage(open);
+  if (path === "/" && user.reviewer) return redirect("/review");
   const profile = await activeProfile(env, user.code);
   if (!profile) {
     if (
@@ -169,6 +192,7 @@ async function post(request, env, path) {
   if (path === "/verify") return verifyLink(request, form, env);
   const user = await signedIn(request, env);
   if (!user) return page("Sign in to continue", '<p><a href="/">Sign in</a></p>', 403);
+  if (path.startsWith("/review/")) return reviewSave(env, path, form, user);
   if (path === "/signup") return signUp(env, user, form);
   if (path === "/consent") return recordConsent(env, user, form);
   if (path === "/withdraw" && user.code) return withdraw(env, user.code);
@@ -179,6 +203,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.origin !== env.SITE_ORIGIN) return page("Unknown site", "", 404);
+    if (url.pathname.startsWith("/track/")) {
+      return track(request, env, url, await authorizeRecording(request, env));
+    }
     if (request.method === "GET") return get(request, env, url.pathname, url);
     if (request.method === "POST") return post(request, env, url.pathname);
     return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });

@@ -23,6 +23,7 @@ def test_load_gates_the_config_and_fills_defaults(tmp_path: Path):
     assert config.sources == ["europarl"]
     assert config.train["label_smoothing"] == 0.1
     assert config.evaluation["test_set"] == "heldout"
+    assert config.model["ternary"] is False and config.model["ternary_group_size"] is None
 
 
 @pytest.mark.parametrize(
@@ -44,6 +45,14 @@ def test_load_gates_the_config_and_fills_defaults(tmp_path: Path):
         ({"seed": -1}, "seed"),
         ({"name": "Bad Name"}, "name"),
         ({"train": "fast"}, "mapping"),
+        ({"model": {"ternary": "yes"}}, "model.ternary must be true or false"),
+        ({"model": {"ternary_group_size": 8}}, "needs model.ternary: true"),
+        ({"model": {"ternary": True, "ternary_group_size": 0}}, "at least 1"),
+        ({"model": {"ternary": True, "ternary_group_size": 24}}, "must divide model.d_model"),
+        (
+            {"model": {"ternary": True, "ternary_group_size": 32, "d_ff": 48}},
+            "must divide model.d_ff",
+        ),
     ],
 )
 def test_bad_configs_are_refused_with_the_reason(tmp_path: Path, overrides, message):
@@ -63,7 +72,13 @@ def test_the_gate_passes_for_every_config_in_the_repository():
     assert result.problems == []
     assert set(REPO.glob("training/*/configs/*.yml")) <= set(result.files)
     checked = [path.name for path in result.files if path.parent == CONFIGS]
-    assert checked == ["baseline-en-es.yml", "baseline-es-en.yml", "smoke-en-es.yml"]
+    assert checked == [
+        "baseline-en-es.yml",
+        "baseline-es-en.yml",
+        "smoke-en-es.yml",
+        "ternary-en-es.yml",
+        "ternary-es-en.yml",
+    ]
 
 
 def test_committed_configs_load_and_name_the_accepted_sources():
