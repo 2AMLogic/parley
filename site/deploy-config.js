@@ -21,16 +21,16 @@ export const bindingTypes = {
   durable_objects: { entries: (config) => config.durable_objects?.bindings ?? [] },
 };
 
-// The other binding types Wrangler defines. A named environment inherits none of them either,
-// and the check has no rule for them, so a config that declares one fails the check.
+// The other binding types a named environment does not inherit. The check has no rule for them,
+// so a config that declares one fails the check.
 export const refusedTypes = [
   "ai", "agent_memory", "ai_search", "ai_search_namespaces", "analytics", "analytics_engine_datasets",
   "artifacts", "browser", "cloudchamber", "connect", "containers", "define", "dispatch_namespaces",
-  "federated_credentials", "flagship", "hyperdrive", "images", "kv_namespaces", "media",
+  "federated_credentials", "flagship", "hyperdrive", "images", "k2", "kv_namespaces", "media",
   "mtls_certificates", "oidc_tokens", "otlp", "pipelines", "queues", "realtimekit", "secrets",
   "secrets_store_secrets", "services", "stream", "streaming_tail_consumers", "tail_consumers",
-  "unsafe", "unsafe_hello_world", "vectorize", "vpc_networks", "vpc_services", "worker_loaders",
-  "workflows",
+  "unsafe", "unsafe_hello_world", "vectorize", "version_metadata", "vpc_networks", "vpc_services",
+  "worker_loaders", "workflows",
 ];
 
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
@@ -129,7 +129,7 @@ export function checkDeployConfigs(configs) {
     const identity = database(site, "IDENTITY");
     const dataset = database(site, "DATASET")?.database_id;
     const exported = database(released, "DATASET")?.database_id;
-    if (identity && identity.database_id === dataset)
+    if (dataset && identity?.database_id === dataset)
       problems.push(`${workers.contributor} ${env}: IDENTITY and DATASET are the same D1 database (${dataset})`);
     if (site && released && dataset !== exported)
       problems.push(
