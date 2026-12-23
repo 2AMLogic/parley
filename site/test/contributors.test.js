@@ -9,6 +9,8 @@ import { chromium } from "playwright";
 import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
+import { signedIn } from "../auth.js";
+import { migrate, migrations } from "./migrations.js";
 
 const origin = "https://parley.example";
 const email = "speaker@example.invalid";
@@ -38,13 +40,7 @@ beforeEach(async () => {
     [env.IDENTITY, "identity"],
     [env.DATASET, "dataset"],
   ]) {
-    const sql = await readFile(new URL("../migrations/" + name + "/0001.sql", import.meta.url), "utf8");
-    await db.batch(
-      sql
-        .split(";")
-        .filter((s) => s.trim())
-        .map((s) => db.prepare(s)),
-    );
+    await migrate(db, name);
   }
 });
 
@@ -82,6 +78,95 @@ async function signIn(address) {
   assert.equal((await verify()).status, 403);
   return cookie.split(";")[0];
 }
+
+test("the identity migration keeps existing email accounts and tells the two account kinds apart", async () => {
+  const fresh = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
+  const identity = fresh.env.IDENTITY;
+  const token = "e".repeat(64);
+  const digest = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const prolificId = "invented-prolific-id";
+  try {
+    const files = await migrations("identity");
+    await migrate(identity, "identity", files.slice(0, 1));
+    await identity.batch([
+      identity.prepare("INSERT INTO accounts(id, email) VALUES ('existing-account', ?)").bind(email),
+      identity
+        .prepare("INSERT INTO logins(session_hash, email, expires_at) VALUES (?, ?, unixepoch()+3600)")
+        .bind(digest, email),
+      identity.prepare("INSERT INTO acceptances(account_id, version) VALUES ('existing-account', 'test-v0')"),
+      identity
+        .prepare("INSERT INTO magic_links(email, token_hash, intent_hash, sent_at) VALUES (?, ?, ?, unixepoch())")
+        .bind(email, "a".repeat(64), "b".repeat(64)),
+    ]);
+
+    await migrate(identity, "identity", files.slice(1));
+
+    assert.deepEqual(await identity.prepare("SELECT * FROM accounts").first(), {
+      speaker_number: 1,
+      id: "existing-account",
+      email,
+      prolific_pid: null,
+    });
+    const login = await identity.prepare("SELECT * FROM logins").first();
+    assert.deepEqual({ ...login, expires_at: "later" }, {
+      session_hash: digest,
+      email,
+      prolific_pid: null,
+      expires_at: "later",
+    });
+    assert.ok(login.expires_at * 1000 > Date.now() + 50 * 60 * 1000);
+    assert.deepEqual(
+      (await identity.prepare("SELECT account_id, version FROM acceptances").all()).results,
+      [{ account_id: "existing-account", version: "test-v0" }],
+    );
+    assert.equal(
+      await identity.prepare("SELECT count(*) n FROM magic_links WHERE email=?").bind(email).first("n"),
+      1,
+    );
+    assert.deepEqual(
+      await signedIn(new Request(origin, { headers: { cookie: "__Host-parley=" + token } }), { IDENTITY: identity }),
+      { session_hash: digest, id: "existing-account", code: "S0001" },
+    );
+
+    for (const statement of [
+      identity
+        .prepare("INSERT INTO accounts(id, email, prolific_pid) VALUES ('both-kinds', ?, ?)")
+        .bind(email, prolificId),
+      identity.prepare(
+        "INSERT INTO accounts(id, prolific_pid) VALUES ('first', ?), ('second', ?)",
+      ).bind(prolificId, prolificId),
+      identity.prepare("INSERT INTO logins(session_hash, expires_at) VALUES (?, unixepoch())").bind("c".repeat(64)),
+      identity
+        .prepare("INSERT INTO logins(session_hash, email, prolific_pid, expires_at) VALUES (?, ?, ?, unixepoch())")
+        .bind("d".repeat(64), email, prolificId),
+    ]) {
+      await assert.rejects(statement.run(), /constraint/);
+    }
+
+    await identity.batch([
+      identity.prepare("INSERT INTO accounts(id, prolific_pid) VALUES ('prolific-account', ?)").bind(prolificId),
+      identity
+        .prepare("INSERT INTO logins(session_hash, prolific_pid, expires_at) VALUES (?, ?, unixepoch()+3600)")
+        .bind("f".repeat(64), prolificId),
+    ]);
+    assert.deepEqual(
+      (
+        await identity.prepare(
+          "SELECT a.speaker_number, a.account_id, l.email, l.prolific_pid FROM login_accounts a JOIN logins l ON l.session_hash=a.session_hash ORDER BY a.speaker_number",
+        ).all()
+      ).results,
+      [
+        { speaker_number: 1, account_id: "existing-account", email, prolific_pid: null },
+        { speaker_number: 2, account_id: "prolific-account", email: null, prolific_pid: prolificId },
+      ],
+    );
+  } finally {
+    await fresh.dispose();
+  }
+});
 
 test("a contributor can request a sign-in link from the browser form", async () => {
   await using server = createServer(async (req, res) => {

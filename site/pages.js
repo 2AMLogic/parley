@@ -14,7 +14,7 @@ export function escapeHtml(value) {
   );
 }
 
-export function page(title, body, status = 200, headers = {}) {
+export function page(title, body, status = 200, headers = {}, { home = true } = {}) {
   return new Response(
     `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -28,7 +28,7 @@ export function page(title, body, status = 200, headers = {}) {
   input,select{display:block;max-width:100%;padding:.4rem .6rem;border:1px solid #718c80;border-radius:.25rem}
   button{border:0;border-radius:.25rem;background:#185748;color:white;padding:.55rem 1rem;cursor:pointer}
   .terms{white-space:pre-wrap;overflow-wrap:anywhere} section{margin-top:2.5rem}
-</style></head><body><header><a href="/">Parley</a></header>
+</style></head><body><header>${home ? '<a href="/">Parley</a>' : "Parley"}</header>
 <main><h1>${title}</h1>${body}</main></body></html>`,
     {
       status,

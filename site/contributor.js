@@ -9,7 +9,8 @@ import {
   verifyPage,
   verifyScript,
 } from "./pages.js";
-import { scheduled, withdraw } from "./withdrawal.js";
+import { enter } from "./prolific.js";
+import { scheduled, withdraw, withdrawOnBehalf } from "./withdrawal.js";
 
 function currentTerms(env) {
   const version = env.TERMS_VERSION?.trim();
@@ -73,15 +74,17 @@ async function signUp(env, user, form) {
     const [, account] = await env.IDENTITY.batch([
       env.IDENTITY.prepare(
         `
-        INSERT INTO accounts(id, email)
-        SELECT ?, email FROM logins WHERE session_hash=? AND expires_at>unixepoch()
-        AND NOT EXISTS (SELECT 1 FROM accounts WHERE email=logins.email)
+        INSERT INTO accounts(id, email, prolific_pid)
+        SELECT ?, l.email, l.prolific_pid FROM logins l
+        WHERE l.session_hash=? AND l.expires_at>unixepoch()
+        AND NOT EXISTS (SELECT 1 FROM login_accounts x WHERE x.session_hash=l.session_hash)
+        ON CONFLICT DO NOTHING
       `,
       ).bind(crypto.randomUUID(), user.session_hash),
       env.IDENTITY.prepare(
         `
-        SELECT printf('S%04d',a.speaker_number) AS code FROM accounts a
-        JOIN logins l ON l.email=a.email WHERE l.session_hash=? AND l.expires_at>unixepoch()
+        SELECT printf('S%04d',x.speaker_number) AS code FROM login_accounts x
+        WHERE x.session_hash=? AND x.expires_at>unixepoch()
       `,
       ).bind(user.session_hash),
     ]);
@@ -127,7 +130,8 @@ async function recordConsent(env, user, form) {
   return redirect("/");
 }
 
-async function get(request, env, path) {
+async function get(request, env, path, url) {
+  if (path === "/enter") return enter(request, env, url);
   if (path === "/verify") return verifyPage();
   if (path === "/verify.js")
     return new Response(verifyScript, {
@@ -152,6 +156,7 @@ async function get(request, env, path) {
 }
 
 async function post(request, env, path) {
+  if (path === "/operator/withdraw") return withdrawOnBehalf(request, env);
   if (request.headers.get("Origin") !== env.SITE_ORIGIN) return page("Request denied", "", 403);
   if (env.CONTRIBUTOR_SIGNUP !== "true" && ["/signup", "/consent"].includes(path)) {
     return page("Sign-up is paused", "", 404);
@@ -174,7 +179,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.origin !== env.SITE_ORIGIN) return page("Unknown site", "", 404);
-    if (request.method === "GET") return get(request, env, url.pathname);
+    if (request.method === "GET") return get(request, env, url.pathname, url);
     if (request.method === "POST") return post(request, env, url.pathname);
     return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
   },
