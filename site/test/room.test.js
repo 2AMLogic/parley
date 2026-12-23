@@ -217,6 +217,33 @@ test("pairing refuses speakers who could never be released together, and uncheck
   assert.equal(production.status, "production");
 });
 
+test("a change in eligibility before the write leaves sessions and rooms untouched", async () => {
+  const a = await speaker("first@example.invalid", "en");
+  const b = await speaker("second@example.invalid", "es");
+  const db = env.DATASET;
+  // A previous session without a room must never receive this pairing's card.
+  await db.prepare("INSERT INTO sessions VALUES ('SE0001', ?, ?)").bind(a.code, b.code).run();
+  for (const change of [
+    "UPDATE speakers SET split='dev' WHERE code=?",
+    "INSERT INTO withdrawals(code) VALUES (?)",
+  ]) {
+    const dataset = {
+      prepare: (sql) => db.prepare(sql),
+      async batch(statements) {
+        await db.prepare(change).bind(b.code).run();
+        return db.batch(statements);
+      },
+    };
+    await assert.rejects(
+      pair({ DATASET: dataset }, { a: a.code, b: b.code, ...pharmacy, allowUnchecked: true }),
+      /eligibility changed/,
+    );
+    assert.equal(await db.prepare("SELECT count(*) FROM sessions").first("count(*)"), 1);
+    assert.equal(await db.prepare("SELECT count(*) FROM rooms").first("count(*)"), 0);
+    await db.prepare("UPDATE speakers SET split='train' WHERE code=?").bind(b.code).run();
+  }
+});
+
 test("the export drops a session whose speakers are in different splits", async () => {
   const a = await speaker("first@example.invalid", "en");
   const b = await speaker("second@example.invalid", "es");
@@ -293,20 +320,24 @@ test("a room admits only its assigned speakers and shows each one role's half", 
     const { iceServers, iceTransportPolicy } = await (await card(a.cookie)).json();
     return { iceServers, iceTransportPolicy };
   };
-  env.ROOM_ICE_SERVERS = JSON.stringify([
-    { urls: "stun:stun.example.com:3478" },
-    { urls: ["turn:turn.example.com:3478"], username: "synthetic", credential: "synthetic" },
-    { urls: 7 },
-  ]);
-  assert.deepEqual(await connection(), {
-    iceServers: [
-      { urls: ["stun:stun.example.com:3478"] },
-      { urls: ["turn:turn.example.com:3478"], username: "synthetic", credential: "synthetic" },
-    ],
-    iceTransportPolicy: "relay",
-  });
-  env.ROOM_ICE_SERVERS = "not JSON";
+  env.ROOM_ICE_SERVERS = "[]";
   assert.deepEqual(await connection(), { iceServers: [], iceTransportPolicy: "all" });
+  const stun = { urls: ["stun:stun.example.com:3478"] };
+  env.ROOM_ICE_SERVERS = JSON.stringify([stun]);
+  assert.deepEqual(await connection(), { iceServers: [stun], iceTransportPolicy: "all" });
+  for (const url of ["turn:turn.example.com", "TURN:turn.example.com", "TuRnS:turn.example.com"]) {
+    const turn = { urls: url, username: "synthetic", credential: "synthetic" };
+    env.ROOM_ICE_SERVERS = JSON.stringify([stun, turn]);
+    assert.deepEqual(await connection(), {
+      iceServers: [stun, { ...turn, urls: [url] }],
+      iceTransportPolicy: "relay",
+    });
+  }
+  const invalidLists = ["not JSON", "null", "{}", '[{"urls":[]}]', JSON.stringify([stun, { urls: 7 }])];
+  for (const invalid of invalidLists) {
+    env.ROOM_ICE_SERVERS = invalid;
+    assert.equal((await card(a.cookie)).status, 503);
+  }
   delete env.ROOM_ICE_SERVERS;
 
   // Nobody else enters: not signed in, not assigned, or no longer eligible.
@@ -340,6 +371,66 @@ test("a room admits only its assigned speakers and shows each one role's half", 
   assert.equal((await page(a.cookie)).status, 403);
 });
 
+async function enter(browser, url, session, who, microphone) {
+  const context = await browser.newContext();
+  // Full Chromium follows each context's own permissions, where the headless shell cannot.
+  if (microphone) await context.grantPermissions(["microphone"], { origin: url });
+  await context.addCookies([
+    {
+      name: "__Host-parley",
+      value: who.value,
+      domain: "127.0.0.1",
+      path: "/",
+      secure: true,
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+  const page = await context.newPage();
+  await page.goto(url + "/room/" + session);
+  return page;
+}
+
+test("failed joins and a closed signalling socket release the microphone", async () => {
+  const a = await speaker("first@example.invalid", "en");
+  const b = await speaker("second@example.invalid", "es");
+  const { session } = await pair(env, { a: a.code, b: b.code, ...pharmacy, allowUnchecked: true });
+  const url = await serve();
+  await using browser = await chromium.launch({
+    channel: "chromium",
+    args: ["--use-fake-device-for-media-stream"],
+  });
+
+  for (const failure of ["http", "network", "socket"]) {
+    const page = await enter(browser, url, session, a, true);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.evaluate(() => {
+      const devices = navigator.mediaDevices;
+      const capture = devices.getUserMedia.bind(devices);
+      devices.getUserMedia = async (constraints) => {
+        const stream = await capture(constraints);
+        window.mic = stream.getAudioTracks()[0];
+        return stream;
+      };
+    });
+    if (failure === "http") await page.route("**/card", (r) => r.fulfill({ status: 503 }));
+    if (failure === "network") await page.route("**/card", (r) => r.abort());
+    if (failure === "socket") await page.routeWebSocket("**/signal", (ws) => ws.close());
+
+    await page.locator("#check").click();
+    await page.locator("#join").waitFor();
+    assert.equal(await page.evaluate(() => window.mic.readyState), "live", failure);
+    await page.locator("#join").click();
+    const closed = page.locator('[data-status="closed"]');
+    await closed.waitFor();
+    assert.match(await closed.innerText(), /Reload this page/);
+    assert.equal(await page.evaluate(() => window.mic.readyState), "ended", failure);
+    assert.deepEqual(errors, [], failure);
+    await page.context().close();
+  }
+});
+
 test(
   "two browsers check their microphones and hear each other in a room",
   { timeout: 120_000 },
@@ -363,25 +454,6 @@ test(
       channel: "chromium",
       args: ["--use-fake-device-for-media-stream"],
     });
-    const enter = async (who, microphone) => {
-      const context = await browser.newContext();
-      // Full Chromium follows each context's own permissions, where the headless shell cannot.
-      if (microphone) await context.grantPermissions(["microphone"], { origin: url });
-      await context.addCookies([
-        {
-          name: "__Host-parley",
-          value: who.value,
-          domain: "127.0.0.1",
-          path: "/",
-          secure: true,
-          httpOnly: true,
-          sameSite: "Lax",
-        },
-      ]);
-      const page = await context.newPage();
-      await page.goto(url + "/room/" + session);
-      return page;
-    };
     const step = (page) =>
       page
         .locator("#room [data-step]")
@@ -389,8 +461,8 @@ test(
     const visible = (page, key) =>
       page.locator(`#room [data-status="${key}"]`).waitFor({ state: "visible" });
 
-    const first = await enter(a, true);
-    const second = await enter(b, false);
+    const first = await enter(browser, url, session, a, true);
+    const second = await enter(browser, url, session, b, false);
     assert.equal(await first.title(), "Your recording room · Parley");
     assert.deepEqual(await step(first), ["idle"]);
 

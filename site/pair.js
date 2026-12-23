@@ -41,7 +41,7 @@ function session(card, { seed, today, allowUnchecked }) {
         `Card ${unchecked[1]} is ${unchecked[2]}: pair contributors with a production card, or pass --allow-unchecked for a staging session`,
       );
     }
-    throw new Error(error.stderr.trim() || error.message);
+    throw new Error(error.stderr?.trim() || error.message);
   }
 }
 
@@ -97,16 +97,21 @@ export async function pair(env, { a, b, card, seed, today, allowUnchecked = fals
       env.DATASET.prepare(
         `
         INSERT INTO sessions(id, speaker_a, speaker_b)
-        VALUES ((SELECT printf('SE%04d', COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1) FROM sessions), ?, ?)
+        SELECT (SELECT printf('SE%04d', COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1) FROM sessions),
+               a.code, b.code
+        FROM speakers a JOIN speakers b ON a.split=b.split
+        WHERE a.code=? AND b.code=? AND a.first_language=? AND b.first_language=?
+          AND NOT EXISTS (SELECT 1 FROM withdrawals WHERE code IN (a.code, b.code))
         RETURNING id
       `,
-      ).bind(a, b),
+      ).bind(a, b, speakers.get(a).first_language, speakers.get(b).first_language),
+      // changes() and last_insert_rowid() refer to the session insert in this batch.
+      // A refused pairing must leave older sessions without rooms untouched.
       env.DATASET.prepare(
         `
         INSERT INTO rooms(session, card, card_version, card_fill, half_a, half_b)
         SELECT s.id, ?, ?, ?, ?, ? FROM sessions s
-        WHERE s.speaker_a=? AND s.speaker_b=? AND NOT EXISTS (SELECT 1 FROM rooms WHERE session=s.id)
-        ORDER BY s.id DESC LIMIT 1
+        WHERE changes()=1 AND s.rowid=last_insert_rowid()
         RETURNING session
       `,
       ).bind(
@@ -115,12 +120,11 @@ export async function pair(env, { a, b, card, seed, today, allowUnchecked = fals
         JSON.stringify(filled.fill),
         JSON.stringify(filled.halves.A),
         JSON.stringify(filled.halves.B),
-        a,
-        b,
       ),
     ])
   ).map((result) => result.results[0]);
-  requireInput(room?.session === registered?.id, "The room could not be registered");
+  requireInput(registered, "Speaker eligibility changed before the session could be registered");
+  requireInput(room?.session === registered.id, "The room could not be registered");
   return {
     session: registered.id,
     a,

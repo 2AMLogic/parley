@@ -86,15 +86,23 @@ export function iceConfig(env) {
   try {
     servers = JSON.parse(env.ROOM_ICE_SERVERS ?? "[]");
   } catch {
-    servers = [];
+    return null;
   }
-  const iceServers = (Array.isArray(servers) ? servers : []).flatMap((server) => {
+  if (!Array.isArray(servers)) return null;
+  const iceServers = [];
+  let relay = false;
+  for (const server of servers) {
     const urls = typeof server?.urls === "string" ? [server.urls] : server?.urls;
-    return Array.isArray(urls) && urls.every((url) => typeof url === "string")
-      ? [{ ...server, urls }]
-      : [];
-  });
-  const relay = iceServers.some((server) => server.urls.some((url) => /^turns?:/.test(url)));
+    if (
+      !Array.isArray(urls) ||
+      !urls.length ||
+      !urls.every((url) => typeof url === "string" && /^(?:stun|turn)s?:\S+$/i.test(url))
+    ) {
+      return null;
+    }
+    iceServers.push({ ...server, urls });
+    if (urls.some((url) => /^turns?:/i.test(url))) relay = true;
+  }
   return { iceServers, iceTransportPolicy: relay ? "relay" : "all" };
 }
 
@@ -134,8 +142,10 @@ export async function room(request, env, id, routes, code) {
     );
   }
   if (route === "card") {
+    const config = iceConfig(env);
+    if (!config) return refuse(503, "Room connection unavailable", "");
     return Response.json(
-      { session: assigned.session, role: assigned.role, card: assigned.card, ...iceConfig(env) },
+      { ...assigned, ...config },
       { headers: { "Cache-Control": "no-store" } },
     );
   }

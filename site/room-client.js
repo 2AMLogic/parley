@@ -56,6 +56,12 @@ export const roomClient = `"use strict";
     element("peer").srcObject = null;
   }
 
+  function endCall() {
+    hangUp();
+    for (const track of stream.getTracks()) track.stop();
+    status("closed");
+  }
+
   function connect() {
     if (peer) return peer;
     peer = new RTCPeerConnection(options);
@@ -123,15 +129,16 @@ export const roomClient = `"use strict";
   async function join() {
     step("call");
     status("waiting");
-    const response = await fetch("/room/" + session + "/card");
-    if (!response.ok) {
-      status("closed");
-      return;
+    try {
+      const response = await fetch("/room/" + session + "/card");
+      if (!response.ok) return endCall();
+      const config = await response.json();
+      options = { iceServers: config.iceServers, iceTransportPolicy: config.iceTransportPolicy };
+      const scheme = location.protocol === "https:" ? "wss://" : "ws://";
+      socket = new WebSocket(scheme + location.host + "/room/" + session + "/signal");
+    } catch {
+      return endCall();
     }
-    const config = await response.json();
-    options = { iceServers: config.iceServers, iceTransportPolicy: config.iceTransportPolicy };
-    const scheme = location.protocol === "https:" ? "wss://" : "ws://";
-    socket = new WebSocket(scheme + location.host + "/room/" + session + "/signal");
     socket.addEventListener("message", (event) => {
       try {
         receive(JSON.parse(event.data));
@@ -139,10 +146,7 @@ export const roomClient = `"use strict";
         // A message that is not JSON, or that cannot be applied, is ignored.
       }
     });
-    socket.addEventListener("close", () => {
-      status("closed");
-      hangUp();
-    });
+    socket.addEventListener("close", endCall);
   }
 
   element("check").addEventListener("click", checkMicrophone);
