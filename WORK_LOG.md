@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-23
 
+- **PR #141**: feat: ask speakers for device and room noise and store them per track
+- **Issue #134** (closed): Collect device class and room noise for each recorded track
 - **PR #133**: feat: reserve test speakers and keep model drafts out of their texts
 - **PR #111**: feat: add a sampled second review pass with agreement and work counts
 - **PR #130**: feat: wire the room page to recording, upload and problem reports
