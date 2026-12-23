@@ -32,9 +32,9 @@ Text outside the sample stays `unreviewed`. The release pipeline leaves unreview
 ### Setting the rate
 
 `SECOND_PASS_RATE` is a variable in `site/wrangler.contributors.jsonc`, in the local configuration and in each
-environment. Write it as text, such as `"0.1"`: a number is refused, because a numeric zero reads as a missing
-variable. The deploy check (`npm run check:deploy`) fails on anything but a value from `"0"` to `"1"`, and the review
-pages answer with an error while the variable is missing or outside that range. The committed value is `"0.1"`; the
+environment. Write it as text, such as `"0.1"`: a number is refused, because every `vars` value must be a string.
+The deploy check (`npm run check:deploy`) fails on anything but a value from `"0"` to `"1"`, and the review pages
+answer with an error while the variable is missing or outside that range. The committed value is `"0.1"`; the
 operator sets the real value. `"0"` selects only test segments and `"1"` selects every finished segment.
 
 ## Agreement report
