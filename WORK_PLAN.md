@@ -7,12 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T21:50:59Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T05:07:57Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#46**: feat: gate contributor recording on eligibility and consent *(held: champion merge-risk hold)*
+- **#83**: Name the AWS profile for GPU training runs *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -24,7 +24,8 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#5**: Contributor sign-up, eligibility and consent records
+- **#6**: Paired recording session in the browser
+- **#24**: Reviewer workspace: segment player, transcript correction and translation
 
 ## Ready
 
@@ -42,33 +43,31 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#5**: Contributor sign-up, eligibility and consent records
-- **#71**: Remove integer mask conversions from ingest clipping and speech detection
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#83**: Name the AWS profile for GPU training runs
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#46**: feat: gate contributor recording on eligibility and consent — closes #5 *(held: champion merge-risk hold)*
-- **#82**: perf: find ingest run edges from boolean mask differences — closes #71
+- **#83**: Name the AWS profile for GPU training runs *(held: champion merge-risk hold)*
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#5**: Contributor sign-up, eligibility and consent records *(curated)*
 - **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
 - **#76**: Translation: 8-bit and 4-bit post-training quantization with a shared evaluation *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
 - **#70**: Stop resuming speech training states that lack their own records *(hermit)* *(held)*
+- **#89**: Stop reading screening review records from versions 1–4 *(hermit)* *(held)*
 
 ## Epics
 
@@ -80,13 +79,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 17 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 3 |
-| Architect / Hermit proposals | 1 |
+| In Progress (`loom:building`) | 0 |
+| Held, no other bucket | 13 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 2 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
