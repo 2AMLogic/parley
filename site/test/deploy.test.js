@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  bindingTypes,
   checkDeployConfigs,
   deployTargets,
   findPlaceholders,
   loadDeployConfigs,
-  refusedTypes,
 } from "../deploy-config.js";
 import { checkDeployment, main } from "../deploy.js";
 
@@ -191,36 +188,21 @@ test("a variable that is present but not a string is reported as that", () => {
   }
 });
 
-test("a binding type the check has no rule for fails it by name", () => {
+test("a field the check has no rule for fails it by name", () => {
   for (const [field, value] of [
     ["kv_namespaces", [{ binding: "CACHE", id: "kv" }]],
+    ["kv_namespaces", []],
     ["k2", [{ binding: "EVENTS", stream: "events" }]],
     ["version_metadata", { binding: "VERSION" }],
+    ["observability", { enabled: true }],
+    ["d1_database", [{ binding: "IDENTITY", database_id: "i1" }]],
   ])
-    for (const where of ["local", "staging", "production"]) {
-      const configs = valid();
-      configs[contributor][where][field] = value;
-      assert.equal(
-        problems(configs),
-        `${contributor} ${where}: the check has no rule for the ${field} binding type`,
-      );
-    }
-});
-
-test("every binding type a named environment does not inherit has a rule or is refused", () => {
-  // Wrangler's own schema says which top-level fields a named environment does not inherit, in
-  // one of two wordings. It says nothing about version_metadata, which is refused by hand.
-  const { properties } = JSON.parse(
-    readFileSync(new URL("../node_modules/wrangler/config-schema.json", import.meta.url)),
-  ).definitions.RawConfig;
-  const notInherited = Object.keys(properties).filter((field) =>
-    /not automatically inherited|specified separately in each named environment/.test(
-      properties[field].description ?? "",
-    ),
-  );
-  for (const field of ["kv_namespaces", "vars", "k2"]) assert.ok(notInherited.includes(field), field);
-  for (const field of notInherited)
-    assert.ok(Object.hasOwn(bindingTypes, field) || refusedTypes.includes(field), field);
+    for (const file of [contributor, exporter])
+      for (const where of ["local", "staging", "production"]) {
+        const configs = valid();
+        configs[file][where][field] = value;
+        assert.equal(problems(configs), `${file} ${where}: the check has no rule for ${field}`);
+      }
 });
 
 test("staging and production never share a database, a bucket or a rate limiter namespace", () => {

@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { experimental_readRawConfig, unstable_readConfig } from "wrangler";
+import { experimental_readRawConfig } from "wrangler";
 
 export const environments = ["staging", "production"];
 
@@ -21,17 +21,11 @@ export const bindingTypes = {
   durable_objects: { entries: (config) => config.durable_objects?.bindings ?? [] },
 };
 
-// The other binding types a named environment does not inherit. The check has no rule for them,
-// so a config that declares one fails the check.
-export const refusedTypes = [
-  "ai", "agent_memory", "ai_search", "ai_search_namespaces", "analytics", "analytics_engine_datasets",
-  "artifacts", "browser", "cloudchamber", "connect", "containers", "define", "dispatch_namespaces",
-  "federated_credentials", "flagship", "hyperdrive", "images", "k2", "kv_namespaces", "media",
-  "mtls_certificates", "oidc_tokens", "otlp", "pipelines", "queues", "realtimekit", "secrets",
-  "secrets_store_secrets", "services", "stream", "streaming_tail_consumers", "tail_consumers",
-  "unsafe", "unsafe_hello_world", "vectorize", "version_metadata", "vpc_networks", "vpc_services",
-  "worker_loaders", "workflows",
+const inheritedFields = [
+  "$schema", "assets", "compatibility_date", "compatibility_flags", "dev", "env", "main",
+  "migrations", "name", "routes", "triggers",
 ];
+const knownFields = new Set([...Object.keys(bindingTypes), ...inheritedFields]);
 
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
 const placeholderHost = (host) => host?.endsWith(".invalid") === true;
@@ -40,27 +34,13 @@ const customDomain = (config) => config.routes?.find((route) => route.custom_dom
 const database = (config, binding) => config?.d1_databases?.find((entry) => entry.binding === binding);
 const bindings = (config, field) => bindingTypes[field].entries?.(config) ?? config[field] ?? [];
 const nameOf = (entry) => entry.name ?? entry.binding;
-// A resolved config lists every binding type, so a type counts as declared only when it holds something.
-const declared = (value) =>
-  Object.values(value ?? {}).some((part) => (part && typeof part === "object" ? Object.keys(part).length : part));
 
 export function loadDeployConfigs() {
   return Object.fromEntries(
     Object.values(workers).map((file) => {
       const config = fileURLToPath(new URL(file, import.meta.url));
       const { rawConfig } = experimental_readRawConfig({ config });
-      return [
-        file,
-        {
-          local: unstable_readConfig({ config }),
-          ...Object.fromEntries(
-            environments.map((env) => [
-              env,
-              rawConfig.env?.[env] && unstable_readConfig({ config, env }),
-            ]),
-          ),
-        },
-      ];
+      return [file, { local: rawConfig, ...rawConfig.env }];
     }),
   );
 }
@@ -74,9 +54,9 @@ export function checkDeployConfigs(configs) {
   for (const [file, configured] of Object.entries(configs)) {
     const blocks = { local: {}, ...configured };
     for (const [where, config] of Object.entries(blocks))
-      for (const field of refusedTypes)
-        if (declared(config?.[field]))
-          problems.push(`${file} ${where}: the check has no rule for the ${field} binding type`);
+      for (const field of Object.keys(config ?? {}))
+        if (!knownFields.has(field))
+          problems.push(`${file} ${where}: the check has no rule for ${field}`);
 
     for (const env of environments) {
       const config = configured[env];
