@@ -29,7 +29,7 @@ REQUIRED_TEXT = ("name", "version", "url", "licence", "licence_statement", "lice
 URL_FIELDS = ("url", "licence_url")
 URL_SCHEMES = ("http://", "https://")
 REQUIRED_FIELDS = REQUIRED_TEXT + ("kind", "licence_read_on", "status")
-OPTIONAL_TEXT = ("accepted_by", "rejected_reason", "notes")
+OPTIONAL_TEXT = ("accepted_by", "rejected_reason", "citation", "notes")
 FIELDS = frozenset(REQUIRED_FIELDS + OPTIONAL_TEXT)
 
 
@@ -57,6 +57,7 @@ class Source:
     status: str
     accepted_by: str | None
     rejected_reason: str | None
+    citation: str | None
     notes: str | None
 
 

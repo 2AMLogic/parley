@@ -1,0 +1,31 @@
+# A synthetic example card with both roles in Spanish, for the same-language tests.
+id: test-hotel-reception
+version: 1
+status: example
+setting: Hotel reception
+details:
+  guest_name: {kind: name, label: {en: Guest name, es: Nombre del huésped}}
+  booking_code: {kind: code, label: {en: Booking code, es: Código de reserva}}
+  nights: {kind: number, min: 1, max: 5, label: {en: Nights, es: Noches}}
+  total: {kind: amount, label: {en: Total, es: Total}}
+roles:
+  A:
+    language: es
+    goal: >-
+      Llegas a la recepción de un hotel con una reserva a nombre de {guest_name}. Confirma el
+      código de reserva, cuántas noches te quedas y cuánto debes pagar.
+    constraints:
+      - Habla solo en español.
+      - Da el código de reserva {booking_code} cuando te lo pidan.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [guest_name, booking_code, nights]
+  B:
+    language: es
+    goal: >-
+      Trabajas en la recepción del hotel. Atiende a {guest_name}, comprueba la reserva y di
+      cuánto debe pagar por {nights} noches.
+    constraints:
+      - Habla solo en español.
+      - Pide el código de reserva antes de dar cualquier información.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [guest_name, nights, total]

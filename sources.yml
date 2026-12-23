@@ -62,10 +62,11 @@ sources:
     accepted_by: >-
       Operator ruling of 2026-12-21, recorded in CLAUDE.md rule 2: accepted on condition that the
       United Nations is credited as the source
+    citation: >-
+      Ziemski, Junczys-Dowmunt and Pouliquen (2016), The United Nations Parallel Corpus, LREC'16.
     notes: >-
       The source grants no licence of its own; it asks only that its disclaimer be respected and that the
-      United Nations be acknowledged. It also asks for a citation: Ziemski, Junczys-Dowmunt and Pouliquen
-      (2016), The United Nations Parallel Corpus, LREC'16.
+      United Nations be acknowledged. It also asks for a citation.
 
   europarl:
     name: Europarl
@@ -80,9 +81,9 @@ sources:
     licence_read_on: 2026-12-22
     status: accepted
     accepted_by: "Operator ruling of 2026-12-21, recorded in CLAUDE.md rule 2"
-    notes: >-
-      The source declares no licence. The paper it asks to have cited is Koehn (2005), Europarl: A Parallel
-      Corpus for Statistical Machine Translation, MT Summit 2005.
+    citation: >-
+      Koehn (2005), Europarl: A Parallel Corpus for Statistical Machine Translation, MT Summit 2005.
+    notes: The source declares no licence.
 
   wav2vec2-base-960h:
     name: Wav2Vec2-Base-960h (facebook/wav2vec2-base-960h)

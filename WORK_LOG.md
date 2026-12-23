@@ -12,6 +12,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-23
 
+- **PR #96**: feat: add staging and production deploy environments for the site
+- **PR #91**: feat: add a private bilingual segment review workspace
+- **PR #83**: Name the AWS profile for GPU training runs
+- **Issue #103** (closed): Track duration that payouts use is self-reported and unbounded
+- **Issue #24** (closed): Reviewer workspace: segment player, transcript correction and translation
 - **PR #46**: feat: gate contributor recording on eligibility and consent
 - **Issue #5** (closed): Contributor sign-up, eligibility and consent records
 

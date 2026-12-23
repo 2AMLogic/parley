@@ -1,4 +1,4 @@
-"""Command line for cue cards: validate them, fill one, show a role's half, build the preview."""
+"""Command line for cue cards: validate them, fill one, show a role's half, prepare a session."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from scenarios.card import CARDS_DIR, ROLES, CardError, load_cards, read_cards
+from scenarios.card import CARDS_DIR, ROLES, CardError, load_card, load_cards, read_cards
 from scenarios.details import fill, record
 from scenarios.preview import DEFAULT_OUT, build
 from scenarios.view import UncheckedCardError, half
@@ -34,11 +34,16 @@ def _seed(value: str | None) -> int:
     return random.SystemRandom().randrange(2**31) if value is None else value
 
 
-def _card(cards: Sequence[dict[str, Any]], card_id: str) -> dict[str, Any]:
+def _card(name: str) -> dict[str, Any]:
+    """The card called ``name``: the id of a committed card, or the path of a card file."""
+    path = Path(name)
+    if path.is_file():
+        return load_card(path)
+    cards = load_cards()
     for card in cards:
-        if card["id"] == card_id:
+        if card["id"] == name:
             return card
-    raise CardError([f"no card with id {card_id!r} among {_count(len(cards), 'card')}"])
+    raise CardError([f"no card with id {name!r} among {_count(len(cards), 'card')}"])
 
 
 def _fill_options(command: argparse.ArgumentParser) -> None:
@@ -61,7 +66,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m scenarios",
         description=(
-            "Check cue cards, fill one with invented details, show a half or build the preview."
+            "Check cue cards, fill one with invented details, show a half, prepare a session "
+            "or build the preview."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -77,17 +83,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     fill_one = commands.add_parser("fill", help="print the invented details of one card as JSON")
-    fill_one.add_argument("card", help="a card id")
+    fill_one.add_argument("card", help="a card id or a card file")
     _fill_options(fill_one)
 
     show = commands.add_parser("half", help="print one role's half of a filled card as JSON")
-    show.add_argument("card", help="a card id")
+    show.add_argument("card", help="a card id or a card file")
     show.add_argument("--role", choices=ROLES, required=True)
     _fill_options(show)
     show.add_argument(
         "--allow-unchecked",
         action="store_true",
         help="show a draft or an example card, which a recorded session never uses",
+    )
+
+    session = commands.add_parser(
+        "session", help="print one fill of a card with both roles' halves, as one JSON document"
+    )
+    session.add_argument("card", help="a card id or a card file")
+    _fill_options(session)
+    session.add_argument(
+        "--allow-unchecked",
+        action="store_true",
+        help="use a draft or an example card, which a recorded session never uses",
     )
 
     preview = commands.add_parser("preview", help="build the static preview of the committed cards")
@@ -105,10 +122,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             cards = read_cards(args.paths or [CARDS_DIR])
             print(f"OK: {_count(len(cards), 'card')} checked against card.schema.json")
         elif args.command == "fill":
-            card = _card(load_cards(), args.card)
+            card = _card(args.card)
             _print(record(fill(card, seed=args.seed, today=args.today)))
         elif args.command == "half":
-            card = _card(load_cards(), args.card)
+            card = _card(args.card)
             _print(
                 half(
                     card,
@@ -116,6 +133,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.role,
                     allow_unchecked=args.allow_unchecked,
                 )
+            )
+        elif args.command == "session":
+            card = _card(args.card)
+            filled = fill(card, seed=args.seed, today=args.today)
+            _print(
+                {
+                    "card": card["id"],
+                    "version": card["version"],
+                    "status": card["status"],
+                    "languages": {role: spec["language"] for role, spec in card["roles"].items()},
+                    "fill": record(filled),
+                    "halves": {
+                        role: half(card, filled, role, allow_unchecked=args.allow_unchecked)
+                        for role in ROLES
+                    },
+                }
             )
         elif args.command == "preview":
             seed = _seed(args.seed)

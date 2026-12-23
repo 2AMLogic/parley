@@ -23,6 +23,7 @@ from training.mt.__main__ import main
 from training.mt.common import CHECKPOINT_FORMAT, MtError, read_json, sha256_file, write_json
 from training.mt.config import Config, load
 from training.mt.model import TinyTransformer
+from training.mt.ternary import TernaryLinear
 from training.mt.translate import Translator
 
 
@@ -48,6 +49,7 @@ def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[
 def architecture_of(model: TinyTransformer) -> dict:
     """The architecture a model was built with, read from its modules rather than its arguments."""
     layer = model.encoder[0]
+    query = layer.self_attention.query
     return {
         "vocab_size": model.embed.num_embeddings,
         "d_model": model.d_model,
@@ -55,6 +57,8 @@ def architecture_of(model: TinyTransformer) -> dict:
         "heads": layer.self_attention.heads,
         "d_ff": layer.feed_forward.layers[0].out_features,
         "dropout": model.dropout.p,
+        "ternary": isinstance(query, TernaryLinear),
+        "ternary_group_size": getattr(query, "group_size", None),
     }
 
 
@@ -89,6 +93,28 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     assert "| tiny-en-es | en → es |" in card.baseline([work])
 
 
+def test_a_model_card_cites_only_the_sources_that_have_a_citation(tmp_path: Path):
+    register = yaml.safe_load(install_register(tmp_path).read_text(encoding="utf-8"))
+    records = register["sources"]
+    records["europarl"].pop("citation", None)
+    (tmp_path / "sources.yml").write_text(yaml.safe_dump(register), encoding="utf-8")
+    work = tmp_path / "cited-en-es"
+    work.mkdir()
+    config = merged(CONFIG, name=work.name, sources=["un-parallel-corpus", "europarl"])
+    config = load(write_config(tmp_path, config))
+    write_json(work / "run.json", {"config": config.raw, "vocabulary_size": 300, "parameters": 1})
+
+    text = card.model_card(work)
+
+    _, attribution = text.split("(CLAUDE.md rule 3).\n")
+    united_nations, europarl = records["un-parallel-corpus"], records["europarl"]
+    assert attribution.splitlines() == [
+        f"- UN Parallel Corpus: {united_nations['licence_statement']}",
+        f"  - Citation: {united_nations['citation']}",
+        f"- Europarl: {europarl['licence_statement']}",
+    ]
+
+
 def test_a_training_step_runs_under_bf16_autocast_on_the_cpu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -107,7 +133,12 @@ def test_a_non_default_architecture_is_rebuilt_from_its_checkpoint(tmp_path: Pat
     _, work = run_pipeline(tmp_path, "wide-en-es", model=settings)
     size = vocabulary.load(work / vocabulary.VOCABULARY_FILE).get_vocab_size()
     state = torch.load(work / "best.pt", weights_only=True)
-    assert state["model_args"] == {"vocab_size": size, **settings}
+    assert state["model_args"] == {
+        "vocab_size": size,
+        **settings,
+        "ternary": False,
+        "ternary_group_size": None,
+    }
     rebuilt, reloaded = train.load_checkpoint(work / "best.pt")
     assert architecture_of(rebuilt) == reloaded["model_args"]
     translator = Translator.from_checkpoint(work / "best.pt", torch.device("cpu"))
@@ -140,7 +171,7 @@ def test_a_checkpoint_from_an_earlier_run_still_loads(tmp_path: Path):
     )
     model, state = train.load_checkpoint(tmp_path / "best.pt")
     assert state["step"] == 7 and state["model_args"] == arguments
-    assert architecture_of(model) == arguments
+    assert architecture_of(model) == {**arguments, "ternary": False, "ternary_group_size": None}
     for name, tensor in trained.state_dict().items():
         assert torch.equal(tensor, state["model"][name])
 
