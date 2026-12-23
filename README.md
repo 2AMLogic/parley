@@ -19,9 +19,12 @@ under an open licence that allows commercial use.
 - **Ingest:** checks each uploaded track, keeps it, writes a mono 16 kHz copy and finds the stretches of speech
   to transcribe. See [`docs/ingest.md`](docs/ingest.md).
 - **Models:** small recognition and translation models trained only on data whose licences allow commercial use.
+  Cards and results for the first translation models are in [`models/mt/`](models/mt/README.md); their weights are
+  not released yet.
 - **Training and evaluation code.** The speech-recognition pipeline is in [`training/asr/`](training/asr/README.md):
   scripts, configs and model cards for an English and a Spanish model, trained only on sources the register
-  accepts. Its first training runs have not been made yet, so it carries no results.
+  accepts. Its first training runs have not been made yet, so it carries no results. The translation pipeline is in
+  [`training/mt/`](training/mt/README.md).
 - **Cue cards:** the role-play scenarios speakers act out, each speaker seeing only their own half. The format,
   the validator and the preview are in [`docs/cue-cards.md`](docs/cue-cards.md).
 - **Personal-data screening:** a text screen for phone numbers, email addresses, street addresses, ID-like numbers

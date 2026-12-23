@@ -77,6 +77,7 @@ class TestWellFormedRegister:
         assert librispeech.status == "accepted"
         assert librispeech.accepted_by == "operator ruling, issue #1 comment"
         assert librispeech.rejected_reason is None
+        assert librispeech.citation is None
         assert librispeech.notes is None
 
         assert sources[REJECTED].rejected_reason == "Non-commercial licence."
@@ -93,6 +94,12 @@ class TestWellFormedRegister:
         loaded = load_register(write_register(tmp_path, dump(data)))
 
         assert loaded.get("x").notes == "Read from the README."
+
+    def test_a_citation_is_kept(self, tmp_path):
+        data = one(citation="Doe (2020), A Corpus, LREC 2020.")
+        loaded = load_register(write_register(tmp_path, dump(data)))
+
+        assert loaded.get("x").citation == "Doe (2020), A Corpus, LREC 2020."
 
     def test_get_answers_none_for_a_source_that_is_not_registered(self, tmp_path):
         assert load_register(write_register(tmp_path)).get("fleurs") is None
@@ -177,6 +184,8 @@ def test_a_malformed_structure_is_reported(data, expected):
         ),
         ({"licence_read_on": "yesterday"}, f"sources.x: {DATE_RULE}"),
         ({"licence_read_on": 20261222}, f"sources.x: {DATE_RULE}"),
+        ({"citation": 2005}, "sources.x: 'citation' must be text, not int"),
+        ({"citation": " "}, "sources.x: 'citation' must not be blank"),
         ({"notes": 7}, "sources.x: 'notes' must be text, not int"),
     ],
 )
@@ -280,6 +289,22 @@ class TestCommittedRegister:
             assert "2026-12-21" in sources[source_id].accepted_by, source_id
         assert "United Nations" in sources["un-parallel-corpus"].accepted_by
         assert sources["un-parallel-corpus"].version == "1.0"
+
+    def test_the_citations_the_sources_ask_for_are_recorded_once(self):
+        sources = load_register(COMMITTED).sources
+
+        assert {s.id: s.citation for s in sources.values() if s.citation is not None} == {
+            "un-parallel-corpus": (
+                "Ziemski, Junczys-Dowmunt and Pouliquen (2016), "
+                "The United Nations Parallel Corpus, LREC'16."
+            ),
+            "europarl": (
+                "Koehn (2005), Europarl: A Parallel Corpus for Statistical Machine Translation, "
+                "MT Summit 2005."
+            ),
+        }
+        assert "Ziemski" not in sources["un-parallel-corpus"].notes
+        assert "Koehn" not in sources["europarl"].notes
 
     def test_outside_model_outputs_are_registered_as_rejected_model_output(self):
         sources = load_register(COMMITTED).sources

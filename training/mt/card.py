@@ -185,6 +185,8 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         source = register.get(ref)
         if source is not None:
             lines.append(f"- {source.name}: {source.licence_statement}")
+            if source.citation is not None:
+                lines.append(f"  - Citation: {source.citation}")
     lines.append("")
     return "\n".join(lines)
 
