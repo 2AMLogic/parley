@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import contributor from "../contributor.js";
 import { handoff } from "../handoff.js";
+import { recorderScript } from "../recorder-client.js";
 import { PART_BYTES } from "../upload.js";
 import {
   enroll,
@@ -731,4 +732,153 @@ test("a handoff that fails leaves no audio behind and keeps an earlier one whole
   assert.deepEqual((await readdir(out)).sort(), ["T0001.wav", "T0002.wav", "upload.json"]);
   assert.deepEqual(new Uint8Array(await readFile(join(out, "T0001.wav"))), mine);
   assert.deepEqual(new Uint8Array(await readFile(join(out, "T0002.wav"))), theirs);
+});
+
+// ---- The browser's upload step: send() in recorder-client.js, against the real routes ----
+
+const { send } = await import("data:text/javascript," + encodeURIComponent(recorderScript));
+
+// What the recorder holds after stop(): the audio, to send and send again, until acknowledge().
+function held(bytes) {
+  const held = {
+    recording: { audio: new Blob([bytes]), duration: 131.138, offset: 0.25, sampleRate: 48000 },
+    acknowledged: 0,
+    stop: async () => held.recording,
+    acknowledge() {
+      if (!held.recording) throw new Error("There is no finished recording to acknowledge");
+      held.recording = null;
+      held.acknowledged++;
+    },
+  };
+  return held;
+}
+
+// The page's fetch, answered by the Worker. `lose` names requests whose answer never arrives,
+// after the Worker has handled them; `cut` names requests that never reach the Worker.
+function browser(env, cookie, { lose = () => false, cut = () => false } = {}) {
+  const seen = [];
+  const fetch = async (path, init = {}) => {
+    seen.push(init.method + " " + path.split("?")[0]);
+    if (cut(seen.length - 1)) throw new TypeError("Failed to fetch");
+    const response = await contributor.fetch(request(path, cookie, init), env);
+    if (lose(seen.length - 1)) throw new TypeError("Failed to fetch");
+    return response;
+  };
+  return { fetch, seen };
+}
+
+const STARTS = (seen) => seen.filter((line) => line === "POST /track/SE0001/start").length;
+
+test("the browser's upload step sends the recording in parts and lets go of it once stored", async (t) => {
+  const { env, real, alice, calls } = await pairing(t);
+  const source = track(2 * PART_BYTES + 1000, 13);
+  const recorder = held(source);
+  const page = browser(env, alice.cookie);
+  const progress = [];
+  const receipt = await send(
+    recorder,
+    { session: SESSION, language: "en", attempt: "attempt-0001" },
+    { fetch: page.fetch, progress: (...state) => progress.push(state) },
+  );
+  assert.equal(receipt.size, source.length);
+  assert.equal(receipt.duration, 131.138);
+  assert.equal(recorder.acknowledged, 1, "storage has the whole track");
+  assert.equal(recorder.recording, null);
+  assert.deepEqual(await storedBytes(real, receipt.audio), source);
+  assert.equal(calls.complete.length, 1);
+  assert.deepEqual(page.seen, [
+    "POST /track/SE0001/start",
+    "PUT /track/SE0001/part",
+    "PUT /track/SE0001/part",
+    "PUT /track/SE0001/part",
+    "POST /track/SE0001/complete",
+  ]);
+  assert.deepEqual(progress, [
+    ["sending", 0],
+    ["sending", PART_BYTES / source.length],
+    ["sending", (2 * PART_BYTES) / source.length],
+    ["sending", 1],
+  ]);
+});
+
+test("after a lost answer and a cut connection the upload resumes and leaves one original", async (t) => {
+  const { env, real, alice, calls } = await pairing(t);
+  const source = track(2 * PART_BYTES + 1000, 14);
+  const recorder = held(source);
+  const sleeps = [];
+  const pause = async (ms) => sleeps.push(ms);
+  // The first part is stored but its answer is lost; the second never arrives; then all is well.
+  const page = browser(env, alice.cookie, {
+    lose: (n) => n === 1,
+    cut: (n) => n === 3,
+  });
+  const progress = [];
+  const receipt = await send(
+    recorder,
+    { session: SESSION, language: "en", attempt: "attempt-0001" },
+    { fetch: page.fetch, progress: (...state) => progress.push(state), pause },
+  );
+  assert.deepEqual(await storedBytes(real, receipt.audio), source);
+  assert.equal(calls.complete.length, 1);
+  assert.equal(STARTS(page.seen), 3, "each try asks for the track's state first");
+  assert.deepEqual(
+    page.seen.filter((line) => line.startsWith("PUT")),
+    Array(4).fill("PUT /track/SE0001/part"),
+    "the stored part is not sent again",
+  );
+  // The state is asked for first on every try, so the share already stored shows at once.
+  assert.deepEqual(
+    progress.map(([state, share]) => state + (share !== undefined ? " " + share.toFixed(3) : "")),
+    [
+      "sending 0.000",
+      "retrying",
+      `sending ${(PART_BYTES / source.length).toFixed(3)}`,
+      "retrying",
+      `sending ${(PART_BYTES / source.length).toFixed(3)}`,
+      `sending ${((2 * PART_BYTES) / source.length).toFixed(3)}`,
+      "sending 1.000",
+    ],
+  );
+  assert.deepEqual(sleeps, [1000, 2000]);
+  assert.deepEqual(
+    (await real.list({ prefix: "tracks/" + alice.code + "/" })).objects.map((object) => object.key),
+    [receipt.audio],
+  );
+  assert.equal(recorder.acknowledged, 1);
+});
+
+test("a lost receipt is recovered by asking for the state, and nothing is completed twice", async (t) => {
+  const { env, real, alice, calls } = await pairing(t);
+  const source = track(1000, 15);
+  const recorder = held(source);
+  const page = browser(env, alice.cookie, { lose: (n) => n === 2 });
+  const receipt = await send(
+    recorder,
+    { session: SESSION, language: "en", attempt: "attempt-0001" },
+    { fetch: page.fetch, pause: async () => {} },
+  );
+  assert.equal(receipt.size, source.length);
+  assert.equal(calls.complete.length, 1);
+  // The completion is not asked for again: the state already carries the receipt.
+  assert.deepEqual(page.seen, [
+    "POST /track/SE0001/start",
+    "PUT /track/SE0001/part",
+    "POST /track/SE0001/complete",
+    "POST /track/SE0001/start",
+  ]);
+  assert.equal(recorder.acknowledged, 1);
+});
+
+test("a refusal that trying again cannot change gives up at once and keeps the recording", async (t) => {
+  const { env, alice } = await pairing(t);
+  const recorder = held(track(1000, 16));
+  const page = browser(env, alice.cookie);
+  env.CONTRIBUTOR_SIGNUP = "false";
+  await assert.rejects(
+    send(recorder, { session: SESSION, language: "en", attempt: "attempt-0001" }, { fetch: page.fetch }),
+    /Recording is unavailable/,
+  );
+  assert.deepEqual(page.seen, ["POST /track/SE0001/start"], "nothing is tried again");
+  assert.equal(recorder.acknowledged, 0);
+  assert.ok(recorder.recording, "the audio stays in the page for a report or another try");
 });

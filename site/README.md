@@ -27,10 +27,10 @@ From `site/` in a separate terminal, use Node 24 and Wrangler's local bindings.
 npm ci
 npx wrangler d1 migrations apply IDENTITY --local --config wrangler.contributors.jsonc
 npx wrangler d1 migrations apply DATASET --local --config wrangler.contributors.jsonc
-npx wrangler dev --local --config wrangler.contributors.jsonc --var CONTRIBUTOR_SIGNUP:true
+npx wrangler dev --local --config wrangler.contributors.jsonc --var CONTRIBUTOR_SIGNUP:true --var REPORT_TO:operator@example.invalid
 ```
 
-Visit `http://localhost:8788` and enter a synthetic email. Wrangler prints the path to the simulated email text. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days.
+Visit `http://localhost:8788` and enter a synthetic email. Wrangler prints the path to the simulated email text, which also receives problem reports. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days.
 
 To run the site's checks, install ingest (`python -m pip install --group ../pyproject.toml:ingest ..`, with pip 25.1 or later), the `flac` command and Chromium (`npx playwright install --with-deps chromium`), then run `npm test`. The tests generate audio in a temporary directory and use local databases, a private test bucket and a simulated email binding. The room test uses full Chromium to set microphone permissions independently for each participant. The Prolific checks call a stand-in for Prolific's API and use invented IDs.
 
@@ -71,16 +71,20 @@ Pairing refuses what could never be released, or should not be recorded:
 - A speaker whose first language is not the language of their role. The primary language subtag is compared, so `es-MX` matches a role that speaks `es`.
 - An `example` or `draft` card. Contributors record with `production` cards only ([who writes the text](../docs/cue-cards.md#who-writes-the-text)). `--allow-unchecked` admits an unchecked card. It is off by default and is for staging and tests only: the first staging session (#95) runs with a placeholder card.
 
-Each contributor opens `/room/<session>` signed in. Entry calls `authorizeRecording`, so a signed-out, ineligible or withdrawn contributor, or one without current consent, cannot enter, and a speaker who is not assigned to the room cannot either. The page and `GET /room/<session>/card` hold that speaker's role and half of the card and nothing of the other role. The browser reads its ICE servers from the same JSON.
+Each contributor opens `/room/<session>` signed in, from the link on their account page. Entry calls `authorizeRecording`, so a signed-out, ineligible or withdrawn contributor, or one without current consent, cannot enter, and a speaker who is not assigned to the room cannot either. The page and `GET /room/<session>/card` hold that speaker's role and half of the card and nothing of the other role. The browser reads its ICE servers from the same JSON. Opening the room starts its session clock: the page carries the zero, a server instant that is stored with the room when a participant first opens it, so it is the same for both and earlier than either recording.
 
-The call is WebRTC between the two browsers ([stack decision](../docs/decisions/0001-stack.md)). `GET /room/<session>/signal` is a WebSocket to the `Room` Durable Object, which relays the signalling between the two browsers; it refuses a request without the site's own `Origin`. `ROOM_ICE_SERVERS` is a JSON list of `RTCIceServer` values, empty by default: local tests need none. Malformed JSON or an invalid server list prevents joining the call. Set the list as a secret when it holds credentials. With a TURN server in the list, the call uses the relay only, so neither contributor's browser learns the other's address and a strict NAT or firewall does not block the call. The list reaches the browsers as it is, so its credentials must stay valid for the session; issuing short-lived TURN credentials on the server is left for #95.
+The call is WebRTC between the two browsers ([stack decision](../docs/decisions/0001-stack.md)). `GET /room/<session>/signal` is a WebSocket to the `Room` Durable Object, which relays the signalling between the two browsers; it refuses a request without the site's own `Origin`. `ROOM_ICE_SERVERS` is a JSON list of `RTCIceServer` values, empty by default: local tests need none. Malformed JSON or an invalid server list prevents joining the call. Set the list as a secret when it holds credentials. With a TURN server in the list, the call uses the relay only, so neither contributor's browser learns the other's address and a strict NAT or firewall does not block the call. The list reaches the browsers as it is, with the same credentials at every join and rejoin, so they must stay valid for the whole session. The site issues no short-lived TURN credentials: set the secret with long-lived credentials and replace it between sessions.
 
 ## Record a microphone
 
-`/recorder.js` is an ES module that records the contributor's own microphone on their device and works out where the track falls on the session clock. `recorderPanel(language)` in `pages.js` is its place on the session screen, in English or Spanish. No page uses them yet: #95 connects them to the room (#92) and the upload (#94).
+`/recorder.js` is an ES module that records the contributor's own microphone on their device, works out where the track falls on the session clock and sends the track to storage. `recorderPanel(language)` in `pages.js` is its place on the session screen, in English or Spanish. The room page uses both: `room-client.js` is served as `/room.js` and imports the recorder, so there is one copy of it. The page's steps are the whole flow.
+
+1. **Check my microphone** opens the microphone with the recorder's `microphone` constraints. That one stream serves the check, the call and the recording.
+1. **Join the call** starts the recorder from the click, the only place a browser may start audio, and then joins the room. From then on the panel shows the recording and the connection, and it stays in view while the cue card scrolls.
+1. **Finish and send your recording** stops the recorder and sends the track with `send()`. The panel shows how much of it storage has, and the page says when the recording is stored. Until then the browser warns before the page is closed.
 
 ```js
-const { Recorder, SessionClock, microphone, showStatus } = await import("/recorder.js");
+const { Recorder, SessionClock, microphone, showStatus, send } = await import("/recorder.js");
 
 const recorder = new Recorder(new SessionClock(zero));
 showStatus(document.querySelector(".recorder"), recorder);
@@ -88,11 +92,11 @@ const stream = await navigator.mediaDevices.getUserMedia({ audio: microphone });
 await recorder.start(stream);      // from a tap or click
 recorder.watch(peerConnection);    // again for each new RTCPeerConnection
 const { audio, duration, offset, sampleRate } = await recorder.stop();
-// Send recorder.recording as often as it takes. Then, once storage has the whole track:
-recorder.acknowledge();
+const receipt = await send(recorder, { session, language, attempt }, { progress });
+// send() called recorder.acknowledge() once storage had the whole track.
 ```
 
-- **`zero` is the start of the session clock**, in server milliseconds (`Date.now()` in the Worker). The server must give both participants the same value, from before either starts recording. Offsets count from it.
+- **`zero` is the start of the session clock**, in server milliseconds (`Date.now()` in the Worker). Both participants must get the same value, from before either starts recording. Offsets count from it. The room page carries it in `data-zero` on `#room`: the room stores it when a participant first opens the page.
 - **Only the stream passed to `start` is recorded.** Give the same stream to the call, so the page opens the microphone once. The call compresses its own copy.
 - **`microphone` turns the browser's voice processing off**, echo cancellation included. A contributor without headphones would record their partner from the loudspeaker.
 - **`audio` is a mono 16-bit PCM WAV `Blob`** at the rate the device captured, about 5.8 MB a minute at 48 kHz. `offset` and `duration` are in seconds, as in [ingest's upload metadata](../docs/ingest.md#the-upload-metadata).
@@ -100,6 +104,20 @@ recorder.acknowledge();
 - **The page needs `connect-src 'self'`** in its Content-Security-Policy, to read `GET /clock`.
 
 The network plays no part in capturing, so a lost connection leaves no gap. If the device itself stops the microphone, as a phone call does, the panel says so and silence takes the place of what was missed, which keeps the rest in time.
+
+### Send a track from the page
+
+`send(recorder, { session, language, attempt }, { progress })` is the browser side of the [track uploads](#track-uploads). The page picks `attempt` once per recording. `progress(state, share)` is called with `"sending"` and the share of the audio that storage holds, and with `"retrying"` after an interruption.
+
+Every try asks for the track's state first, so an upload resumes where storage stopped, and a part whose acknowledgement was lost is not sent again. After any interruption `send()` tries again by itself, with a wait that doubles to 30 seconds: a lost network, a request cut off, storage busy, or an upload that has to be asked for its state again. It stops only at a refusal that trying again cannot change, such as a speaker who may no longer record. It then rejects, the recording stays in the page, and the room offers to try the upload again and to report the problem. When storage has the whole track, `send()` calls `acknowledge()` and resolves to the receipt.
+
+### A room out of reach
+
+The room page never ends a recording because the room is out of reach. When the signalling socket closes, the browser goes offline, or the room's connection details cannot be fetched, the page keeps the microphone open and joins again by itself: at once when the network returns, and otherwise after the same doubling wait. The call is then made again from the start, and both pages show that they are reconnecting. The page asks for a reload only when the recording could not start at all, and then it gives the microphone back.
+
+### Problem reports
+
+A participant can report a problem privately from the room page, in the language of their role. The form goes to `POST /report` with the session reference, the text and a line about what the page showed at the time. The site checks that the signed-in speaker belongs to that session. It does not use `authorizeRecording`, which refuses everyone while sign-up is paused, so a participant can still report after a session. The report goes by email to `REPORT_TO`, the operator's address, and is kept nowhere on the site: it may hold personal details, and the dataset database is one the export Worker can read. The email names the session, the speaker code and role, the time, the browser and the report, and never the contributor's address. `REPORT_LIMITER` allows each speaker five reports a minute. The room page shows the form only when `REPORT_TO` is set.
 
 ### Alignment
 
@@ -151,6 +169,7 @@ Reviewers can find the [English and Spanish guidelines](../docs/transcription-gu
 - Set `OPERATOR_TOKEN` as a secret on the contributor Worker, as a long random value. It authorizes `POST /operator/withdraw` and nothing else.
 - `ENTRY_LIMITER` allows 30 entry checks a minute from one address. Each check spends one request of the Prolific account's API allowance.
 - Supply the operator's plain-text terms in `TERMS_TEXT` and an immutable identifier in `TERMS_VERSION`. Change both together whenever the wording changes. Until both are set, the page shows a placeholder and cannot accept consent. Acceptance records are keyed by private account ID and version and timestamped by D1.
+- Supply the operator's mailbox in `REPORT_TO`, as a secret. A participant's problem report from a room goes there and nowhere else; without it the room page shows no report form.
 - Set `EXPORT_TOKEN` as a secret on the **export Worker**. Give the release job that endpoint credential. Its only data binding is `DATASET`. `GET /export` with `Authorization: Bearer <token>` returns schema-version-1 `speakers` and eligible `sessions` references (`id`, `speaker_a`, `speaker_b`) in one database snapshot. Release assembly must use a fresh export for each release. New speakers initially receive the `train` split. Sessions require both speakers to be eligible and in the same split.
 
 ## Deploy
@@ -162,12 +181,13 @@ Staging and production each have their own identity database, dataset database, 
 1. Create the databases and buckets the configs name: `parley-identity-staging`, `parley-dataset-staging`, `parley-private-tracks-staging`, and the three with `-production`. Use `npx wrangler d1 create <name>` and `npx wrangler r2 bucket create <name>`.
 2. Replace the placeholder database IDs in both configs with the IDs that `d1 create` returns.
 3. Replace every hostname that ends in `.invalid`: the custom domains in `routes`, `SITE_ORIGIN` and `EMAIL_FROM`. Each custom domain must belong to a zone in the Cloudflare account, and `SITE_ORIGIN` must be exactly `https://` followed by the contributor Worker's custom domain, with no trailing slash, port or path.
-4. Set the secrets for each environment. Repeat the three commands with `--env production`.
+4. Set the secrets for each environment. Repeat the four commands with `--env production`.
 
    ```sh
    npx wrangler secret put EXPORT_TOKEN --env staging --config wrangler.export.jsonc
    npx wrangler secret put TERMS_VERSION --env staging --config wrangler.contributors.jsonc
    npx wrangler secret put TERMS_TEXT --env staging --config wrangler.contributors.jsonc
+   npx wrangler secret put REPORT_TO --env staging --config wrangler.contributors.jsonc
    ```
 
    To let [Prolific participants](#prolific-participants) in, also set `PROLIFIC_API_TOKEN` and `OPERATOR_TOKEN` on the contributor Worker in the same way.
@@ -197,7 +217,7 @@ A person starts every production deploy from a terminal. Run `npm run deploy -- 
 Variables and secrets are set in different places, because a deploy deletes variables that are not in the config and never deletes secrets:
 
 - `CONTRIBUTOR_SIGNUP` is a variable in each environment's `vars`. Change it there and deploy again. A value set only in the dashboard is lost at the next deploy.
-- `TERMS_VERSION` and `TERMS_TEXT` are secrets. Their wording stays out of this repository.
+- `TERMS_VERSION`, `TERMS_TEXT` and `REPORT_TO` are secrets. Their wording and the operator's address stay out of this repository.
 
 ### Check after each deploy
 
@@ -243,6 +263,8 @@ The recorder stores each speaker's own microphone track through three routes und
 - **Start** opens the upload. Call it again after any interruption to get the state and resume: `received` bytes are in storage, so continue from that byte of the retained audio, in parts of `part_bytes` bytes. The same `attempt` resumes the open upload. A different one discards it and opens an empty one, and a part or completion of the discarded upload that arrives late gets `409` and changes nothing in the new one. A completed track is only reported.
 - **Part** carries `position`, the byte where the part continues the track. Every part but the last has exactly `part_bytes` bytes. A shorter one ends the track, and the response's `sealed` says so. A part sent again after its acknowledgement was lost stores nothing more and gets the same acknowledgement. A part over `part_bytes` is refused with `413` as soon as the limit is passed, whether or not the request declares its length. A part that leaves a gap, differs in size from the stored part at its position or follows the end is refused with `409` and `received`.
 - **Complete** names the recorded `duration` in seconds and the `offset` of the track's first sample on the session clock. Its receipt identifies the stored original: the key, `size`, `etag` and `uploaded` time that storage reports, the duration and offset, and the site's `completed_at`. Call it again with the same `attempt` after a lost response and it returns the same receipt. It also does so when storage assembled the original before the site could record that.
+
+The room page sends a track through these three routes with `send()` in `recorder-client.js` ([Send a track from the page](#send-a-track-from-the-page)).
 
 ```json
 {

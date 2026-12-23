@@ -10,6 +10,7 @@ import {
   verifyScript,
 } from "./pages.js";
 import { enter } from "./prolific.js";
+import { report } from "./problem.js";
 import { recorderScript, recorderWorklet } from "./recorder-client.js";
 import { roomClient } from "./room-client.js";
 import { Room, room } from "./room.js";
@@ -175,7 +176,19 @@ async function get(request, env, path, url) {
     return open ? profilePage() : page("Sign-up is paused", "", 403);
   }
   if (path === "/terms") return termsPage(currentTerms(env));
-  return accountPage(user.code, open, await eligibleCode(env, user, profile));
+  const eligible = await eligibleCode(env, user, profile);
+  // The rooms are offered only to a speaker who may record; the room refuses everyone else.
+  const rooms = eligible
+    ? await env.DATASET.prepare(
+        `
+        SELECT s.id AS session FROM sessions s JOIN rooms r ON r.session=s.id
+        WHERE ? IN (s.speaker_a, s.speaker_b) ORDER BY s.id
+      `,
+      )
+        .bind(user.code)
+        .all()
+    : { results: [] };
+  return accountPage(user.code, open, eligible, rooms.results);
 }
 
 async function post(request, env, path) {
@@ -196,6 +209,8 @@ async function post(request, env, path) {
   if (path === "/signup") return signUp(env, user, form);
   if (path === "/consent") return recordConsent(env, user, form);
   if (path === "/withdraw" && user.code) return withdraw(env, user.code);
+  // Not among the routes that sign-up pauses: a report is how a participant says what went wrong.
+  if (path === "/report") return report(request, env, form, user);
   return page("Page unavailable", "", 404);
 }
 

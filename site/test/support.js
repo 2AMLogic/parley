@@ -26,9 +26,15 @@ export async function openEnv() {
         return { success: true };
       },
     },
+    REPORT_LIMITER: {
+      async limit() {
+        return { success: true };
+      },
+    },
     EMAIL_FROM: "signin@example.invalid",
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
+    REPORT_TO: "operator@example.invalid",
     ...terms,
   };
   await migrate(env);
