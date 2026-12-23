@@ -1,4 +1,4 @@
-"""Check a Parley dataset against its schemas, and for speaker leakage across its records."""
+"""Check a Parley dataset against its schemas, for speaker leakage and for a sound test set."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ COMMON = "common"
 MANIFEST = "manifest.json"
 SPEAKERS = "speakers"
 SPLITS = ("train", "dev", "test")
+TEXTS = ("transcript", "translation")
 
 
 @dataclass
@@ -199,17 +200,88 @@ def _check_session(
                     f"on track {track_id}"
                 )
 
+    if session["split"] == "test":
+        for index, segment in enumerate(session["segments"]):
+            for kind in TEXTS:
+                at = f"{label}: $.segments[{index}].{kind}"
+                problems.extend(_check_reference(segment[kind], at))
+
     return problems
 
 
-def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
-    """Check the releases whose manifests are given, together, so a speaker cannot change split.
+def _check_reference(text: dict[str, Any], at: str) -> list[str]:
+    """Problems that keep a text of a test session from being a reference.
 
+    A reference is written by people, from scratch, and checked by someone who did not write it.
+    """
+    problems = []
+    model = next((entry for entry in text["provenance"] if entry.startswith("model:")), None)
+    if model is not None:
+        problems.append(
+            f"{at}.provenance: a test text must be produced by people only, not by {model}"
+        )
+    review = text["review"]
+    if review["status"] != "reviewed":
+        problems.append(f"{at}.review.status: a test text must be reviewed before it is released")
+    elif review["by"] == text["provenance"][0].removeprefix("human:"):
+        problems.append(
+            f"{at}.review.by: {review['by']} wrote this test text, so another person must review it"
+        )
+    return problems
+
+
+Frozen = tuple[list[str], dict[str, tuple[str, str]]]
+
+
+def _frozen(session: dict[str, Any]) -> Frozen:
+    """What a release version fixes in a test session: its speakers and the text of each segment."""
+    return (
+        [speaker["code"] for speaker in session["speakers"]],
+        {
+            segment["id"]: (segment["transcript"]["text"], segment["translation"]["text"])
+            for segment in session["segments"]
+        },
+    )
+
+
+def _change(sessions: dict[str, Frozen], other: dict[str, Frozen]) -> str | None:
+    """The first way ``sessions`` and ``other`` differ, or None when these test sessions agree."""
+    added = sorted(sessions.keys() - other.keys())
+    if added:
+        return f"test session {added[0]} is only in this release"
+    gone = sorted(other.keys() - sessions.keys())
+    if gone:
+        return f"test session {gone[0]} is only in the other release"
+    for session_id, (speakers, texts) in sessions.items():
+        other_speakers, other_texts = other[session_id]
+        if speakers != other_speakers:
+            return (
+                f"test session {session_id} is between {' and '.join(speakers)} here and "
+                f"between {' and '.join(other_speakers)} in the other release"
+            )
+        for segment, (transcript, translation) in texts.items():
+            if segment not in other_texts:
+                return f"segment {session_id}/{segment} is only in this release"
+            if transcript != other_texts[segment][0]:
+                return f"the transcript of {session_id}/{segment} differs"
+            if translation != other_texts[segment][1]:
+                return f"the translation of {session_id}/{segment} differs"
+        missing = sorted(other_texts.keys() - texts.keys())
+        if missing:
+            return f"segment {session_id}/{missing[0]} is only in the other release"
+    return None
+
+
+def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
+    """Check the releases whose manifests are given, together.
+
+    A speaker cannot change split between them, and a release name and version keeps one test set.
     Each manifest is read with the speaker and session records beside it. A record that fails its
     schema is reported and takes no further part.
     """
     result = DatasetResult()
     assigned: dict[str, tuple[str, str]] = {}
+    test_sets: dict[tuple[str, str], tuple[str, dict[str, Frozen]]] = {}
 
     def assign(code: str, split: str, where: str) -> None:
         if code in assigned and assigned[code][0] != split:
@@ -234,6 +306,7 @@ def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
             continue
 
         recorded: set[str] = set()
+        test_set: dict[str, Frozen] = {}
         for path in sorted((manifest.parent / SPEAKERS).glob("*.json")):
             record, problem = _read(path)
             if problem is not None:
@@ -290,6 +363,19 @@ def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
                     f"{at}.provenance: {item['provenance']!r} is not the provenance of "
                     f"session {session['id']}"
                 )
+            if session["split"] == "test":
+                test_set[session["id"]] = _frozen(session)
+
+        release = (document["name"], document["version"])
+        if release not in test_sets:
+            test_sets[release] = (label, test_set)
+            continue
+        other_label, other = test_sets[release]
+        change = _change(test_set, other)
+        if change is not None:
+            result.problems.append(
+                f"{label}: $.items: the test set differs from {other_label}: {change}"
+            )
 
     return result
 
@@ -308,8 +394,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m schema.check",
         description=(
-            "Check a Parley dataset against its schemas and for speaker leakage. Without --kind, "
-            f"each PATH is a release directory that holds {MANIFEST}, or a manifest file."
+            "Check a Parley dataset against its schemas, for speaker leakage and for a sound "
+            f"test set. Without --kind, each PATH is a release directory that holds {MANIFEST}, "
+            "or a manifest file."
         ),
     )
     parser.add_argument(

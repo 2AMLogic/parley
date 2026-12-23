@@ -27,12 +27,12 @@ const inheritedFields = [
 ];
 const knownFields = new Set([...Object.keys(bindingTypes), ...inheritedFields]);
 
-const isSecondPassRate = (rate) =>
-  typeof rate === "string" &&
-  rate.trim() !== "" &&
-  Number.isFinite(Number(rate)) &&
-  Number(rate) >= 0 &&
-  Number(rate) <= 1;
+const isShare = (share) =>
+  typeof share === "string" &&
+  share.trim() !== "" &&
+  Number.isFinite(Number(share)) &&
+  Number(share) >= 0 &&
+  Number(share) <= 1;
 
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
 const placeholderHost = (host) => host?.endsWith(".invalid") === true;
@@ -41,6 +41,7 @@ const customDomain = (config) => config.routes?.find((route) => route.custom_dom
 const database = (config, binding) => config?.d1_databases?.find((entry) => entry.binding === binding);
 const bindings = (config, field) => bindingTypes[field].entries?.(config) ?? config[field] ?? [];
 const nameOf = (entry) => entry.name ?? entry.binding;
+const shares = ["SECOND_PASS_RATE", "TEST_SHARE"];
 
 export function loadDeployConfigs() {
   return Object.fromEntries(
@@ -87,12 +88,15 @@ export function checkDeployConfigs(configs) {
         if (typeof value !== "string")
           problems.push(`${file} ${env}: ${name} in vars is ${JSON.stringify(value)}, not a string`);
         else if (!value) problems.push(`${file} ${env}: ${name} in vars is empty`);
-      // The review site refuses anything but a number from 0 to 1.
-      const rate = config.vars?.SECOND_PASS_RATE;
-      if (file === workers.contributor && rate !== undefined && !isSecondPassRate(rate))
-        problems.push(
-          `${file} ${env}: SECOND_PASS_RATE is ${JSON.stringify(rate)} but must be text from "0" to "1"`,
-        );
+      // The review site and sign-up refuse anything but a number from 0 to 1.
+      if (file === workers.contributor)
+        for (const name of shares) {
+          const share = config.vars?.[name];
+          if (share !== undefined && !isShare(share))
+            problems.push(
+              `${file} ${env}: ${name} is ${JSON.stringify(share)} but must be text from "0" to "1"`,
+            );
+        }
       const domain = customDomain(config);
       if (!domain) problems.push(`${file} ${env} has no custom domain route`);
       else if (URL.parse("https://" + domain)?.hostname !== domain)

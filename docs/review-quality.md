@@ -26,6 +26,9 @@ sees the first text and corrects it.
   second reviewer, whether or not that pass changed them: two people have then worked on each text. A correction adds
   the second reviewer to the text's provenance after the first reviewer's entry. See
   [`dataset-format.md`](dataset-format.md).
+- **Test segments.** A segment whose speaker is in the `test` split gets no model draft. Until a person has saved it,
+  the workspace returns both texts empty, and the first save does not inherit a stored draft. Its texts are references,
+  written from scratch and checked in the second pass. See [the test set](test-set.md).
 
 Text outside the sample stays `unreviewed`. The release pipeline leaves unreviewed segments out of a release.
 

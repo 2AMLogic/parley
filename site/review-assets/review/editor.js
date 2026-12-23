@@ -109,6 +109,9 @@ function show(record) {
       : record.pass === 2
         ? "Second pass in progress"
         : "In progress";
+  const testSegment =
+    "Test segment: no draft is shown. Write the transcript from the recording and the translation " +
+    "from your own transcript. ";
   el("state").textContent = record.closed
     ? "A second reviewer has taken this segment. Its first pass is closed."
     : record.translation_stale
@@ -116,7 +119,7 @@ function show(record) {
       : record.next_pass === 2
         ? "Second pass: check the first reviewer's texts against the audio and change only what is wrong. " +
           status
-        : status;
+        : (record.test ? testSegment : "") + status;
   const second = record.next_pass === 2 && record.second_completed_at === null;
   select.selectedOptions[0].textContent =
     record.segment + (record.completed_at ? " · Done" : "") + (second ? " · Second pass" : "");

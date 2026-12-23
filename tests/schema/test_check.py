@@ -17,6 +17,7 @@ from tests.schema.support import (
     label,
     read,
     release,
+    without,
     write,
 )
 
@@ -48,8 +49,76 @@ def apply(root, changes):
         write(root, relative, changed(read(EXAMPLE / relative), *mutations))
 
 
+def edit(root, relative, *mutations):
+    """Write the record at ``relative`` under ``root`` with the ``(path, value)`` pairs in it."""
+    write(root, relative, changed(read(root / relative), *mutations))
+
+
 def places(root):
     return {"session": label(root / SESSION), "manifest": label(root / MANIFEST)}
+
+
+REFERENCE = {"status": "reviewed", "by": "R0008"}
+
+
+def in_test_split(root):
+    """The example as a release in the test split, its texts fit to be references."""
+    release(root)
+    apply(
+        root,
+        [
+            (S0001, (("split",), "test")),
+            (S0002, (("split",), "test")),
+            (
+                SESSION,
+                (("split",), "test"),
+                (("speakers", 0, "split"), "test"),
+                (("speakers", 1, "split"), "test"),
+                ((*SEGMENT, "transcript", "provenance"), ["human:R0007"]),
+                ((*SEGMENT, "transcript", "review"), REFERENCE),
+                ((*SEGMENT, "translation", "review"), REFERENCE),
+            ),
+            (MANIFEST, ((*ITEM, "split"), "test")),
+        ],
+    )
+    return root / MANIFEST
+
+
+def another_test_session(root):
+    """Add a second test session, SE0002, between two further speakers, to the release."""
+    for before, after in (("S0001", "S0003"), ("S0002", "S0004")):
+        shutil.copy(root / f"speakers/{before}.json", root / f"speakers/{after}.json")
+        edit(
+            root,
+            f"speakers/{after}.json",
+            (("code",), after),
+            (("provenance",), [f"human:{after}"]),
+        )
+    shutil.copy(root / SESSION, root / "sessions/SE0002.json")
+    edit(
+        root,
+        "sessions/SE0002.json",
+        (("id",), "SE0002"),
+        (("speakers", 0, "code"), "S0003"),
+        (("speakers", 1, "code"), "S0004"),
+        (("tracks", 0, "speaker"), "S0003"),
+        (("tracks", 0, "provenance"), ["human:S0003"]),
+        (("tracks", 0, "audio"), "audio/SE0002/T0001.flac"),
+        (("tracks", 1, "speaker"), "S0004"),
+        (("tracks", 1, "provenance"), ["human:S0004"]),
+        (("tracks", 1, "audio"), "audio/SE0002/T0002.wav"),
+        (("segments", 0, "speaker"), "S0003"),
+        (("segments", 1, "speaker"), "S0004"),
+        (("provenance",), ["human:S0003", "human:S0004"]),
+    )
+    item = read(root / MANIFEST)["items"][0]
+    added = {
+        **item,
+        "id": "SE0002",
+        "path": "sessions/SE0002.json",
+        "provenance": ["human:S0003", "human:S0004"],
+    }
+    edit(root, MANIFEST, (("items",), [item, added]))
 
 
 class TestExampleRelease:
@@ -112,6 +181,238 @@ class TestSpeakerInTwoSplits:
         ]
 
 
+class TestReferences:
+    """A text of a test session is a reference: a person wrote it and another checked it."""
+
+    def test_a_test_release_written_and_checked_by_people_passes(self, tmp_path):
+        result = check_manifests([in_test_split(tmp_path / "release")])
+
+        assert result.problems == []
+        assert (result.manifests, result.sessions, result.speakers) == (1, 1, 2)
+
+    def test_the_rules_apply_to_test_sessions_only(self):
+        assert check_manifests([EXAMPLE / MANIFEST]).problems == []
+
+    def test_a_correction_by_the_second_reviewer_is_still_reviewed_by_another_person(
+        self, tmp_path
+    ):
+        root = tmp_path / "release"
+        in_test_split(root)
+        edit(
+            root,
+            SESSION,
+            (("segments", 1, "transcript", "provenance"), ["human:R0008", "human:R0009"]),
+        )
+
+        assert check_manifests([root / MANIFEST]).problems == []
+
+    @pytest.mark.parametrize(
+        ("change", "expected"),
+        [
+            pytest.param(
+                (
+                    ("segments", 1, "transcript", "provenance"),
+                    ["model:parley-asr@0.1.0", "human:R0008"],
+                ),
+                "{session}: $.segments[1].transcript.provenance: a test text must be produced by "
+                "people only, not by model:parley-asr@0.1.0",
+                id="a-transcript-corrected-from-a-model-draft",
+            ),
+            pytest.param(
+                (("segments", 0, "translation", "provenance"), ["model:parley-mt@0.1.0"]),
+                "{session}: $.segments[0].translation.provenance: a test text must be produced by "
+                "people only, not by model:parley-mt@0.1.0",
+                id="a-translation-drafted-by-a-model",
+            ),
+            pytest.param(
+                (("segments", 1, "translation", "review"), {"status": "unreviewed"}),
+                "{session}: $.segments[1].translation.review.status: a test text must be reviewed "
+                "before it is released",
+                id="an-unreviewed-translation",
+            ),
+            pytest.param(
+                (("segments", 1, "transcript", "review"), {"status": "reviewed", "by": "R0008"}),
+                "{session}: $.segments[1].transcript.review.by: R0008 wrote this test text, so "
+                "another person must review it",
+                id="a-transcript-reviewed-by-its-author",
+            ),
+        ],
+    )
+    def test_it_is_reported_once(self, tmp_path, change, expected):
+        root = tmp_path / "release"
+        in_test_split(root)
+        edit(root, SESSION, change)
+
+        assert check_manifests([root / MANIFEST]).problems == [expected.format(**places(root))]
+
+    def test_each_broken_rule_is_reported(self, tmp_path):
+        root = tmp_path / "release"
+        in_test_split(root)
+        edit(
+            root,
+            SESSION,
+            (
+                ("segments", 0, "transcript", "provenance"),
+                ["model:parley-asr@0.1.0", "human:R0007"],
+            ),
+            (("segments", 0, "transcript", "review"), {"status": "unreviewed"}),
+        )
+
+        assert check_manifests([root / MANIFEST]).problems == [
+            f"{label(root / SESSION)}: $.segments[0].transcript.provenance: a test text must be "
+            "produced by people only, not by model:parley-asr@0.1.0",
+            f"{label(root / SESSION)}: $.segments[0].transcript.review.status: a test text must be "
+            "reviewed before it is released",
+        ]
+
+    def test_a_text_without_provenance_is_reported_and_takes_no_further_part(self, tmp_path):
+        root = tmp_path / "release"
+        in_test_split(root)
+        write(
+            root,
+            SESSION,
+            without(read(root / SESSION), ("segments", 1, "translation"), "provenance"),
+        )
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / SESSION)}: $.segments[1].translation: ")
+
+
+class TestFrozenTestSet:
+    """A release version names one test set. Under the same name and version it cannot change."""
+
+    def two(self, tmp_path):
+        first, second = tmp_path / "first", tmp_path / "second"
+        in_test_split(first)
+        in_test_split(second)
+        return first, second
+
+    def differs(self, changed_, first, change):
+        return (
+            f"{label(changed_ / MANIFEST)}: $.items: the test set differs from "
+            f"{label(first / MANIFEST)}: {change}"
+        )
+
+    def test_the_same_test_set_under_the_same_name_and_version_passes(self, tmp_path):
+        first, second = self.two(tmp_path)
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == []
+
+    @pytest.mark.parametrize(
+        ("change", "expected"),
+        [
+            pytest.param(
+                (("segments", 1, "translation", "text"), "ANOTHER-PLACEHOLDER"),
+                "the translation of SE0001/SG0002 differs",
+                id="a-test-translation-changed",
+            ),
+            pytest.param(
+                (("segments", 0, "transcript", "text"), "ANOTHER-PLACEHOLDER"),
+                "the transcript of SE0001/SG0001 differs",
+                id="a-test-transcript-changed",
+            ),
+        ],
+    )
+    def test_a_changed_test_text_is_reported(self, tmp_path, change, expected):
+        first, second = self.two(tmp_path)
+        edit(second, SESSION, change)
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == [
+            self.differs(second, first, expected)
+        ]
+
+    def test_a_test_session_that_comes_or_goes_is_reported(self, tmp_path):
+        first, second = self.two(tmp_path)
+        another_test_session(second)
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == [
+            self.differs(second, first, "test session SE0002 is only in this release")
+        ]
+        assert check_manifests([second / MANIFEST, first / MANIFEST]).problems == [
+            self.differs(first, second, "test session SE0002 is only in the other release")
+        ]
+
+    @pytest.mark.parametrize(
+        ("change", "expected"),
+        [
+            pytest.param(
+                lambda segments: segments[:1],
+                "segment SE0001/SG0002 is only in the other release",
+                id="a-segment-gone",
+            ),
+            pytest.param(
+                lambda segments: [
+                    *segments,
+                    {**segments[1], "id": "SG0003", "start": 4.5, "end": 5.0},
+                ],
+                "segment SE0001/SG0003 is only in this release",
+                id="a-segment-added",
+            ),
+        ],
+    )
+    def test_a_segment_that_comes_or_goes_is_reported(self, tmp_path, change, expected):
+        first, second = self.two(tmp_path)
+        edit(second, SESSION, (("segments",), change(read(second / SESSION)["segments"])))
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == [
+            self.differs(second, first, expected)
+        ]
+
+    def test_another_speaker_in_a_test_session_is_reported(self, tmp_path):
+        first, second = self.two(tmp_path)
+        shutil.copy(second / S0002, second / "speakers/S0003.json")
+        (second / S0002).unlink()
+        edit(
+            second,
+            "speakers/S0003.json",
+            (("code",), "S0003"),
+            (("provenance",), ["human:S0003"]),
+        )
+        edit(
+            second,
+            SESSION,
+            (("speakers", 1, "code"), "S0003"),
+            (("tracks", 1, "speaker"), "S0003"),
+            (("tracks", 1, "provenance"), ["human:S0003"]),
+            (("segments", 1, "speaker"), "S0003"),
+            (("provenance",), ["human:S0001", "human:S0003"]),
+        )
+        edit(second, MANIFEST, ((*ITEM, "provenance"), ["human:S0001", "human:S0003"]))
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == [
+            self.differs(
+                second,
+                first,
+                "test session SE0001 is between S0001 and S0003 here and between S0001 and S0002 "
+                "in the other release",
+            )
+        ]
+
+    def test_a_new_version_may_change_the_test_set(self, tmp_path):
+        first, second = self.two(tmp_path)
+        edit(second, MANIFEST, (("version",), "0.0.1"))
+        edit(second, SESSION, (("segments", 1, "translation", "text"), "ANOTHER-PLACEHOLDER"))
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == []
+
+    def test_another_release_name_may_hold_another_test_set(self, tmp_path):
+        first, second = self.two(tmp_path)
+        edit(second, MANIFEST, (("name",), "parley-another-fixture"))
+        edit(second, SESSION, (("segments", 1, "translation", "text"), "ANOTHER-PLACEHOLDER"))
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == []
+
+    def test_a_train_session_may_change_under_the_same_version(self, tmp_path):
+        first, second = tmp_path / "first", tmp_path / "second"
+        release(first)
+        release(second)
+        apply(second, [(SESSION, ((*SEGMENT, "transcript", "text"), "ANOTHER-PLACEHOLDER"))])
+
+        assert check_manifests([first / MANIFEST, second / MANIFEST]).problems == []
+
+
 class TestMixedPair:
     """A train speaker paired with a dev speaker would put one of them in both published splits."""
 
@@ -145,6 +446,18 @@ class TestMixedPair:
         assert len(problems) == 1
         assert problems[0].startswith(f"{label(second / 'sessions/SE0002.json')}: $.speakers: ")
         assert self.MIXED in problems[0]
+
+    def test_a_train_speaker_and_a_test_speaker_are_reported(self, tmp_path):
+        root = tmp_path / "release"
+        release(root)
+        edit(root, S0002, (("split",), "test"))
+        edit(root, SESSION, (("speakers", 1, "split"), "test"))
+
+        problems = check_manifests([root / MANIFEST]).problems
+
+        assert len(problems) == 1
+        assert problems[0].startswith(f"{label(root / SESSION)}: $.speakers: ")
+        assert "a 'train' speaker and a 'test' speaker are in one session" in problems[0]
 
 
 class TestSpeakerRecord:
@@ -200,10 +513,10 @@ class TestOneInconsistency:
             ),
             pytest.param(
                 [
-                    (SESSION, (("split",), "test")),
-                    (MANIFEST, ((*ITEM, "split"), "test")),
+                    (SESSION, (("split",), "dev")),
+                    (MANIFEST, ((*ITEM, "split"), "dev")),
                 ],
-                "{session}: $.split: split 'test' is not the speakers' 'train'",
+                "{session}: $.split: split 'dev' is not the speakers' 'train'",
                 id="a-session-sits-in-another-split-than-its-speakers",
             ),
             pytest.param(
