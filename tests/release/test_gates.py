@@ -269,6 +269,24 @@ class TestAudio:
             "audio: audio/SE0001/T0002.wav: 24000 samples per second, but its track says 48000"
         ]
 
+    def test_a_track_whose_record_does_not_say_its_codec_fails_the_release_naming_every_problem(
+        self, tmp_path, capsys
+    ):
+        args, _ = arguments(tmp_path)
+        path = args[1] / SESSION
+        record = read_json(path)
+        del record["tracks"][0]["codec"]
+        write_json(path, record)
+
+        lines = failing(tmp_path, capsys, args)
+
+        staging = staging_of(lines[0])
+        assert lines == [
+            f"schema: {staging}/release/sessions/SE0001.json: $.tracks[0]: 'codec' is a required "
+            "property",
+            "audio: audio/SE0001/T0001.flac: its track does not say codec",
+        ]
+
 
 def track_of(root, track="T0001"):
     return root / "audio" / "SE0001" / f"{track}.flac"
@@ -289,6 +307,26 @@ class TestAudioGate:
         assert audio_problems(root) == [
             "audio/SE0001/T0001.flac: holds WAV audio, but its track says flac"
         ]
+
+    @pytest.mark.parametrize("field", ["codec", "channels"])
+    def test_a_track_whose_record_does_not_say_its_codec_or_its_channels_is_reported(
+        self, tmp_path, field
+    ):
+        root = write_release(tmp_path / "release", [session()])
+        path = root / "sessions" / "SE0001.json"
+        record = read_json(path)
+        del record["tracks"][0][field]
+        write_json(path, record)
+
+        assert audio_problems(root) == [f"audio/SE0001/T0001.flac: its track does not say {field}"]
+
+    @pytest.mark.parametrize("codec", [["flac"], {"name": "flac"}])
+    def test_a_track_whose_codec_is_not_a_string_is_reported(self, tmp_path, codec):
+        root = write_release(tmp_path / "release", [session()])
+        path = root / "sessions" / "SE0001.json"
+        write_json(path, changed(read_json(path), (("tracks", 0, "codec"), codec)))
+
+        assert audio_problems(root) == ["audio/SE0001/T0001.flac: its track does not say codec"]
 
     def test_a_track_within_a_millisecond_of_its_record_passes_and_one_beyond_fails(self, tmp_path):
         root = write_release(tmp_path / "release", [session()])

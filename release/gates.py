@@ -187,18 +187,22 @@ def _track_problems(release: Path, track: dict[str, Any]) -> list[str]:
             )
     except RuntimeError as error:
         return [f"{track['audio']}: cannot be read: {error}"]
-    if container not in CONTAINERS.get(track["codec"], ()):
-        return [f"{track['audio']}: holds {container} audio, but its track says {track['codec']}"]
+    codec = track.get("codec")
+    if not isinstance(codec, str):
+        return [f"{track['audio']}: its track does not say codec"]
+    if container not in CONTAINERS.get(codec, ()):
+        return [f"{track['audio']}: holds {container} audio, but its track says {codec}"]
     problems = []
     if rate != track["sample_rate"]:
         problems.append(
             f"{track['audio']}: {rate} samples per second, but its track says "
             f"{track['sample_rate']}"
         )
-    if channels != track["channels"]:
-        problems.append(
-            f"{track['audio']}: {channels} channels, but its track says {track['channels']}"
-        )
+    said = track.get("channels")
+    if said is None:
+        problems.append(f"{track['audio']}: its track does not say channels")
+    elif channels != said:
+        problems.append(f"{track['audio']}: {channels} channels, but its track says {said}")
     length = frames / rate
     if abs(length - track["duration"]) > MILLISECOND:
         problems.append(
