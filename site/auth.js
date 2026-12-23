@@ -1,29 +1,29 @@
 import { page } from "./pages.js";
 
 const linkSeconds = 15 * 60;
-const sessionSeconds = 7 * 24 * 60 * 60;
-const tokenFormat = /^[a-f0-9]{64}$/;
+export const sessionSeconds = 7 * 24 * 60 * 60;
+export const tokenFormat = /^[a-f0-9]{64}$/;
 
 function hex(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function randomToken() {
+export function randomToken() {
   return hex(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-async function hash(token) {
+export async function hash(token) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return hex(new Uint8Array(bytes));
 }
 
-function cookie(request, name) {
+export function cookie(request, name) {
   const prefix = "__Host-parley" + name + "=";
   const field = (request.headers.get("Cookie") || "").split(";").find((s) => s.trim().startsWith(prefix));
   return field?.trim().slice(prefix.length) || "";
 }
 
-function setCookie(name, value, seconds) {
+export function setCookie(name, value, seconds) {
   return `__Host-parley${name}=${value}; Path=/; Max-Age=${seconds}; HttpOnly; Secure; SameSite=Lax`;
 }
 
@@ -113,9 +113,9 @@ export async function signedIn(request, env) {
   if (!tokenFormat.test(token)) return null;
   return env.IDENTITY.prepare(
     `
-    SELECT l.session_hash, a.id, CASE WHEN a.id IS NOT NULL THEN printf('S%04d',a.speaker_number) END AS code,
+    SELECT l.session_hash, x.account_id AS id, CASE WHEN x.account_id IS NOT NULL THEN printf('S%04d',x.speaker_number) END AS code,
            CASE WHEN r.active=1 THEN printf('R%04d',r.reviewer_number) END AS reviewer
-    FROM logins l LEFT JOIN accounts a ON a.email=l.email
+    FROM logins l LEFT JOIN login_accounts x ON x.session_hash=l.session_hash
     LEFT JOIN reviewers r ON r.email=l.email
     WHERE l.session_hash=? AND l.expires_at > unixepoch()
   `,

@@ -500,7 +500,7 @@ test("a withdrawal during finalization removes the late original, and withdrawal
   assert.equal((await bobTrack.start(SESSION, bobStart)).status, 403);
 });
 
-test("a late original that storage will not delete stays queued past a cleanup pass already running", async (t) => {
+test("a late original that storage will not delete keeps the withdrawal queued past a cleanup pass already running", async (t) => {
   const { env, real, bucket, alice, aliceTrack } = await pairing(t);
   const source = track(1000, 5);
   await aliceTrack.start(SESSION, START);
@@ -544,11 +544,89 @@ test("a late original that storage will not delete stays queued past a cleanup p
       .bind(alice.code)
       .first("completed_at");
   assert.equal(await completion(), null);
-  assert.ok(await real.head(key), "the late original is still stored");
+  // The pass ends the open upload after its list, which removes the late original with it.
+  assert.equal(await real.head(key), null);
 
   await contributor.scheduled({}, env);
-  assert.equal(await real.head(key), null);
   assert.ok(await completion());
+});
+
+// Storage refuses to end every upload with `message`, the way R2 words an error. Returns what
+// ends the refusal.
+function refuseAbort(bucket, message) {
+  const resume = bucket.resumeMultipartUpload;
+  bucket.resumeMultipartUpload = (key, uploadId) => ({
+    ...resume(key, uploadId),
+    abort: async () => {
+      throw new Error(message);
+    },
+  });
+  return () => {
+    bucket.resumeMultipartUpload = resume;
+  };
+}
+
+const GONE = "The specified multipart upload does not exist. (10024)";
+
+test("a new attempt starts when storage says the earlier upload is gone", async (t) => {
+  const { env, bucket, aliceTrack } = await pairing(t);
+  await aliceTrack.start(SESSION, START);
+  const before = await keyOf(env);
+  refuseAbort(bucket, GONE);
+  const restarted = await aliceTrack.start(SESSION, { ...START, attempt: "attempt-0002" });
+  assert.equal(restarted.status, 200);
+  assert.deepEqual([restarted.body.received, restarted.body.sealed], [0, false]);
+  assert.notEqual(await keyOf(env), before);
+  assert.equal(await env.DATASET.prepare("SELECT count(*) AS n FROM tracks").first("n"), 1);
+});
+
+// A speaker with a stored original and an open upload that storage refuses to end on every pass.
+async function unendedUpload(t, message) {
+  const { env, real, bucket, bob, alice, aliceTrack } = await pairing(t);
+  const { audio } = (await storeTrack(aliceTrack, wav("attempt-0001", "en", track(700, 8)))).body;
+  await registerSession(env, "SE0002", alice.code, bob.code);
+  const started = await aliceTrack.start("SE0002", { ...START, attempt: "attempt-0002" });
+  assert.equal(started.status, 200);
+  await aliceTrack.part("SE0002", "attempt-0002", 0, track(1000, 5));
+  const allow = refuseAbort(bucket, message);
+  const stored = async () => (await real.list({ prefix: `tracks/${alice.code}/` })).objects;
+  assert.deepEqual(
+    (await stored()).map((object) => object.key),
+    [audio],
+  );
+  // The open uploads a cleanup pass left, and whether the withdrawal completed.
+  const state = () =>
+    env.DATASET.prepare(
+      `SELECT (SELECT count(*) FROM tracks WHERE completed_at IS NULL) AS open,
+        (SELECT completed_at IS NOT NULL FROM withdrawals WHERE code=?) AS completed`,
+    )
+      .bind(alice.code)
+      .first();
+  return { env, alice, allow, stored, state };
+}
+
+test("a withdrawal is completed when storage says the speaker's open upload is gone", async (t) => {
+  const { env, alice, stored, state } = await unendedUpload(t, GONE);
+  assert.equal((await submit(env, "/withdraw", {}, alice.cookie)).status, 200);
+  assert.deepEqual(await stored(), []);
+  assert.deepEqual(await state(), { open: 0, completed: 1 });
+});
+
+test("a withdrawal whose open upload storage will not end deletes the stored audio and stays pending", async (t) => {
+  const { env, alice, allow, stored, state } = await unendedUpload(
+    t,
+    "We encountered an internal error. Please try again. (10001)",
+  );
+  assert.equal((await submit(env, "/withdraw", {}, alice.cookie)).status, 202);
+  // The row remains because it names the only upload that can end the parts still in storage.
+  for (let pass = 0; pass < 3; pass++) await contributor.scheduled({}, env);
+  assert.deepEqual(await stored(), []);
+  assert.deepEqual(await state(), { open: 1, completed: 0 });
+
+  // A later pass on which storage ends the upload completes the withdrawal.
+  allow();
+  await contributor.scheduled({}, env);
+  assert.deepEqual(await state(), { open: 0, completed: 1 });
 });
 
 test("the handoff writes ingest's metadata and both originals once both tracks are stored", async (t) => {

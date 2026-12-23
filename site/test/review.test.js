@@ -21,7 +21,7 @@ let platform, env, store, path, reviewer, other, speaker, flac;
 
 async function login(email) {
   const token = createHash("sha256").update(email).digest("hex");
-  await env.IDENTITY.prepare("INSERT INTO logins VALUES (?,?,unixepoch()+3600)")
+  await env.IDENTITY.prepare("INSERT INTO logins(session_hash,email,expires_at) VALUES (?,?,unixepoch()+3600)")
     .bind(createHash("sha256").update(token).digest("hex"), email)
     .run();
   return "__Host-parley=" + token;

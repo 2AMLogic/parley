@@ -85,17 +85,22 @@ async function forget(db, row) {
   return deleted.meta.changes > 0;
 }
 
+const r2Code = (error) =>
+  String(error?.code ?? /\((\d+)\)\s*$/.exec(error?.message ?? "")?.[1] ?? "");
+
 // End an open upload: its parts in R2, any original an interrupted finalization left at its key,
 // and its rows. A failure is thrown, so a withdrawal that started one stays pending and is
-// tried again.
+// tried again. Storage answering that it already ended the upload is no failure: no parts
+// remain to end.
 export async function discardUpload(env, db, row) {
-  await env.AUDIO.resumeMultipartUpload(row.object_key, row.upload_id).abort();
+  try {
+    await env.AUDIO.resumeMultipartUpload(row.object_key, row.upload_id).abort();
+  } catch (error) {
+    if (r2Code(error) !== NO_SUCH_UPLOAD) throw error;
+  }
   await env.AUDIO.delete(row.object_key);
   await forget(db, row);
 }
-
-const r2Code = (error) =>
-  String(error?.code ?? /\((\d+)\)\s*$/.exec(error?.message ?? "")?.[1] ?? "");
 
 // The speaker withdrew while this track was being stored, so nothing of it may remain: the
 // object at `key`, and the parts of `upload` while it is still open. If R2 refuses, the
