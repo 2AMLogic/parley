@@ -19,6 +19,9 @@ let platform, env, sent;
 beforeEach(async () => {
   sent = undefined;
   platform = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
+  // Each stub below has to replace a binding the configuration declares.
+  for (const name of ["EMAIL", "LINK_LIMITER", "EMAIL_FROM", "SITE_ORIGIN", "CONTRIBUTOR_SIGNUP"])
+    assert.ok(Object.hasOwn(platform.env, name), name);
   env = {
     ...platform.env,
     EMAIL: {

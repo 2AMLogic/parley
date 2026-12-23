@@ -8,41 +8,58 @@ export const workers = {
   exporter: "wrangler.export.jsonc",
 };
 
-const needs = {
-  [workers.contributor]: {
-    d1_databases: ["IDENTITY", "DATASET"],
-    r2_buckets: ["AUDIO"],
-    ratelimits: ["LINK_LIMITER"],
-    send_email: ["EMAIL"],
-    vars: ["CONTRIBUTOR_SIGNUP", "SITE_ORIGIN", "EMAIL_FROM"],
+// The binding types the check has rules for. `kind` and `id` name the resource outside the
+// Worker that staging and production must not share.
+export const bindingTypes = {
+  vars: {
+    entries: (config) => Object.entries(config.vars ?? {}).map(([name, value]) => ({ name, value })),
   },
-  [workers.exporter]: { d1_databases: ["DATASET"] },
-};
-
-const resources = {
   d1_databases: { kind: "D1 database", id: "database_id" },
   r2_buckets: { kind: "R2 bucket", id: "bucket_name" },
+  ratelimits: { kind: "rate limiter namespace", id: "namespace_id" },
+  send_email: {},
+  durable_objects: { entries: (config) => config.durable_objects?.bindings ?? [] },
 };
+
+// The other binding types Wrangler defines. A named environment inherits none of them either,
+// and the check has no rule for them, so a config that declares one fails the check.
+export const refusedTypes = [
+  "ai", "agent_memory", "ai_search", "ai_search_namespaces", "analytics", "analytics_engine_datasets",
+  "artifacts", "browser", "cloudchamber", "connect", "containers", "define", "dispatch_namespaces",
+  "federated_credentials", "flagship", "hyperdrive", "images", "kv_namespaces", "media",
+  "mtls_certificates", "oidc_tokens", "otlp", "pipelines", "queues", "realtimekit", "secrets",
+  "secrets_store_secrets", "services", "stream", "streaming_tail_consumers", "tail_consumers",
+  "unsafe", "unsafe_hello_world", "vectorize", "vpc_networks", "vpc_services", "worker_loaders",
+  "workflows",
+];
 
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
 const placeholderHost = (host) => host?.endsWith(".invalid") === true;
 
 const customDomain = (config) => config.routes?.find((route) => route.custom_domain)?.pattern;
 const database = (config, binding) => config?.d1_databases?.find((entry) => entry.binding === binding);
+const bindings = (config, field) => bindingTypes[field].entries?.(config) ?? config[field] ?? [];
+const nameOf = (entry) => entry.name ?? entry.binding;
+// A resolved config lists every binding type, so a type counts as declared only when it holds something.
+const declared = (value) =>
+  Object.values(value ?? {}).some((part) => (part && typeof part === "object" ? Object.keys(part).length : part));
 
 export function loadDeployConfigs() {
   return Object.fromEntries(
-    Object.keys(needs).map((file) => {
+    Object.values(workers).map((file) => {
       const config = fileURLToPath(new URL(file, import.meta.url));
       const { rawConfig } = experimental_readRawConfig({ config });
       return [
         file,
-        Object.fromEntries(
-          environments.map((env) => [
-            env,
-            rawConfig.env?.[env] && unstable_readConfig({ config, env }),
-          ]),
-        ),
+        {
+          local: unstable_readConfig({ config }),
+          ...Object.fromEntries(
+            environments.map((env) => [
+              env,
+              rawConfig.env?.[env] && unstable_readConfig({ config, env }),
+            ]),
+          ),
+        },
       ];
     }),
   );
@@ -54,29 +71,35 @@ export function checkDeployConfigs(configs) {
   const shared = (resource, file, env, binding) =>
     users.set(resource, [...(users.get(resource) ?? []), { env, where: `${file} ${env} ${binding}` }]);
 
-  for (const [file, required] of Object.entries(needs)) {
+  for (const [file, configured] of Object.entries(configs)) {
+    const blocks = { local: {}, ...configured };
+    for (const [where, config] of Object.entries(blocks))
+      for (const field of refusedTypes)
+        if (declared(config?.[field]))
+          problems.push(`${file} ${where}: the check has no rule for the ${field} binding type`);
+
     for (const env of environments) {
-      const config = configs[file]?.[env];
+      const config = configured[env];
       if (!config) {
         problems.push(`${file} has no ${env} environment`);
         continue;
       }
-      for (const [field, names] of Object.entries(required)) {
-        const entries = config[field] ?? [];
-        for (const name of names) {
-          const found =
-            field === "vars"
-              ? entries[name]
-              : entries.some((item) => (item.name ?? item.binding) === name);
-          if (!found) problems.push(`${file} ${env} is missing ${name} in ${field}`);
-        }
+      for (const [field, { kind, id }] of Object.entries(bindingTypes)) {
+        const bound = bindings(config, field);
+        const present = new Set(bound.map(nameOf));
+        for (const entry of bindings(blocks.local, field))
+          if (!present.has(nameOf(entry)))
+            problems.push(`${file} ${env} is missing ${nameOf(entry)} in ${field}`);
+        if (!id) continue;
+        for (const entry of bound)
+          if (entry[id]) shared(`${kind} ${entry[id]}`, file, env, nameOf(entry));
+          else problems.push(`${file} ${env}: ${nameOf(entry)} has no ${id}`);
       }
-      // Every binding counts here, not only the ones in `needs`: any of them gives the Worker access.
-      for (const [field, { kind, id }] of Object.entries(resources))
-        for (const entry of config[field] ?? []) {
-          if (entry[id]) shared(`${kind} ${entry[id]}`, file, env, entry.binding);
-          else problems.push(`${file} ${env}: ${entry.binding} has no ${id}`);
-        }
+      // The Workers compare variables as strings; an empty one slips past the origin rule below.
+      for (const { name, value } of bindings(config, "vars"))
+        if (typeof value !== "string")
+          problems.push(`${file} ${env}: ${name} in vars is ${JSON.stringify(value)}, not a string`);
+        else if (!value) problems.push(`${file} ${env}: ${name} in vars is empty`);
       const domain = customDomain(config);
       if (!domain) problems.push(`${file} ${env} has no custom domain route`);
       else if (URL.parse("https://" + domain)?.hostname !== domain)
@@ -101,17 +124,17 @@ export function checkDeployConfigs(configs) {
   }
 
   for (const env of environments) {
-    const identity = database(configs[workers.contributor]?.[env], "IDENTITY");
-    const dataset = database(configs[workers.contributor]?.[env], "DATASET");
-    const released = database(configs[workers.exporter]?.[env], "DATASET");
-    if (identity && dataset && identity.database_id === dataset.database_id)
-      problems.push(
-        `${workers.contributor} ${env}: IDENTITY and DATASET are the same D1 database (${dataset.database_id})`,
-      );
-    if (dataset && released && dataset.database_id !== released.database_id)
+    const site = configs[workers.contributor]?.[env];
+    const released = configs[workers.exporter]?.[env];
+    const identity = database(site, "IDENTITY");
+    const dataset = database(site, "DATASET")?.database_id;
+    const exported = database(released, "DATASET")?.database_id;
+    if (identity && identity.database_id === dataset)
+      problems.push(`${workers.contributor} ${env}: IDENTITY and DATASET are the same D1 database (${dataset})`);
+    if (site && released && dataset !== exported)
       problems.push(
         `${env}: the contributor and export Workers bind different D1 databases as DATASET ` +
-          `(${dataset.database_id}, ${released.database_id})`,
+          `(${dataset ?? "none"}, ${exported ?? "none"})`,
       );
   }
   return problems;
