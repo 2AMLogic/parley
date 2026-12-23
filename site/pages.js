@@ -21,7 +21,7 @@ const policy = (connect = "") =>
 export function page(title, body, status = 200, headers = {}) {
   return new Response(
     `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en" translate="no"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · Parley</title>
 <style>
   :root{font:112.5%/1.5 system-ui;color:#182e2a;background:#f9faf6}

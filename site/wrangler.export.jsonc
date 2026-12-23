@@ -12,4 +12,28 @@
       "migrations_dir": "migrations/dataset",
     },
   ],
+  "env": {
+    "staging": {
+      "routes": [{ "pattern": "export.staging.parley.invalid", "custom_domain": true }],
+      "d1_databases": [
+        {
+          "binding": "DATASET",
+          "database_name": "parley-dataset-staging",
+          "database_id": "00000000-0000-4000-8000-000000000012",
+          "migrations_dir": "migrations/dataset",
+        },
+      ],
+    },
+    "production": {
+      "routes": [{ "pattern": "export.parley.invalid", "custom_domain": true }],
+      "d1_databases": [
+        {
+          "binding": "DATASET",
+          "database_name": "parley-dataset-production",
+          "database_id": "00000000-0000-4000-8000-000000000022",
+          "migrations_dir": "migrations/dataset",
+        },
+      ],
+    },
+  },
 }

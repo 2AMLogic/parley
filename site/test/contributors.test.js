@@ -73,6 +73,18 @@ async function signIn(address) {
   return cookie.split(";")[0];
 }
 
+test("an active reviewer can sign in with enrollment paused and no speaker profile", async () => {
+  env.CONTRIBUTOR_SIGNUP = "false";
+  await env.IDENTITY.prepare("INSERT INTO reviewers(email) VALUES (?)").bind(email).run();
+  const cookie = await signIn(email);
+  const home = await contributor.fetch(request("/", cookie), env);
+  assert.equal(home.headers.get("Location"), "/review");
+  assert.equal((await contributor.fetch(request("/review", cookie), env)).status, 200);
+  assert.equal(await authorizeRecording(request("/", cookie), env), null);
+  await env.IDENTITY.prepare("UPDATE reviewers SET active=0 WHERE email=?").bind(email).run();
+  assert.equal((await contributor.fetch(request("/review", cookie), env)).status, 403);
+});
+
 test("a contributor can request a sign-in link from the browser form", async () => {
   await using server = createServer(async (req, res) => {
     const request = new Request(new URL(req.url, env.SITE_ORIGIN), {

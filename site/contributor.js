@@ -12,6 +12,7 @@ import {
 import { roomClient } from "./room-client.js";
 import { Room, room } from "./room.js";
 import { scheduled, withdraw } from "./withdrawal.js";
+import { reviewGet, reviewSave } from "./review.js";
 
 export { Room };
 
@@ -144,9 +145,15 @@ async function get(request, env, path) {
     return room(request, env, id, routes, await authorizeRecording(request, env));
   }
   const open = env.CONTRIBUTOR_SIGNUP === "true";
-  if (path !== "/" && !(open && path === "/terms")) return page("Page unavailable", "", 404);
+  if (path === "/review" || path.startsWith("/review/")) {
+    return reviewGet(request, env, path, await signedIn(request, env));
+  }
+  if (path !== "/" && path !== "/account" && !(open && path === "/terms")) {
+    return page("Page unavailable", "", 404);
+  }
   const user = await signedIn(request, env);
   if (!user) return signInPage(open);
+  if (path === "/" && user.reviewer) return redirect("/review");
   const profile = await activeProfile(env, user.code);
   if (!profile) {
     if (
@@ -174,6 +181,7 @@ async function post(request, env, path) {
   if (path === "/verify") return verifyLink(request, form, env);
   const user = await signedIn(request, env);
   if (!user) return page("Sign in to continue", '<p><a href="/">Sign in</a></p>', 403);
+  if (path.startsWith("/review/")) return reviewSave(env, path, form, user);
   if (path === "/signup") return signUp(env, user, form);
   if (path === "/consent") return recordConsent(env, user, form);
   if (path === "/withdraw" && user.code) return withdraw(env, user.code);
