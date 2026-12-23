@@ -9,6 +9,7 @@ import { chromium } from "playwright";
 import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
+import { migrate } from "./migrations.js";
 
 const origin = "https://parley.example";
 const email = "speaker@example.invalid";
@@ -34,18 +35,7 @@ beforeEach(async () => {
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
   };
-  for (const [db, name] of [
-    [env.IDENTITY, "identity"],
-    [env.DATASET, "dataset"],
-  ]) {
-    const sql = await readFile(new URL("../migrations/" + name + "/0001.sql", import.meta.url), "utf8");
-    await db.batch(
-      sql
-        .split(";")
-        .filter((s) => s.trim())
-        .map((s) => db.prepare(s)),
-    );
-  }
+  await migrate(env);
 });
 
 afterEach(async () => {

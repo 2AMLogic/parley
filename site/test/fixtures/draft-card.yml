@@ -1,0 +1,28 @@
+# A synthetic draft card for tests only: written, but not yet checked by a second writer.
+id: test-unchecked-order
+version: 1
+status: draft
+setting: Bakery counter
+written_by: R0001
+details:
+  customer_name: {kind: name, label: {en: Your name, es: Nombre del cliente}}
+  order_code: {kind: code, label: {en: Order code, es: Código del pedido}}
+  price: {kind: amount, label: {en: Price, es: Precio}}
+roles:
+  A:
+    language: en
+    goal: >-
+      You are collecting a cake from a bakery under the name {customer_name}. Give the order
+      code {order_code} and confirm the price.
+    constraints:
+      - Speak only English.
+      - Do not give any name, number or address that is not on this card.
+    details: [customer_name, order_code, price]
+  B:
+    language: es
+    goal: >-
+      Atiendes en la panadería. Comprueba el pedido de {customer_name} y di cuánto debe pagar.
+    constraints:
+      - Habla solo en español.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [customer_name, price]
