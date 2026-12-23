@@ -142,7 +142,7 @@ Roll back the Workers and the databases as separate steps.
 
 ## Recorder and storage contract
 
-Call `await authorizeRecording(request, env)` from `contributor.js` on the server when issuing recording access. It returns the signed-in speaker's code or `null`. Register both speaker codes in the dataset `sessions` table. Every durable original, normalized track and temporary copy belongs under `tracks/<speaker-code>/` in the private bucket, for example `tracks/S0001/SE0001/original.wav`.
+Call `await authorizeRecording(request, env)` from `contributor.js` on the server when issuing recording access. It returns the signed-in speaker's code or `null`. Register both speaker codes in the dataset `sessions` table. Every durable original, normalized track and temporary copy belongs under `tracks/<speaker-code>/` in the private bucket, for example `tracks/S0001/SE0001/T0001/original.wav`.
 
 ### Track uploads
 
@@ -157,7 +157,7 @@ The recorder stores each speaker's own microphone track through three routes und
 `language` is what the speaker speaks in the session, `en` or `es`. `container` is one of `wav`, `flac`, `ogg`, `oga`, `opus`, `mp3`, `aiff` and `aif`. The recorder picks `attempt` once per recording attempt: 8 to 64 letters, digits, `-` and `_`.
 
 - **Start** opens the upload. Call it again after any interruption to get the state and resume: `received` bytes are in storage, so continue from that byte of the retained audio, in parts of `part_bytes` bytes. The same `attempt` resumes the open upload. A different one discards it and opens an empty one. A completed track is only reported.
-- **Part** carries `position`, the byte where the part continues the track. Every part but the last has exactly `part_bytes` bytes. A shorter one ends the track, and the response's `sealed` says so. A part sent again after its acknowledgement was lost stores nothing more and gets the same acknowledgement. A part that leaves a gap, differs from a stored part or follows the end is refused with `409` and `received`.
+- **Part** carries `position`, the byte where the part continues the track. Every part but the last has exactly `part_bytes` bytes. A shorter one ends the track, and the response's `sealed` says so. A part sent again after its acknowledgement was lost stores nothing more and gets the same acknowledgement. A part that leaves a gap, differs in size from the stored part at its position or follows the end is refused with `409` and `received`.
 - **Complete** names the recorded `duration` in seconds and the `offset` of the track's first sample on the session clock. Its receipt identifies the stored original: the key, `size`, `etag` and `uploaded` time that storage reports, the duration and offset, and the site's `completed_at`. Call it again after a lost response and it returns the same receipt. It also does so when storage assembled the original before the site could record that.
 
 ```json

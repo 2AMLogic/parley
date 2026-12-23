@@ -89,12 +89,19 @@ const r2Code = (error) =>
 // The speaker withdrew while this track was being stored, so nothing of it may remain: the
 // object at `key`, and the parts of `upload` while it is still open. If R2 refuses, the
 // withdrawal is left pending for the scheduled cleanup, which deletes under the speaker's prefix.
+// The new generation keeps a cleanup pass that is already running from finishing the withdrawal.
 async function late(env, db, speaker, key, upload) {
   try {
     if (upload) await upload.abort();
     await env.AUDIO.delete(key);
   } catch {
-    await db.prepare("UPDATE withdrawals SET completed_at=NULL WHERE code=?").bind(speaker).run();
+    await db
+      .prepare(
+        `UPDATE withdrawals SET completed_at=NULL, cleanup_generation=cleanup_generation+1
+        WHERE code=?`,
+      )
+      .bind(speaker)
+      .run();
   }
   return reply({ error: "This speaker code has withdrawn. The track was not kept." }, 403);
 }

@@ -361,6 +361,57 @@ test("a withdrawal during finalization removes the late original, and withdrawal
   assert.equal((await bobTrack.start(SESSION, bobStart)).status, 403);
 });
 
+test("a late original that storage will not delete stays queued past a cleanup pass already running", async (t) => {
+  const { env, real, bucket, alice, aliceTrack } = await pairing(t);
+  const key = objectKey(alice.code, SESSION, "T0001", "wav");
+  const source = track(1000, 5);
+  await aliceTrack.start(SESSION, START);
+  await aliceTrack.part(SESSION, START.attempt, 0, source);
+
+  // The speaker withdraws while the original is being made. The cleanup pass has listed an
+  // empty prefix when the original arrives, and it finishes only after the late deletion failed.
+  const listed = Promise.withResolvers();
+  const refusal = Promise.withResolvers();
+  const olderPass = {
+    ...bucket,
+    async list(options) {
+      const found = await real.list(options);
+      assert.equal(found.objects.length, 0);
+      listed.resolve();
+      await refusal.promise;
+      return found;
+    },
+  };
+  let withdrawal;
+  env.AUDIO = {
+    ...bucket,
+    resumeMultipartUpload: () => ({
+      async complete() {
+        withdrawal = submit({ ...env, AUDIO: olderPass }, "/withdraw", {}, alice.cookie);
+        await Promise.race([listed.promise, withdrawal]);
+        return real.put(key, source);
+      },
+    }),
+    async delete() {
+      throw new Error("simulated R2 failure");
+    },
+  };
+  assert.equal((await aliceTrack.complete(SESSION, COMPLETE)).status, 403);
+  env.AUDIO = bucket;
+  refusal.resolve();
+  assert.equal((await withdrawal).status, 202, "the older pass does not finish the withdrawal");
+  const completion = () =>
+    env.DATASET.prepare("SELECT completed_at FROM withdrawals WHERE code=?")
+      .bind(alice.code)
+      .first("completed_at");
+  assert.equal(await completion(), null);
+  assert.ok(await real.head(key), "the late original is still stored");
+
+  await contributor.scheduled({}, env);
+  assert.equal(await real.head(key), null);
+  assert.ok(await completion());
+});
+
 test("the handoff writes ingest's metadata and both originals once both tracks are stored", async (t) => {
   const { env, real, alice, bob, aliceTrack, bobTrack } = await pairing(t);
   const out = await mkdtemp(join(tmpdir(), "parley-handoff-"));
