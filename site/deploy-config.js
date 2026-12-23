@@ -19,6 +19,11 @@ const needs = {
   [workers.exporter]: { d1_databases: ["DATASET"] },
 };
 
+const resources = {
+  d1_databases: { kind: "D1 database", id: "database_id" },
+  r2_buckets: { kind: "R2 bucket", id: "bucket_name" },
+};
+
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
 const placeholderHost = (host) => host?.endsWith(".invalid") === true;
 
@@ -59,16 +64,19 @@ export function checkDeployConfigs(configs) {
       for (const [field, names] of Object.entries(required)) {
         const entries = config[field] ?? [];
         for (const name of names) {
-          const entry =
+          const found =
             field === "vars"
               ? entries[name]
-              : entries.find((item) => (item.name ?? item.binding) === name);
-          if (!entry) problems.push(`${file} ${env} is missing ${name} in ${field}`);
-          else if (field === "d1_databases")
-            shared(`D1 database ${entry.database_id}`, file, env, name);
-          else if (field === "r2_buckets") shared(`R2 bucket ${entry.bucket_name}`, file, env, name);
+              : entries.some((item) => (item.name ?? item.binding) === name);
+          if (!found) problems.push(`${file} ${env} is missing ${name} in ${field}`);
         }
       }
+      // Every binding counts here, not only the ones in `needs`: any of them gives the Worker access.
+      for (const [field, { kind, id }] of Object.entries(resources))
+        for (const entry of config[field] ?? []) {
+          if (entry[id]) shared(`${kind} ${entry[id]}`, file, env, entry.binding);
+          else problems.push(`${file} ${env}: ${entry.binding} has no ${id}`);
+        }
       const domain = customDomain(config);
       if (!domain) problems.push(`${file} ${env} has no custom domain route`);
       else if (URL.parse("https://" + domain)?.hostname !== domain)

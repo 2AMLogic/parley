@@ -188,6 +188,35 @@ test("staging and production never share a database or a bucket", () => {
   }
 });
 
+test("a binding the Workers do not need still cannot reach the other environment", () => {
+  for (const [field, extra, resource] of [
+    ["d1_databases", { binding: "ALSO_DATASET", database_id: "s2" }, "D1 database s2"],
+    ["r2_buckets", { binding: "ALSO_AUDIO", bucket_name: "tracks-staging" }, "R2 bucket tracks-staging"],
+  ])
+    for (const file of [contributor, exporter]) {
+      const configs = valid();
+      const { production } = configs[file];
+      production[field] = [...(production[field] ?? []), extra];
+      const found = problems(configs);
+      assert.ok(found.startsWith(`staging and production both use ${resource}: `), found);
+      assert.ok(found.includes(`${file} production ${extra.binding}`), found);
+    }
+});
+
+test("every D1 and R2 binding names its resource by the identifier that is compared", () => {
+  for (const [field, extra, expected] of [
+    // Wrangler connects a binding without an ID to the existing database of that name.
+    ["d1_databases", { binding: "ALSO_DATASET", database_name: "dataset-staging" }, "ALSO_DATASET has no database_id"],
+    ["r2_buckets", { binding: "ALSO_AUDIO" }, "ALSO_AUDIO has no bucket_name"],
+  ])
+    for (const file of [contributor, exporter]) {
+      const configs = valid();
+      const { production } = configs[file];
+      production[field] = [...(production[field] ?? []), extra];
+      assert.equal(problems(configs), `${file} production: ${expected}`);
+    }
+});
+
 test("each environment binds one dataset database in both Workers", () => {
   const configs = valid();
   configs[exporter].staging.d1_databases[0].database_id = "elsewhere";

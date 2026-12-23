@@ -59,7 +59,7 @@ Staging and production each have their own identity database, dataset database, 
    npx wrangler secret put TERMS_TEXT --env staging --config wrangler.contributors.jsonc
    ```
 
-`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable its Worker uses, or if staging and production share a D1 database or an R2 bucket. It also fails when the two Workers do not bind the same dataset database in an environment, when identity and dataset are the same database, when a custom domain is missing or is not a lowercase hostname, or when `SITE_ORIGIN` is not exactly the HTTPS origin of the contributor Worker's custom domain. CI runs it on every change.
+`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable its Worker uses, or if staging and production share a D1 database or an R2 bucket under any binding name. Every D1 binding needs a `database_id` and every R2 binding a `bucket_name`, because Wrangler looks up a database by name when its ID is missing. The check also fails when the two Workers do not bind the same dataset database in an environment, when identity and dataset are the same database, when a custom domain is missing or is not a lowercase hostname, or when `SITE_ORIGIN` is not exactly the HTTPS origin of the contributor Worker's custom domain. CI runs it on every change.
 
 ### Deploy an environment
 
