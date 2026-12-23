@@ -9,6 +9,7 @@ import {
   verifyPage,
   verifyScript,
 } from "./pages.js";
+import { recorderScript, recorderWorklet } from "./recorder-client.js";
 import { scheduled, withdraw } from "./withdrawal.js";
 
 function currentTerms(env) {
@@ -128,11 +129,16 @@ async function recordConsent(env, user, form) {
 }
 
 async function get(request, env, path) {
-  if (path === "/verify") return verifyPage();
-  if (path === "/verify.js")
-    return new Response(verifyScript, {
+  const script = (source) =>
+    new Response(source, {
       headers: { "Content-Type": "text/javascript", "X-Content-Type-Options": "nosniff" },
     });
+  if (path === "/verify") return verifyPage();
+  if (path === "/verify.js") return script(verifyScript);
+  if (path === "/recorder.js") return script(recorderScript);
+  if (path === "/recorder-worklet.js") return script(recorderWorklet);
+  // The time that both recorders of a session measure themselves against.
+  if (path === "/clock") return Response.json({ now: Date.now() }, { headers: { "Cache-Control": "no-store" } });
   const open = env.CONTRIBUTOR_SIGNUP === "true";
   if (path !== "/" && !(open && path === "/terms")) return page("Page unavailable", "", 404);
   const user = await signedIn(request, env);
