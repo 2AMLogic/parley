@@ -50,7 +50,7 @@ Staging and production each have their own identity database, dataset database, 
 
 1. Create the databases and buckets the configs name: `parley-identity-staging`, `parley-dataset-staging`, `parley-private-tracks-staging`, and the three with `-production`. Use `npx wrangler d1 create <name>` and `npx wrangler r2 bucket create <name>`.
 2. Replace the placeholder database IDs in both configs with the IDs that `d1 create` returns.
-3. Replace every hostname that ends in `.invalid`: the custom domains in `routes`, `SITE_ORIGIN` and `EMAIL_FROM`. Each custom domain must belong to a zone in the Cloudflare account, and `SITE_ORIGIN` must be the contributor Worker's custom domain.
+3. Replace every hostname that ends in `.invalid`: the custom domains in `routes`, `SITE_ORIGIN` and `EMAIL_FROM`. Each custom domain must belong to a zone in the Cloudflare account, and `SITE_ORIGIN` must be exactly `https://` followed by the contributor Worker's custom domain, with no trailing slash, port or path.
 4. Set the secrets for each environment. Repeat the three commands with `--env production`.
 
    ```sh
@@ -59,7 +59,7 @@ Staging and production each have their own identity database, dataset database, 
    npx wrangler secret put TERMS_TEXT --env staging --config wrangler.contributors.jsonc
    ```
 
-`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable its Worker uses, or if staging and production share a D1 database or an R2 bucket. It also fails when the two Workers do not bind the same dataset database in an environment, when identity and dataset are the same database, when an environment has no custom domain, or when `SITE_ORIGIN` differs from the contributor Worker's custom domain. CI runs it on every change.
+`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable its Worker uses, or if staging and production share a D1 database or an R2 bucket. It also fails when the two Workers do not bind the same dataset database in an environment, when identity and dataset are the same database, when a custom domain is missing or is not a lowercase hostname, or when `SITE_ORIGIN` is not exactly the HTTPS origin of the contributor Worker's custom domain. CI runs it on every change.
 
 ### Deploy an environment
 

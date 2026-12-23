@@ -71,10 +71,15 @@ export function checkDeployConfigs(configs) {
       }
       const domain = customDomain(config);
       if (!domain) problems.push(`${file} ${env} has no custom domain route`);
-      if (file === workers.contributor) {
+      else if (URL.parse("https://" + domain)?.hostname !== domain)
+        problems.push(`${file} ${env}: the custom domain ${domain} is not a lowercase hostname`);
+      else if (file === workers.contributor) {
+        // contributor.js compares this string with the request origin, so a trailing slash is an outage.
         const origin = config.vars?.SITE_ORIGIN;
-        if (domain && origin && URL.parse(origin)?.hostname !== domain)
-          problems.push(`${file} ${env}: SITE_ORIGIN ${origin} is not the custom domain ${domain}`);
+        if (origin && origin !== "https://" + domain)
+          problems.push(
+            `${file} ${env}: SITE_ORIGIN is ${origin} but must be exactly https://${domain}`,
+          );
       }
     }
   }

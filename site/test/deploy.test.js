@@ -8,7 +8,7 @@ import {
   findPlaceholders,
   loadDeployConfigs,
 } from "../deploy-config.js";
-import { checkDeployment } from "../deploy.js";
+import { checkDeployment, main } from "../deploy.js";
 
 const contributor = "wrangler.contributors.jsonc";
 const exporter = "wrangler.export.jsonc";
@@ -52,6 +52,20 @@ function valid() {
   };
 }
 
+function placeholders() {
+  const configs = valid();
+  for (const [file, configured] of Object.entries(configs))
+    for (const config of Object.values(configured)) {
+      config.routes[0].pattern = config.routes[0].pattern.replace("example.test", "parley.invalid");
+      for (const entry of config.d1_databases)
+        entry.database_id = `00000000-0000-4000-8000-0000000000${entry.database_id}`;
+      if (file !== contributor) continue;
+      config.vars.SITE_ORIGIN = `https://${config.routes[0].pattern}`;
+      config.vars.EMAIL_FROM = "signin@parley.invalid";
+    }
+  return configs;
+}
+
 function problems(configs) {
   return checkDeployConfigs(configs).join("\n");
 }
@@ -83,22 +97,48 @@ async function outcomes(options = {}) {
   return results.map((result) => result.ok);
 }
 
-function run(...args) {
-  return spawnSync(process.execPath, ["deploy.js", ...args], {
+function check() {
+  return spawnSync(process.execPath, ["deploy.js", "check"], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     encoding: "utf8",
   });
 }
 
+async function command(t, args, { configs = valid(), wrangler = privateBucket } = {}) {
+  const lines = [];
+  const print = (line) => lines.push(line);
+  t.mock.method(console, "log", print);
+  t.mock.method(console, "error", print);
+  const calls = [];
+  const running = main(args, {
+    load: () => configs,
+    fetch: replies(),
+    wrangler: async (words) => {
+      calls.push(words.join(" "));
+      return wrangler(words);
+    },
+  });
+  const status = await running.catch((error) => error.message);
+  return { status, calls, output: lines.join("\n") };
+}
+
 test("the committed configs describe two isolated environments for both Workers", () => {
   const configs = loadDeployConfigs();
   assert.deepEqual(checkDeployConfigs(configs), []);
-  assert.deepEqual(deployTargets(configs, "staging"), {
-    site: "https://staging.parley.invalid",
-    exporter: "https://export.staging.parley.invalid",
-    bucket: "parley-private-tracks-staging",
+  const staging = deployTargets(configs, "staging");
+  const production = deployTargets(configs, "production");
+  for (const url of [staging.site, staging.exporter, production.site, production.exporter])
+    assert.equal(new URL(url).origin, url);
+  assert.ok(staging.bucket && production.bucket);
+});
+
+test("the post-deploy checks visit the addresses and bucket of the chosen environment", () => {
+  assert.deepEqual(deployTargets(valid(), "staging"), {
+    site: "https://staging.example.test",
+    exporter: "https://export.staging.example.test",
+    bucket: "tracks-staging",
   });
-  assert.equal(deployTargets(configs, "production").site, "https://parley.invalid");
+  assert.equal(deployTargets(valid(), "production").site, "https://example.test");
 });
 
 test("every config needs a staging and a production environment", () => {
@@ -157,18 +197,44 @@ test("each environment binds one dataset database in both Workers", () => {
   );
 });
 
-test("the site origin is the custom domain of its Worker", () => {
-  const configs = valid();
-  configs[contributor].production.routes[0].pattern = "elsewhere.example.test";
-  assert.match(
-    problems(configs),
-    /SITE_ORIGIN https:\/\/example\.test is not the custom domain elsewhere\.example\.test/,
-  );
+test("the site origin is exactly the HTTPS origin of its Worker's custom domain", () => {
+  const withOrigin = (origin) => {
+    const configs = valid();
+    configs[contributor].production.vars.SITE_ORIGIN = origin;
+    return problems(configs);
+  };
+  assert.equal(withOrigin("https://example.test"), "");
+  for (const origin of [
+    "https://example.test/",
+    "https://example.test/start",
+    "https://example.test:443",
+    "https://example.test:8443",
+    "https://Example.test",
+    "http://example.test",
+    "https://elsewhere.example.test",
+    "example.test",
+  ])
+    assert.equal(
+      withOrigin(origin),
+      `${contributor} production: SITE_ORIGIN is ${origin} but must be exactly https://example.test`,
+    );
+});
+
+test("a custom domain is a lowercase hostname", () => {
+  for (const file of [contributor, exporter])
+    for (const domain of ["Example.test", "example.test/start", "example.test:8443", "https://example.test"]) {
+      const configs = valid();
+      configs[file].production.routes[0].pattern = domain;
+      assert.equal(
+        problems(configs),
+        `${file} production: the custom domain ${domain} is not a lowercase hostname`,
+      );
+    }
 });
 
 test("placeholder ids and hostnames are reported and real values are not", () => {
   assert.deepEqual(findPlaceholders(valid(), "staging"), []);
-  const found = findPlaceholders(loadDeployConfigs(), "staging");
+  const found = findPlaceholders(placeholders(), "staging");
   assert.deepEqual(
     found,
     [
@@ -231,16 +297,49 @@ test("each post-deploy check reports the failure it saw", async () => {
 });
 
 test("the command checks the committed configs without a credential", () => {
-  const checked = run("check");
+  const checked = check();
   assert.equal(checked.status, 0, checked.stderr);
   assert.match(checked.stdout, /staging and production are ready/);
-  const refused = run("verify", "demo");
-  assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /Usage: node deploy\.js/);
 });
 
-test("the deploy command stops on a placeholder before it reaches Cloudflare", () => {
-  const deploy = run("deploy", "staging");
-  assert.equal(deploy.status, 1);
-  assert.match(deploy.stderr, /placeholder/);
+test("the command refuses an environment it does not know", async (t) => {
+  for (const args of [["verify", "demo"], ["deploy"], []]) {
+    const refused = await command(t, args);
+    assert.equal(refused.status, 2);
+    assert.deepEqual(refused.calls, []);
+    assert.match(refused.output, /Usage: node deploy\.js/);
+  }
+});
+
+test("the deploy command stops before it reaches Cloudflare", async (t) => {
+  const slash = valid();
+  slash[contributor].staging.vars.SITE_ORIGIN += "/";
+  for (const [configs, reason] of [
+    [placeholders(), /the IDENTITY database ID is a placeholder/],
+    [slash, /SITE_ORIGIN is https:\/\/staging\.example\.test\/ but must be exactly/],
+  ]) {
+    const stopped = await command(t, ["deploy", "staging"], { configs });
+    assert.equal(stopped.status, 1);
+    assert.deepEqual(stopped.calls, []);
+    assert.match(stopped.output, reason);
+  }
+});
+
+test("the deploy command migrates, deploys both Workers and then checks the environment", async (t) => {
+  const steps = [
+    `d1 migrations apply IDENTITY --remote --env staging --config ${contributor}`,
+    `d1 migrations apply DATASET --remote --env staging --config ${contributor}`,
+    `deploy --env staging --config ${contributor}`,
+    `deploy --env staging --config ${exporter}`,
+  ];
+  const deployed = await command(t, ["deploy", "staging"]);
+  assert.equal(deployed.status, 0, deployed.output);
+  assert.deepEqual(deployed.calls, [
+    ...steps,
+    "r2 bucket dev-url get tracks-staging",
+    "r2 bucket domain list tracks-staging",
+  ]);
+  const failed = await command(t, ["deploy", "staging"], { wrangler: async () => ({ status: 1 }) });
+  assert.equal(failed.status, "wrangler d1 failed");
+  assert.deepEqual(failed.calls, steps.slice(0, 1));
 });

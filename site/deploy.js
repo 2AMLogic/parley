@@ -68,8 +68,10 @@ function runWrangler(args, capture) {
   };
 }
 
-async function main() {
-  const [command, environment] = process.argv.slice(2);
+export async function main(
+  [command, environment],
+  { load = loadDeployConfigs, fetch, wrangler = runWrangler } = {},
+) {
   const allowed =
     command === "check" ||
     (["deploy", "verify"].includes(command) && environments.includes(environment));
@@ -80,7 +82,7 @@ async function main() {
     return 2;
   }
 
-  const configs = loadDeployConfigs();
+  const configs = load();
   const problems = checkDeployConfigs(configs);
   if (command === "deploy") problems.push(...findPlaceholders(configs, environment));
   if (problems.length) {
@@ -96,9 +98,12 @@ async function main() {
   }
 
   if (command === "deploy") {
+    const step = async (args) => {
+      if ((await wrangler(args)).status !== 0) throw new Error(`wrangler ${args[0]} failed`);
+    };
     const target = ["--env", environment];
     for (const binding of ["IDENTITY", "DATASET"])
-      step([
+      await step([
         "d1",
         "migrations",
         "apply",
@@ -108,10 +113,11 @@ async function main() {
         "--config",
         workers.contributor,
       ]);
-    for (const config of Object.values(workers)) step(["deploy", ...target, "--config", config]);
+    for (const config of Object.values(workers))
+      await step(["deploy", ...target, "--config", config]);
   }
 
-  const results = await checkDeployment(deployTargets(configs, environment));
+  const results = await checkDeployment(deployTargets(configs, environment), { fetch, wrangler });
   for (const { check, ok, detail } of results)
     console.log(`${ok ? "PASS" : "FAIL"}  ${check}${ok ? ` (${detail})` : ":\n" + detail}`);
   if (results.some((result) => !result.ok)) {
@@ -122,12 +128,8 @@ async function main() {
   return 0;
 }
 
-function step(args) {
-  if (runWrangler(args).status !== 0) throw new Error(`wrangler ${args[0]} failed`);
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main()
+  main(process.argv.slice(2))
     .catch((error) => {
       console.error(error.message);
       return 1;
