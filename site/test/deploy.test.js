@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  bindingTypes,
   checkDeployConfigs,
   deployTargets,
   findPlaceholders,
   loadDeployConfigs,
+  refusedTypes,
 } from "../deploy-config.js";
 import { checkDeployment, main } from "../deploy.js";
 
@@ -21,7 +24,7 @@ const targets = {
 const disabled = "Public access via the r2.dev URL is disabled.";
 const noDomains = "There are no custom domains connected to this bucket.";
 
-function environment(identity, dataset, bucket, origin) {
+function environment(identity, dataset, bucket, origin, limiter) {
   return {
     vars: { CONTRIBUTOR_SIGNUP: "false", SITE_ORIGIN: origin, EMAIL_FROM: "signin@example.test" },
     routes: [{ pattern: new URL(origin).hostname, custom_domain: true }],
@@ -30,7 +33,11 @@ function environment(identity, dataset, bucket, origin) {
       { binding: "DATASET", database_id: dataset },
     ],
     r2_buckets: [{ binding: "AUDIO", bucket_name: bucket }],
-    ratelimits: [{ name: "LINK_LIMITER" }],
+    durable_objects: { bindings: [{ name: "ROOM", class_name: "Room" }] },
+    ratelimits: [
+      { name: "LINK_LIMITER", namespace_id: `${limiter}1` },
+      { name: "ENTRY_LIMITER", namespace_id: `${limiter}2` },
+    ],
     send_email: [{ name: "EMAIL" }],
   };
 }
@@ -42,10 +49,12 @@ function valid() {
   });
   return {
     [contributor]: {
-      staging: environment("s1", "s2", "tracks-staging", "https://staging.example.test"),
-      production: environment("p1", "p2", "tracks-production", "https://example.test"),
+      local: environment("l1", "l2", "tracks-local", "http://localhost:8788", "l"),
+      staging: environment("s1", "s2", "tracks-staging", "https://staging.example.test", "s"),
+      production: environment("p1", "p2", "tracks-production", "https://example.test", "p"),
     },
     [exporter]: {
+      local: exportWorker("l2", "localhost"),
       staging: exportWorker("s2", "export.staging.example.test"),
       production: exportWorker("p2", "export.example.test"),
     },
@@ -150,12 +159,14 @@ test("every config needs a staging and a production environment", () => {
   assert.match(problems(none), new RegExp(`^${contributor} has no staging environment$`));
 });
 
-test("an environment needs every binding and variable its Worker uses", () => {
+test("an environment needs every binding and variable the top level declares", () => {
   for (const [file, remove, expected] of [
     [contributor, (env) => env.r2_buckets.splice(0, 1), "is missing AUDIO in r2_buckets"],
     [contributor, (env) => env.d1_databases.splice(0, 1), "is missing IDENTITY in d1_databases"],
     [contributor, (env) => env.send_email.splice(0, 1), "is missing EMAIL in send_email"],
     [contributor, (env) => env.ratelimits.splice(0, 1), "is missing LINK_LIMITER in ratelimits"],
+    [contributor, (env) => env.ratelimits.pop(), "is missing ENTRY_LIMITER in ratelimits"],
+    [contributor, (env) => delete env.durable_objects, "is missing ROOM in durable_objects"],
     [contributor, (env) => delete env.vars.SITE_ORIGIN, "is missing SITE_ORIGIN in vars"],
     [contributor, (env) => env.routes.splice(0, 1), "has no custom domain route"],
     [exporter, (env) => env.d1_databases.splice(0, 1), "is missing DATASET in d1_databases"],
@@ -167,7 +178,44 @@ test("an environment needs every binding and variable its Worker uses", () => {
   }
 });
 
-test("staging and production never share a database or a bucket", () => {
+test("a variable that is present but not a string is reported as that", () => {
+  for (const [value, expected] of [
+    [false, "CONTRIBUTOR_SIGNUP in vars is false, not a string"],
+    [0, "CONTRIBUTOR_SIGNUP in vars is 0, not a string"],
+    [null, "CONTRIBUTOR_SIGNUP in vars is null, not a string"],
+    ["", "CONTRIBUTOR_SIGNUP in vars is empty"],
+  ]) {
+    const configs = valid();
+    configs[contributor].staging.vars.CONTRIBUTOR_SIGNUP = value;
+    assert.equal(problems(configs), `${contributor} staging: ${expected}`);
+  }
+});
+
+test("a binding type the check has no rule for fails it by name", () => {
+  for (const where of ["local", "staging", "production"]) {
+    const configs = valid();
+    configs[contributor][where].kv_namespaces = [{ binding: "CACHE", id: "kv-" + where }];
+    assert.equal(
+      problems(configs),
+      `${contributor} ${where}: the check has no rule for the kv_namespaces binding type`,
+    );
+  }
+});
+
+test("every binding type a named environment does not inherit has a rule or is refused", () => {
+  // Wrangler's own schema says which top-level fields a named environment does not inherit.
+  const { properties } = JSON.parse(
+    readFileSync(new URL("../node_modules/wrangler/config-schema.json", import.meta.url)),
+  ).definitions.RawConfig;
+  const notInherited = Object.keys(properties).filter((field) =>
+    /not automatically inherited/.test(properties[field].description ?? ""),
+  );
+  assert.ok(notInherited.includes("kv_namespaces") && notInherited.includes("vars"));
+  for (const field of notInherited)
+    assert.ok(Object.hasOwn(bindingTypes, field) || refusedTypes.includes(field), field);
+});
+
+test("staging and production never share a database, a bucket or a rate limiter namespace", () => {
   for (const [change, expected] of [
     [
       (configs) => (configs[exporter].production.d1_databases[0].database_id = "s2"),
@@ -176,6 +224,15 @@ test("staging and production never share a database or a bucket", () => {
     [
       (configs) => (configs[contributor].production.r2_buckets[0].bucket_name = "tracks-staging"),
       /staging and production both use R2 bucket tracks-staging/,
+    ],
+    [
+      (configs) => (configs[contributor].production.ratelimits[0].namespace_id = "s1"),
+      /staging and production both use rate limiter namespace s1: .*staging LINK_LIMITER, .*production LINK_LIMITER$/,
+    ],
+    // Limiters with different names share their counters when their namespace is the same.
+    [
+      (configs) => (configs[contributor].production.ratelimits[1].namespace_id = "s1"),
+      /staging and production both use rate limiter namespace s1: .*staging LINK_LIMITER, .*production ENTRY_LIMITER$/,
     ],
     [
       (configs) => (configs[contributor].production.d1_databases[1].database_id = "p1"),
@@ -188,7 +245,7 @@ test("staging and production never share a database or a bucket", () => {
   }
 });
 
-test("a binding the Workers do not need still cannot reach the other environment", () => {
+test("a binding the top level does not declare still cannot reach the other environment", () => {
   for (const [field, extra, resource] of [
     ["d1_databases", { binding: "ALSO_DATASET", database_id: "s2" }, "D1 database s2"],
     ["r2_buckets", { binding: "ALSO_AUDIO", bucket_name: "tracks-staging" }, "R2 bucket tracks-staging"],
@@ -203,11 +260,12 @@ test("a binding the Workers do not need still cannot reach the other environment
     }
 });
 
-test("every D1 and R2 binding names its resource by the identifier that is compared", () => {
+test("every D1, R2 and rate limiter binding names its resource by the identifier that is compared", () => {
   for (const [field, extra, expected] of [
     // Wrangler connects a binding without an ID to the existing database of that name.
     ["d1_databases", { binding: "ALSO_DATASET", database_name: "dataset-staging" }, "ALSO_DATASET has no database_id"],
     ["r2_buckets", { binding: "ALSO_AUDIO" }, "ALSO_AUDIO has no bucket_name"],
+    ["ratelimits", { name: "ALSO_LIMITER" }, "ALSO_LIMITER has no namespace_id"],
   ])
     for (const file of [contributor, exporter]) {
       const configs = valid();
@@ -223,6 +281,13 @@ test("each environment binds one dataset database in both Workers", () => {
   assert.match(
     problems(configs),
     /staging: the contributor and export Workers bind different D1 databases as DATASET \(s2, elsewhere\)/,
+  );
+  // A binding removed from every block of a config leaves the two Workers bound to different databases.
+  const unbound = valid();
+  for (const block of Object.values(unbound[exporter])) delete block.d1_databases;
+  assert.match(
+    problems(unbound),
+    /production: the contributor and export Workers bind different D1 databases as DATASET \(p2, none\)/,
   );
 });
 
