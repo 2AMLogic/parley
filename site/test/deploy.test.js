@@ -192,25 +192,33 @@ test("a variable that is present but not a string is reported as that", () => {
 });
 
 test("a binding type the check has no rule for fails it by name", () => {
-  for (const where of ["local", "staging", "production"]) {
-    const configs = valid();
-    configs[contributor][where].kv_namespaces = [{ binding: "CACHE", id: "kv-" + where }];
-    assert.equal(
-      problems(configs),
-      `${contributor} ${where}: the check has no rule for the kv_namespaces binding type`,
-    );
-  }
+  for (const [field, value] of [
+    ["kv_namespaces", [{ binding: "CACHE", id: "kv" }]],
+    ["k2", [{ binding: "EVENTS", stream: "events" }]],
+    ["version_metadata", { binding: "VERSION" }],
+  ])
+    for (const where of ["local", "staging", "production"]) {
+      const configs = valid();
+      configs[contributor][where][field] = value;
+      assert.equal(
+        problems(configs),
+        `${contributor} ${where}: the check has no rule for the ${field} binding type`,
+      );
+    }
 });
 
 test("every binding type a named environment does not inherit has a rule or is refused", () => {
-  // Wrangler's own schema says which top-level fields a named environment does not inherit.
+  // Wrangler's own schema says which top-level fields a named environment does not inherit, in
+  // one of two wordings. It says nothing about version_metadata, which is refused by hand.
   const { properties } = JSON.parse(
     readFileSync(new URL("../node_modules/wrangler/config-schema.json", import.meta.url)),
   ).definitions.RawConfig;
   const notInherited = Object.keys(properties).filter((field) =>
-    /not automatically inherited/.test(properties[field].description ?? ""),
+    /not automatically inherited|specified separately in each named environment/.test(
+      properties[field].description ?? "",
+    ),
   );
-  assert.ok(notInherited.includes("kv_namespaces") && notInherited.includes("vars"));
+  for (const field of ["kv_namespaces", "vars", "k2"]) assert.ok(notInherited.includes(field), field);
   for (const field of notInherited)
     assert.ok(Object.hasOwn(bindingTypes, field) || refusedTypes.includes(field), field);
 });
@@ -242,6 +250,25 @@ test("staging and production never share a database, a bucket or a rate limiter 
     const configs = valid();
     change(configs);
     assert.match(problems(configs), expected);
+  }
+});
+
+test("an identity database without an ID is not reported as the dataset database", () => {
+  const missing = `${contributor} staging: IDENTITY has no database_id`;
+  const elsewhere =
+    "staging: the contributor and export Workers bind different D1 databases as DATASET (none, s2)";
+  for (const [change, expected] of [
+    [(databases) => databases.pop(), [`${contributor} staging is missing DATASET in d1_databases`, missing]],
+    [
+      (databases) => delete databases[1].database_id,
+      [missing, `${contributor} staging: DATASET has no database_id`],
+    ],
+  ]) {
+    const configs = valid();
+    const { d1_databases } = configs[contributor].staging;
+    delete d1_databases[0].database_id;
+    change(d1_databases);
+    assert.deepEqual(checkDeployConfigs(configs), [...expected, elsewhere]);
   }
 });
 
