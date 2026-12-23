@@ -28,6 +28,7 @@ beforeEach(async () => {
     "EMAIL_FROM",
     "SITE_ORIGIN",
     "CONTRIBUTOR_SIGNUP",
+    "TEST_SHARE",
   ])
     assert.ok(Object.hasOwn(platform.env, name), name);
   env = {
@@ -50,6 +51,7 @@ beforeEach(async () => {
     EMAIL_FROM: "signin@example.invalid",
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
+    TEST_SHARE: "0",
   };
   await migrate(env);
 });
@@ -362,4 +364,65 @@ test("withdrawal fences the dataset before deleting all copies and can resume af
       .first("completed_at"),
   );
   assert.deepEqual(await exportData(), withdrawn);
+});
+
+test("sign-up draws a speaker's split once from TEST_SHARE and refuses without a configured share", async (t) => {
+  const split = async (address) => {
+    const { code } = await env.IDENTITY.prepare(
+      "SELECT printf('S%04d', speaker_number) AS code FROM accounts WHERE email=?",
+    )
+      .bind(address)
+      .first();
+    return (
+      await env.DATASET.prepare("SELECT split FROM speakers WHERE code=?").bind(code).first()
+    )?.split;
+  };
+  for (const [share, name] of [
+    [undefined, "unset"],
+    ["", "empty"],
+    [" ", "blank"],
+    ["abc", "text"],
+    ["-0.1", "negative"],
+    ["1.5", "too-large"],
+  ]) {
+    env.TEST_SHARE = share;
+    const refused = await submit("/signup", profile, await signIn(`${name}@example.invalid`));
+    assert.equal(refused.status, 500, name);
+    assert.match(await refused.text(), /TEST_SHARE must be a number from 0 to 1/);
+  }
+  assert.equal(await env.DATASET.prepare("SELECT count(*) n FROM speakers").first("n"), 0);
+  assert.equal(await env.IDENTITY.prepare("SELECT count(*) n FROM accounts").first("n"), 0);
+
+  const draws = [0.09, 0.1];
+  t.mock.method(Math, "random", () => draws.shift());
+  env.TEST_SHARE = "0.1";
+  const reserved = await signIn("reserved@example.invalid");
+  const kept = await signIn("kept@example.invalid");
+  assert.equal((await submit("/signup", profile, reserved)).status, 303);
+  assert.equal((await submit("/signup", profile, kept)).status, 303);
+  assert.equal(await split("reserved@example.invalid"), "test");
+  assert.equal(await split("kept@example.invalid"), "train");
+
+  env.TEST_SHARE = "1";
+  assert.equal((await submit("/signup", profile, kept)).status, 303);
+  env.TEST_SHARE = "0";
+  assert.equal((await submit("/signup", profile, reserved)).status, 303);
+  assert.equal(await split("reserved@example.invalid"), "test");
+  assert.equal(await split("kept@example.invalid"), "train");
+
+  env.TERMS_VERSION = "test-v1";
+  env.TERMS_TEXT = "Synthetic test fixture";
+  const another = await signIn("another@example.invalid");
+  assert.equal((await submit("/signup", profile, another)).status, 303);
+  for (const cookie of [reserved, kept, another])
+    assert.equal((await submit("/consent", { version: env.TERMS_VERSION }, cookie)).status, 303);
+  await env.DATASET.prepare(
+    "INSERT INTO sessions (id, speaker_a, speaker_b) VALUES ('SE0001', 'S0001', 'S0002'), ('SE0002', 'S0002', 'S0003')",
+  ).run();
+  const exported = await exportData();
+  assert.deepEqual(
+    exported.speakers.map(({ code, split }) => [code, split]),
+    [["S0001", "test"], ["S0002", "train"], ["S0003", "train"]],
+  );
+  assert.deepEqual(exported.sessions, [{ id: "SE0002", speaker_a: "S0002", speaker_b: "S0003" }]);
 });

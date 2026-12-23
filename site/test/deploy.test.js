@@ -28,6 +28,7 @@ function environment(identity, dataset, bucket, origin, limiter) {
       SITE_ORIGIN: origin,
       EMAIL_FROM: "signin@example.test",
       SECOND_PASS_RATE: "0.1",
+      TEST_SHARE: "0.1",
     },
     routes: [{ pattern: new URL(origin).hostname, custom_domain: true }],
     d1_databases: [
@@ -171,6 +172,7 @@ test("an environment needs every binding and variable the top level declares", (
     [contributor, (env) => delete env.durable_objects, "is missing ROOM in durable_objects"],
     [contributor, (env) => delete env.vars.SITE_ORIGIN, "is missing SITE_ORIGIN in vars"],
     [contributor, (env) => delete env.vars.SECOND_PASS_RATE, "is missing SECOND_PASS_RATE in vars"],
+    [contributor, (env) => delete env.vars.TEST_SHARE, "is missing TEST_SHARE in vars"],
     [contributor, (env) => env.routes.splice(0, 1), "has no custom domain route"],
     [exporter, (env) => env.d1_databases.splice(0, 1), "is missing DATASET in d1_databases"],
   ]) {
@@ -181,20 +183,22 @@ test("an environment needs every binding and variable the top level declares", (
   }
 });
 
-test("the second-pass rate is text from 0 to 1", () => {
-  for (const rate of ["0", "1", "0.1", "0.25"]) {
-    const configs = valid();
-    configs[contributor].production.vars.SECOND_PASS_RATE = rate;
-    assert.equal(problems(configs), "", rate);
-  }
-  for (const rate of ["1.5", "-0.1", "", " ", "abc", "10%", 0, 0.5, null])
-    for (const environment of ["staging", "production"]) {
+test("the second-pass rate and the test share are text from 0 to 1", () => {
+  for (const name of ["SECOND_PASS_RATE", "TEST_SHARE"]) {
+    for (const share of ["0", "1", "0.1", "0.25"]) {
       const configs = valid();
-      configs[contributor][environment].vars.SECOND_PASS_RATE = rate;
-      assert.ok(problems(configs).includes(
-        `${contributor} ${environment}: SECOND_PASS_RATE is ${JSON.stringify(rate)} but must be text from "0" to "1"`,
-      ));
+      configs[contributor].production.vars[name] = share;
+      assert.equal(problems(configs), "", `${name} ${share}`);
     }
+    for (const share of ["1.5", "-0.1", "", " ", "abc", "10%", 0, 0.5, null])
+      for (const environment of ["staging", "production"]) {
+        const configs = valid();
+        configs[contributor][environment].vars[name] = share;
+        assert.ok(problems(configs).includes(
+          `${contributor} ${environment}: ${name} is ${JSON.stringify(share)} but must be text from "0" to "1"`,
+        ));
+      }
+  }
 });
 
 test("a variable that is present but not a string is reported as that", () => {

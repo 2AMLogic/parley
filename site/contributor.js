@@ -54,6 +54,15 @@ async function eligibleCode(env, user, profile) {
   return accepted ? user.code : null;
 }
 
+function testShare(env) {
+  const value = env.TEST_SHARE?.trim();
+  if (!value || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 1) return null;
+  return Number(value);
+}
+
+const splitUnconfigured = () =>
+  page("Speaker split is not configured", "<p>TEST_SHARE must be a number from 0 to 1.</p>", 500);
+
 // Call on the server for each recording authorization. The request supplies only the session cookie.
 export async function authorizeRecording(request, env) {
   const user = await signedIn(request, env);
@@ -75,6 +84,8 @@ async function signUp(env, user, form) {
   ) {
     return page("Check your language and region", '<p><a href="/">Return to your profile</a></p>', 400);
   }
+  const share = testShare(env);
+  if (share === null) return splitUnconfigured();
 
   // Reserve the code privately first. A retry after a D1 failure reuses the same reservation.
   let code = user.code;
@@ -101,12 +112,12 @@ async function signUp(env, user, form) {
   }
   await env.DATASET.prepare(
     `
-    INSERT INTO speakers(code, first_language, region, age_band)
-    SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM withdrawals WHERE code=?)
+    INSERT INTO speakers(code, first_language, region, age_band, split)
+    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM withdrawals WHERE code=?)
     ON CONFLICT(code) DO NOTHING
   `,
   )
-    .bind(code, language, region, age, code)
+    .bind(code, language, region, age, Math.random() < share ? "test" : "train", code)
     .run();
   return redirect("/terms");
 }

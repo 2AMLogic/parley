@@ -214,7 +214,7 @@ test("a failed late deletion stays queued until a fresh withdrawal pass drains t
 });
 
 // The machine-draft writer is allowed to seed only version one.
-function draft() {
+function draft(id = "SG0001") {
   const text = (value) =>
     JSON.stringify({
       text: value,
@@ -223,9 +223,9 @@ function draft() {
     });
   return env.DATASET.prepare(
     `INSERT INTO review_versions(session,segment,version,transcript,translation)
-    VALUES ('SE0001','SG0001',1,?,?) ON CONFLICT DO NOTHING`,
+    VALUES ('SE0001',?,1,?,?) ON CONFLICT DO NOTHING`,
   )
-    .bind(text("placeholder source"), text("placeholder target"))
+    .bind(id, text("placeholder source"), text("placeholder target"))
     .run();
 }
 
@@ -411,6 +411,51 @@ test("a reviewer completes a bilingual session in Chromium using the segment wav
   assert.deepEqual(reads, [session + "/T0001.flac", session + "/T0002.flac"]);
   await page.getByRole("link", { name: "All sessions" }).click();
   await page.getByText(/3 of 3 done/).waitFor();
+});
+
+test("the editor opens a test segment with both texts empty although a draft is stored", async () => {
+  await env.DATASET.prepare("INSERT INTO sessions VALUES ('SE0001','S0001','S0002')").run();
+  await importSession(env, path);
+  await env.DATASET.prepare("UPDATE speakers SET split='test' WHERE code='S0001'").run();
+  await draft();
+  await draft("SG0002");
+  await using browser = await chromium.launch();
+  const page = await browser.newPage();
+  await page.route(origin + "/**", async (route) => {
+    const input = route.request();
+    const body = input.postData();
+    const response = await request(
+      new URL(input.url()).pathname,
+      reviewer,
+      body ? new URLSearchParams(body) : undefined,
+    );
+    await route.fulfill({
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: Buffer.from(await response.arrayBuffer()),
+    });
+  });
+  const opened = (id) =>
+    page.waitForFunction(
+      (segment) => location.hash === "#" + segment && !document.querySelector("#editor").disabled,
+      id,
+    );
+  await page.goto(origin + session + "#SG0001");
+  await opened("SG0001");
+  assert.equal(await page.locator("#transcript").inputValue(), "");
+  assert.equal(await page.locator("#translation").inputValue(), "");
+  assert.match(await page.locator("#state").innerText(), /Test segment: no draft is shown\./);
+  await page.locator("#transcript").fill("placeholder one");
+  await page.locator("#translation").fill("placeholder uno");
+  await page.getByRole("button", { name: "Mark done" }).click();
+  await page.getByRole("status").getByText("Saved version 2.").waitFor();
+  const saved = await (await request(segment)).json();
+  assert.deepEqual(saved.transcript.provenance, ["human:R0001"]);
+  assert.deepEqual(saved.translation.provenance, ["human:R0001"]);
+  await page.locator("#next").click();
+  await opened("SG0002");
+  assert.equal(await page.locator("#transcript").inputValue(), "placeholder source");
+  assert.doesNotMatch(await page.locator("#state").innerText(), /Test segment/);
 });
 
 async function thirdReviewer() {
@@ -637,6 +682,41 @@ test("a finished second pass marks both texts reviewed by its reviewer and keeps
     history.map((r) => r.completed_at !== null),
     [false, true, true, true, false, true, true, true],
   );
+});
+
+test("a test segment shows no model draft, inherits none and always returns for a second pass", async () => {
+  await env.DATASET.prepare("INSERT INTO sessions VALUES ('SE0001','S0001','S0002')").run();
+  await importSession(env, path);
+  await env.DATASET.prepare("UPDATE speakers SET split='test' WHERE code='S0001'").run();
+  await draft();
+  await draft("SG0002");
+  const task = async (id, cookie = reviewer) => await (await request(session + "/" + id, cookie)).json();
+  const transcript = async (id) => (await task(id)).transcript;
+  assert.equal((await task("SG0001")).version, 1);
+  assert.equal(await transcript("SG0001"), null);
+  assert.equal((await task("SG0001")).translation, null);
+  assert.equal((await transcript("SG0002")).text, "placeholder source");
+  const written = { provenance: ["human:R0001"], review: { status: "unreviewed" } };
+  const mine = fields(1, "written from the recording", "texto de la transcripción", "done");
+  assert.equal((await request(segment, reviewer, mine)).status, 200);
+  let saved = await task("SG0001");
+  assert.deepEqual(saved.transcript, { text: "written from the recording", ...written });
+  assert.deepEqual(saved.translation, { text: "texto de la transcripción", ...written });
+  assert.doesNotMatch(JSON.stringify(saved), /model:/);
+  const seeded = await env.DATASET.prepare(
+    "SELECT transcript FROM review_versions WHERE segment='SG0001' AND version=1",
+  ).first();
+  assert.deepEqual(JSON.parse(seeded.transcript).provenance, ["model:parley-test@0.1.0"]);
+  env.SECOND_PASS_RATE = "0";
+  assert.equal((await task("SG0001")).next_pass, 1);
+  assert.equal((await task("SG0001", other)).next_pass, 2);
+  assert.equal((await task("SG0002", other)).next_pass, 1);
+  const checked = fields(2, "written from the recording", "texto de la transcripción", "done");
+  assert.equal((await request(segment, other, checked)).status, 200);
+  saved = await task("SG0001");
+  const reviewed = { provenance: ["human:R0001"], review: { status: "reviewed", by: "R0002" } };
+  assert.deepEqual(saved.transcript, { text: "written from the recording", ...reviewed });
+  assert.deepEqual(saved.translation, { text: "texto de la transcripción", ...reviewed });
 });
 
 test("work is counted once per segment and pass from the saved versions, and a repeated save adds nothing", async () => {

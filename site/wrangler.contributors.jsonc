@@ -10,6 +10,7 @@
     "SITE_ORIGIN": "http://localhost:8788",
     "EMAIL_FROM": "signin@example.invalid",
     "SECOND_PASS_RATE": "0.1",
+    "TEST_SHARE": "0.1",
   },
   "d1_databases": [
     {
@@ -43,6 +44,7 @@
         "SITE_ORIGIN": "https://staging.parleyproject.org",
         "EMAIL_FROM": "signin@mail.parleyproject.org",
         "SECOND_PASS_RATE": "0.1",
+        "TEST_SHARE": "0.1",
       },
       "d1_databases": [
         {
@@ -74,6 +76,7 @@
         "SITE_ORIGIN": "https://parleyproject.org",
         "EMAIL_FROM": "signin@mail.parleyproject.org",
         "SECOND_PASS_RATE": "0.1",
+        "TEST_SHARE": "0.1",
       },
       "d1_databases": [
         {

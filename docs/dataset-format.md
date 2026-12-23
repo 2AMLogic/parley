@@ -171,6 +171,9 @@ the translation to `reviewed`, with the second reviewer in `by`, whether or not 
 then worked on each text. A correction in the second pass adds the second reviewer to the `provenance` after the first
 reviewer's entry.
 
+The texts of a `test` session are references. The workspace shows no draft for them and a save inherits none, and the
+dataset check rejects a model in their `provenance`. [The test set](test-set.md) has the protocol.
+
 ## Splits
 
 `split` is `train`, `dev` or `test`, and it is assigned to a **speaker**, never to a session or a segment. A
@@ -179,7 +182,7 @@ is in. A manifest item's `split` is the split of its session, and must match the
 
 Splits are speaker-disjoint as published: all of a speaker's sessions are in that speaker's split. So both
 speakers of a session have the same split, and it is the session's `split`. No voice is ever on both sides of an
-evaluation, which is the guarantee the held-out test protocol (#11) relies on.
+evaluation, which is the guarantee the [test set](test-set.md) relies on.
 
 A session between speakers of different splits is **left out of the release**. Releasing it whole in either split
 would publish one of its speakers in two splits, and releasing the two tracks apart would break the
@@ -255,7 +258,11 @@ A schema sees one record at a time. The check reads them together and fails on:
 - a translation in the same language as its segment;
 - a session listed twice in one manifest;
 - a manifest item whose `id`, `split`, `licence` or `provenance` differs from its session record, or whose
-  `path` names no file.
+  `path` names no file;
+- in a session whose `split` is `test`, a transcript or a translation that names a model in its `provenance`, that is
+  not `reviewed`, or that its first author reviewed ([the release check](test-set.md#the-release-check));
+- two manifests with the same `name` and `version` whose test sessions or test texts differ
+  ([versions](test-set.md#versions)).
 
 A record that fails its schema is reported and takes no further part, so fix schema problems first. The check
 does not open audio or look for the files a track names: the example names files that do not exist. The release

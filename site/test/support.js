@@ -34,6 +34,7 @@ export async function openEnv() {
     EMAIL_FROM: "signin@example.invalid",
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
+    TEST_SHARE: "0",
     REPORT_TO: "operator@example.invalid",
     ...terms,
   };

@@ -58,12 +58,12 @@ function sessionPage(id, tasks) {
   });
 }
 
-function taskData(row) {
+function taskData(row, blank = false) {
   return {
     ...row,
     version: row.version ?? 0,
-    transcript: JSON.parse(row.transcript),
-    translation: JSON.parse(row.translation),
+    transcript: blank ? null : JSON.parse(row.transcript),
+    translation: blank ? null : JSON.parse(row.translation),
   };
 }
 
@@ -136,22 +136,32 @@ export async function reviewGet(request, env, path, user) {
     .first();
   if (!row) return unavailable();
   const access = await passAccess(db, row, user.reviewer, rate);
-  return json({ ...taskData(row), next_pass: access.pass, closed: access.closed });
+  return json({
+    ...taskData(row, access.blank),
+    next_pass: access.pass,
+    closed: access.closed,
+  });
 }
 
 // The pass this reviewer's next save joins, and whether the first pass has closed to them.
 // Only a reviewer who saved no first-pass version may take the second pass, and once it has
-// started they are the only ones who can still save.
+// started they are the only ones who can still save. A test segment that no person has saved
+// is blank: its reference is written from scratch, so a stored model draft is nobody's starting text.
 async function passAccess(db, { session, segment, first_completed_at, test, sample }, reviewer, rate) {
-  const { first, second } = await db
+  const { first, second, saved } = await db
     .prepare(
       `SELECT EXISTS(SELECT 1 FROM review_versions WHERE session=? AND segment=? AND pass=1 AND reviewer=?) AS first,
-      EXISTS(SELECT 1 FROM review_versions WHERE session=? AND segment=? AND pass=2) AS second`,
+      EXISTS(SELECT 1 FROM review_versions WHERE session=? AND segment=? AND pass=2) AS second,
+      EXISTS(SELECT 1 FROM review_versions WHERE session=? AND segment=? AND reviewer IS NOT NULL) AS saved`,
     )
-    .bind(session, segment, reviewer, session, segment)
+    .bind(session, segment, reviewer, session, segment, session, segment)
     .first();
   const selected = first_completed_at !== null && (test || sample < rate);
-  return { pass: !first && (second || selected) ? 2 : 1, closed: Boolean(first && second) };
+  return {
+    pass: !first && (second || selected) ? 2 : 1,
+    closed: Boolean(first && second),
+    blank: Boolean(test && !saved),
+  };
 }
 
 function editedText(previous, text, reviewer) {
@@ -191,7 +201,8 @@ export async function reviewSave(env, path, form, user) {
     .bind(session, segment)
     .first();
   if (!row) return unavailable();
-  const previous = taskData(row);
+  const access = await passAccess(db, row, user.reviewer, rate);
+  const previous = taskData(row, access.blank);
   // A retry can arrive after this version, or even a later version, has been committed.
   async function conflictOrReceipt() {
     const receipt = await db
@@ -206,7 +217,7 @@ export async function reviewSave(env, path, form, user) {
       : json({ error: "Another save changed this segment. Compare the saved version with your edits." }, 409);
   }
   if (previous.version !== Number(base)) return conflictOrReceipt();
-  const { pass, closed } = await passAccess(db, previous, user.reviewer, rate);
+  const { pass, closed } = access;
   // A first-pass reviewer whose save was committed but whose reply was lost has its receipt above.
   if (closed)
     return json({ error: "A second reviewer has taken this segment. Its first pass is closed." }, 409);
