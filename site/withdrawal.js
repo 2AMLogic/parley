@@ -1,0 +1,63 @@
+import { page } from "./pages.js";
+
+async function cleanUp(env, code) {
+  const queue = env.DATASET;
+  await queue.prepare("UPDATE withdrawals SET attempted_at=unixepoch() WHERE code=?").bind(code).run();
+
+  // The code is reserved for life. Keep the private acceptance history under its opaque account ID.
+  const number = Number(code.slice(1));
+  const owner = "SELECT email FROM accounts WHERE speaker_number=?";
+  await env.IDENTITY.batch([
+    env.IDENTITY.prepare("DELETE FROM logins WHERE email=(" + owner + ")").bind(number),
+    env.IDENTITY.prepare("DELETE FROM magic_links WHERE email=(" + owner + ")").bind(number),
+    env.IDENTITY.prepare("UPDATE accounts SET email=NULL WHERE speaker_number=?").bind(number),
+  ]);
+
+  // Each pass drains one bounded page. Restarting at the prefix also covers a partial delete.
+  const listed = await env.AUDIO.list({ prefix: "tracks/" + code + "/", limit: 500 });
+  if (listed.objects.length) await env.AUDIO.delete(listed.objects.map((object) => object.key));
+  if (listed.truncated) return false;
+  await queue
+    .prepare("UPDATE withdrawals SET completed_at=COALESCE(completed_at, unixepoch()) WHERE code=?")
+    .bind(code)
+    .run();
+  return true;
+}
+
+async function attempt(env, code) {
+  try {
+    return await cleanUp(env, code);
+  } catch {
+    // The durable, uncompleted request stays visible to the next scheduled run.
+    console.error("Withdrawal cleanup will be retried");
+    return false;
+  }
+}
+
+export async function withdraw(env, code) {
+  await env.DATASET.prepare("INSERT INTO withdrawals(code) VALUES (?) ON CONFLICT DO NOTHING")
+    .bind(code)
+    .run();
+  if (await attempt(env, code)) {
+    return page(
+      "Withdrawal complete",
+      "<p>Your stored tracks have been deleted and your speaker code is excluded from future releases.</p>",
+    );
+  }
+  return page(
+    "Withdrawal received",
+    "<p>Your speaker code is excluded from future releases. Audio deletion is pending.</p>",
+    202,
+  );
+}
+
+export async function scheduled(_event, env) {
+  await env.IDENTITY.batch([
+    env.IDENTITY.prepare("DELETE FROM magic_links WHERE sent_at <= unixepoch()-900"),
+    env.IDENTITY.prepare("DELETE FROM logins WHERE expires_at <= unixepoch()"),
+  ]);
+  const pending = await env.DATASET.prepare(
+    "SELECT code FROM withdrawals WHERE completed_at IS NULL ORDER BY attempted_at, requested_at, code LIMIT 10",
+  ).all();
+  for (const { code } of pending.results) await attempt(env, code);
+}

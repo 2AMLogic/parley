@@ -13,7 +13,7 @@ under an open licence that allows commercial use.
 ## What will be here
 
 - **Contribution site:** record short role-play conversations with a partner, or check others' transcripts and
-  translations.
+  translations. [Contributor accounts and local setup](site/README.md).
 - **Dataset:** audio, transcripts and English–Spanish translations, with a fixed test set whose speakers never appear
   in training. The on-disk format is in [`docs/dataset-format.md`](docs/dataset-format.md).
 - **Ingest:** checks each uploaded track, keeps it, writes a mono 16 kHz copy and finds the stretches of speech

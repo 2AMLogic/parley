@@ -197,6 +197,10 @@ npx wrangler dev        # http://localhost:8787/
 npx wrangler deploy     # publishes the preview
 ```
 
+The contributor Worker can run alongside the preview on `http://localhost:8788` with
+`site/wrangler.contributors.jsonc`. The dataset export Worker uses `site/wrangler.export.jsonc`.
+For local migrations and startup commands, see the [site instructions](../site/README.md).
+
 Checked with wrangler 4.176.2 on 2026-12-22: `wrangler deploy --dry-run` reads the directory, and under
 `wrangler dev` the index, a role page and a JSON file are served and an unknown path is a 404.
 
