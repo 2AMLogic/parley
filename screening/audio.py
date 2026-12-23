@@ -94,7 +94,7 @@ def _selected(record: dict, state: SessionState) -> Iterator[tuple[str, str, Spa
             own = (segment["start"], segment["end"])
             yield segment["id"], segment["track"], own, state.partners.get(segment["id"])
     for hold in state.holds:
-        if hold.disposition == MASKED and hold.place:
+        if hold.disposition == MASKED:
             yield hold.id, hold.place.track, (hold.place.start, hold.place.end), hold.partner
 
 

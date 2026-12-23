@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      - 'ingest/**'
       - 'scenarios/**'
       - 'schema/*.schema.json'
       - '.github/workflows/contributors.yml'
@@ -11,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'ingest/**'
       - 'scenarios/**'
       - 'schema/*.schema.json'
       - '.github/workflows/contributors.yml'
@@ -32,7 +34,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install ..
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --group ../pyproject.toml:ingest ..
       - run: npm ci
       - run: npm run check:deploy
       - name: Dry-run both Workers in both environments without credentials

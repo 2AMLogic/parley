@@ -33,24 +33,24 @@
   "triggers": { "crons": ["*/5 * * * *"] },
   "env": {
     "staging": {
-      "routes": [{ "pattern": "staging.parley.invalid", "custom_domain": true }],
+      "routes": [{ "pattern": "staging.parleyproject.org", "custom_domain": true }],
       "vars": {
         "CONTRIBUTOR_SIGNUP": "false",
-        "SITE_ORIGIN": "https://staging.parley.invalid",
-        "EMAIL_FROM": "signin@parley.invalid",
+        "SITE_ORIGIN": "https://staging.parleyproject.org",
+        "EMAIL_FROM": "signin@mail.parleyproject.org",
         "SECOND_PASS_RATE": "0.1",
       },
       "d1_databases": [
         {
           "binding": "IDENTITY",
           "database_name": "parley-identity-staging",
-          "database_id": "00000000-0000-4000-8000-000000000011",
+          "database_id": "1f5438f2-5cea-478a-8c34-63ca92e881dd",
           "migrations_dir": "migrations/identity",
         },
         {
           "binding": "DATASET",
           "database_name": "parley-dataset-staging",
-          "database_id": "00000000-0000-4000-8000-000000000012",
+          "database_id": "a17e7db3-7d87-4d7c-afdd-15fd03b8f25f",
           "migrations_dir": "migrations/dataset",
         },
       ],
@@ -60,24 +60,24 @@
       "send_email": [{ "name": "EMAIL" }],
     },
     "production": {
-      "routes": [{ "pattern": "parley.invalid", "custom_domain": true }],
+      "routes": [{ "pattern": "parleyproject.org", "custom_domain": true }],
       "vars": {
         "CONTRIBUTOR_SIGNUP": "false",
-        "SITE_ORIGIN": "https://parley.invalid",
-        "EMAIL_FROM": "signin@parley.invalid",
+        "SITE_ORIGIN": "https://parleyproject.org",
+        "EMAIL_FROM": "signin@mail.parleyproject.org",
         "SECOND_PASS_RATE": "0.1",
       },
       "d1_databases": [
         {
           "binding": "IDENTITY",
           "database_name": "parley-identity-production",
-          "database_id": "00000000-0000-4000-8000-000000000021",
+          "database_id": "0762b548-44a2-4748-acdf-95a3a328061f",
           "migrations_dir": "migrations/identity",
         },
         {
           "binding": "DATASET",
           "database_name": "parley-dataset-production",
-          "database_id": "00000000-0000-4000-8000-000000000022",
+          "database_id": "d2492023-c881-41bc-86cc-e450798613f6",
           "migrations_dir": "migrations/dataset",
         },
       ],

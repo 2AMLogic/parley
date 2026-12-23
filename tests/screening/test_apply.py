@@ -480,7 +480,7 @@ class TestExclude:
         assert problems == [f"{candidate}: {NO_SESSION}"]
         assert read_json(at(candidate, ("manifest.json",)))["items"] == []
         assert not at(candidate, ("sessions",)).exists() and not at(candidate, ("audio",)).exists()
-        assert load_state(states / "SE0001.json").excluded is not None
+        assert load_state(states / "SE0001.json").exclusion is not None
 
 
 class TestHeldDecision:

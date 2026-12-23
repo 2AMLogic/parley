@@ -14,23 +14,23 @@
   ],
   "env": {
     "staging": {
-      "routes": [{ "pattern": "export.staging.parley.invalid", "custom_domain": true }],
+      "routes": [{ "pattern": "export-staging.parleyproject.org", "custom_domain": true }],
       "d1_databases": [
         {
           "binding": "DATASET",
           "database_name": "parley-dataset-staging",
-          "database_id": "00000000-0000-4000-8000-000000000012",
+          "database_id": "a17e7db3-7d87-4d7c-afdd-15fd03b8f25f",
           "migrations_dir": "migrations/dataset",
         },
       ],
     },
     "production": {
-      "routes": [{ "pattern": "export.parley.invalid", "custom_domain": true }],
+      "routes": [{ "pattern": "export.parleyproject.org", "custom_domain": true }],
       "d1_databases": [
         {
           "binding": "DATASET",
           "database_name": "parley-dataset-production",
-          "database_id": "00000000-0000-4000-8000-000000000022",
+          "database_id": "d2492023-c881-41bc-86cc-e450798613f6",
           "migrations_dir": "migrations/dataset",
         },
       ],

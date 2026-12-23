@@ -48,7 +48,7 @@ def features(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
     count = -(-samples.size // _HOP)
     lead = (_FRAME - _HOP) // 2  # centre each frame on its 10 ms
-    padded = np.concatenate([np.zeros(lead), samples, np.zeros(_FRAME)]).astype(np.float32)
+    padded = np.pad(np.asarray(samples, dtype=np.float32), (lead, _FRAME))
     frames = np.lib.stride_tricks.sliding_window_view(padded, _FRAME)[::_HOP][:count]
     window = np.hanning(_FRAME).astype(np.float32)
     frequency = np.fft.rfftfreq(_FFT, 1 / RATE)

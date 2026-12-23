@@ -50,7 +50,7 @@ OFFSET = "offset"
 INTERVAL = "interval"
 PARTNER_MODES = (NO_PICKUP, OFFSET, INTERVAL)
 REVIEWER_CODE = re.compile(r"^R[0-9]{4}$")
-FLAG_ID = re.compile(r"^(SE[0-9]{4})/(SG[0-9]{4})/(transcript|translation)#m?([0-9]+)$")
+FLAG_ID = re.compile(r"^(SE[0-9]{4})/(SG[0-9]{4})/(transcript|translation)#([0-9]+)$")
 HOLD_ID = re.compile(r"^(SE[0-9]{4})/(SG[0-9]{4})/audio#([0-9]+)$")
 
 
@@ -72,9 +72,9 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def flag_id(session: str, segment: str, field_name: str, index: int, prefix: str = "") -> str:
+def flag_id(session: str, segment: str, field_name: str, index: int) -> str:
     """The id of the flag that was given ``index`` among those of one text field of a segment."""
-    return f"{session}/{segment}/{field_name}#{prefix}{index}"
+    return f"{session}/{segment}/{field_name}#{index}"
 
 
 def parse_flag_id(value: str) -> tuple[str, str, str, int]:
@@ -161,14 +161,13 @@ class Hold:
     The reviewer decided on speech at ``place``. Then the segment was removed, moved, or its text
     was screened afresh, and the recording still holds that speech. The decision waits here until
     a reviewer settles it: ``masked`` silences ``place`` and its span on the other track, and
-    ``cleared`` withdraws it. ``place`` is ``None`` when the record that held the decision kept no
-    intervals.
+    ``cleared`` withdraws it.
     """
 
     id: str
     segment: str
     decision: str
-    place: Place | None
+    place: Place
     partner: Partner | None = None
     disposition: str | None = None
     by: str | None = None
@@ -176,7 +175,7 @@ class Hold:
 
     def __str__(self) -> str:
         what = "drop" if self.decision == DROPPED else "mask"
-        return f"a {what} of {self.place}" if self.place else f"a {what} with no recorded interval"
+        return f"a {what} of {self.place}"
 
 
 @dataclass(frozen=True)
@@ -202,7 +201,6 @@ class SessionState:
     places: dict[str, Place] = field(default_factory=dict)
     holds: list[Hold] = field(default_factory=list)
     issued: dict[str, dict[str, int]] = field(default_factory=dict)
-    id_prefix: str = ""
 
     def __post_init__(self) -> None:
         """Count every flag the record holds among the ids its field has given out."""
@@ -240,14 +238,6 @@ class SessionState:
             if flag.segment == segment and field_name in (None, flag.field)
         ]
 
-    @property
-    def excluded(self) -> Exclusion | None:
-        """The recording-level decision, including one made on a flag in a legacy record."""
-        if self.exclusion is not None:
-            return self.exclusion
-        decided = [*self.flags, *self.holds]
-        return next((Exclusion(d.by, d.at) for d in decided if d.disposition == EXCLUDED), None)
-
     def dropped(self) -> set[str]:
         """The segments a reviewer dropped."""
         return {flag.segment for flag in self.flags if flag.disposition == DROPPED}
@@ -273,9 +263,7 @@ class SessionState:
             sid = segment["id"]
             if sid not in self.fields:
                 continue
-            if sid not in self.places:
-                found[sid] = "its track and interval were not recorded when it was screened"
-            elif self.places[sid] != Place(segment["track"], segment["start"], segment["end"]):
+            if self.places[sid] != Place(segment["track"], segment["start"], segment["end"]):
                 found[sid] = "moved since screening"
         present = {segment["id"] for segment in record["segments"]}
         for sid in sorted(self.fields.keys() - present):
@@ -284,8 +272,6 @@ class SessionState:
 
     def covered(self, hold: Hold) -> bool:
         """Whether a current decision covers the held speech on both tracks."""
-        if hold.place is None:
-            return False
         pickup = hold.partner.span(hold.place.start, hold.place.end) if hold.partner else None
         for segment, place in self.places.items():
             if not place.contains(hold.place) or self.decision(segment) is None:
@@ -307,14 +293,12 @@ class SessionState:
         settled as a mask needs the other track and an interval that fits the recording, as a
         mask on a segment does.
         """
-        if self.excluded:
+        if self.exclusion:
             return []
         problems = []
         for hold in self.holds:
             reason = None
-            if hold.place is None and hold.disposition in (None, MASKED):
-                reason = f"{hold}: clear it after checking both tracks or exclude the recording"
-            elif hold.disposition is None:
+            if hold.disposition is None:
                 if not self.covered(hold):
                     reason = (
                         f"{hold} is no longer carried by a flag; settle it as masked or cleared"
@@ -337,7 +321,7 @@ class SessionState:
         text go either way. A mask or a drop needs the segment's ``Partner``: without it the speech
         may remain on the other track.
         """
-        if self.excluded:
+        if self.exclusion:
             return []
         dropped = self.dropped()
         problems = []
@@ -427,7 +411,7 @@ def _hold(item: Any, session: str) -> Hold:
             id=item["id"],
             segment=item["segment"],
             decision=item["decision"],
-            place=None if item["place"] is None else _place(item["place"], str(item["id"])),
+            place=_place(item["place"], str(item["id"])),
             partner=None if item["partner"] is None else _partner(item["partner"], str(item["id"])),
             disposition=item.get("disposition"),
             by=item.get("by"),
@@ -470,19 +454,24 @@ def _issued(data: Any, session: str) -> dict[str, dict[str, int]]:
 
 
 def from_json(data: Any, session: str) -> SessionState:
-    """The record in ``data``, which must be a supported record of ``session``.
+    """The record in ``data``, which must be a version ``STATE_VERSION`` record of ``session``.
 
-    A record older than version 3 kept no intervals: it reads with no places, so the release check
-    asks for another screen of its session. Versions 1–3 did not count retired flag ids, and a
-    version 4 record may have been upgraded with an incomplete count. Keep their surviving ids,
-    but reserve a distinct prefix for all future matches, even after a save with no flags.
+    Only the shape a screen writes is read. A record of any other shape is refused, so that a
+    command reports it and leaves it as it is: one written before this version or upgraded from
+    one, and one where a screened segment or a held decision has no track and interval. Its
+    session is screened again into a new record.
     """
     if (
         not isinstance(data, dict)
-        or data.get("version") not in (1, 2, 3, 4, STATE_VERSION)
+        or data.get("version") != STATE_VERSION
         or data.get("session") != session
     ):
         raise StateError(f"{session}: unsupported version or wrong session in review record")
+    if data.get("id_prefix"):
+        raise StateError(
+            f"{session}: the record was upgraded from a version before {STATE_VERSION}; screen "
+            "the session into a new record"
+        )
     try:
         fields = {}
         for segment, by_field in data["fields"].items():
@@ -493,16 +482,14 @@ def from_json(data: Any, session: str) -> SessionState:
                         f"{session}/{segment}.{field_name}: not the digest of a text field"
                     )
                 fields[segment][field_name] = value
-        exclusion = data["exclusion"] if data["version"] >= 2 else None
-        placed = data["version"] >= 3
+        exclusion = data["exclusion"]
         state = SessionState(
-            id_prefix=data["id_prefix"] if data["version"] >= 5 else "m",
-            issued=_issued(data["issued"], session) if data["version"] >= 4 else {},
+            issued=_issued(data["issued"], session),
             places={
                 segment: _place(value, f"{session}/{segment}")
-                for segment, value in (data["places"].items() if placed else ())
+                for segment, value in data["places"].items()
             },
-            holds=[_hold(item, session) for item in (data["holds"] if placed else ())],
+            holds=[_hold(item, session) for item in data["holds"]],
             exclusion=Exclusion(**exclusion) if exclusion is not None else None,
             session=session,
             screened_at=str(data["screened_at"]),
@@ -519,15 +506,18 @@ def from_json(data: Any, session: str) -> SessionState:
         if isinstance(error, StateError):
             raise
         raise StateError(f"{session}: malformed review record: {error}") from error
-    if state.id_prefix not in ("", "m"):
-        raise StateError(f"{session}: unknown flag id prefix")
     if state.fill is not None and not isinstance(state.fill, str):
         raise StateError(f"{session}: fill is not a digest")
     if len({hold.id for hold in state.holds}) != len(state.holds):
         raise StateError(f"{session}: two held decisions share an id")
     if len({flag.id for flag in state.flags}) != len(state.flags):
         raise StateError(f"{session}: two flags share an id")
-    state.exclusion = state.excluded
+    screened = state.fields.keys() | {flag.segment for flag in state.flags}
+    if unplaced := screened - state.places.keys():
+        raise StateError(
+            f"{session}/{min(unplaced)}: its track and interval were not recorded when it was "
+            "screened; screen the session into a new record"
+        )
     return state
 
 
@@ -545,10 +535,9 @@ def _partner_json(partner: Partner) -> dict[str, Any]:
 def to_json(state: SessionState) -> dict[str, Any]:
     return {
         "version": STATE_VERSION,
-        "id_prefix": state.id_prefix,
         "session": state.session,
         "screened_at": state.screened_at,
-        "exclusion": asdict(state.excluded) if state.excluded else None,
+        "exclusion": asdict(state.exclusion) if state.exclusion else None,
         "fill": state.fill,
         "fill_problem": state.fill_problem,
         "fields": {segment: dict(by_field) for segment, by_field in sorted(state.fields.items())},
@@ -576,7 +565,7 @@ def to_json(state: SessionState) -> dict[str, Any]:
                 "id": hold.id,
                 "segment": hold.segment,
                 "decision": hold.decision,
-                "place": asdict(hold.place) if hold.place else None,
+                "place": asdict(hold.place),
                 "partner": _partner_json(hold.partner) if hold.partner else None,
                 "disposition": hold.disposition,
                 "by": hold.by,
