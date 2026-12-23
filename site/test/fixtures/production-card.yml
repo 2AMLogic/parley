@@ -1,0 +1,33 @@
+# A synthetic production card for tests only. Real production text comes from paid writers.
+id: test-cafe-order
+version: 1
+status: production
+setting: Cafe counter
+written_by: R0001
+checked_by: R0002
+details:
+  customer_name: {kind: name, label: {en: Your name, es: Nombre del cliente}}
+  order_code: {kind: code, label: {en: Order code, es: Código del pedido}}
+  price: {kind: amount, label: {en: Price, es: Precio}}
+  table_number: {kind: number, min: 1, max: 20, label: {en: Table number, es: Número de mesa}}
+roles:
+  A:
+    language: en
+    goal: >-
+      You are ordering a coffee at a cafe counter under the name {customer_name}. Ask for
+      your order with {order_code}, confirm the price and ask where to sit.
+    constraints:
+      - Speak only English.
+      - Give the order code {order_code} when asked.
+      - Do not give any name, number or address that is not on this card.
+    details: [customer_name, order_code, price]
+  B:
+    language: es
+    goal: >-
+      Eres la persona que atiende en la cafetería. Atiende a {customer_name}, di cuánto
+      debe pagar y en qué mesa puede sentarse.
+    constraints:
+      - Habla solo en español.
+      - Pide el código del pedido antes de dar cualquier información.
+      - No des ningún nombre, número o dirección que no esté en esta tarjeta.
+    details: [customer_name, price, table_number]

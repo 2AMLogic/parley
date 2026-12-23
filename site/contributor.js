@@ -10,8 +10,12 @@ import {
   verifyScript,
 } from "./pages.js";
 import { recorderScript, recorderWorklet } from "./recorder-client.js";
+import { roomClient } from "./room-client.js";
+import { Room, room } from "./room.js";
 import { scheduled, withdraw } from "./withdrawal.js";
 import { reviewGet, reviewSave } from "./review.js";
+
+export { Room };
 
 function currentTerms(env) {
   const version = env.TERMS_VERSION?.trim();
@@ -140,6 +144,11 @@ async function get(request, env, path) {
   if (path === "/recorder-worklet.js") return script(recorderWorklet);
   // The time that both recorders of a session measure themselves against.
   if (path === "/clock") return Response.json({ now: Date.now() }, { headers: { "Cache-Control": "no-store" } });
+  if (path === "/room.js") return script(roomClient);
+  if (path === "/room" || path.startsWith("/room/")) {
+    const [id, ...routes] = path.slice(6).split("/");
+    return room(request, env, id, routes, await authorizeRecording(request, env));
+  }
   const open = env.CONTRIBUTOR_SIGNUP === "true";
   if (path === "/review" || path.startsWith("/review/")) {
     return reviewGet(request, env, path, await signedIn(request, env));

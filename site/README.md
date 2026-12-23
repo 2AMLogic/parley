@@ -5,7 +5,7 @@ This directory contains three Cloudflare Workers. See the [site stack decision](
 | Worker | Wrangler config | Purpose |
 | --- | --- | --- |
 | Cue-card preview | `wrangler.jsonc` (default) | Serves the generated static files in `dist/`. |
-| Contributor and reviewer accounts | `wrangler.contributors.jsonc` | Handles sign-in, enrollment, consent, withdrawal and private segment review. |
+| Contributor and reviewer accounts | `wrangler.contributors.jsonc` | Handles sign-in, adult enrollment, consent, withdrawal, paired recording rooms and private segment review. |
 | Dataset export | `wrangler.export.jsonc` | Serves the release job through a dataset-only D1 binding. |
 
 ## Cue-card preview
@@ -32,7 +32,30 @@ npx wrangler dev --local --config wrangler.contributors.jsonc --var CONTRIBUTOR_
 
 Visit `http://localhost:8788` and enter a synthetic email. Wrangler prints the path to the simulated email text. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days.
 
-To run the browser sign-in, reviewer, contributor, export and recorder checks, install the `flac` command, Chromium (`npx playwright install --with-deps --only-shell chromium`) and ingest (`python -m pip install --group ../pyproject.toml:ingest ..`, with pip 25.1 or later), then run `npm test`. The tests generate audio in a temporary directory and use local databases, a private test bucket and a simulated email binding.
+To run the site's checks, install ingest (`python -m pip install --group ../pyproject.toml:ingest ..`, with pip 25.1 or later), the `flac` command and Chromium (`npx playwright install --with-deps chromium`), then run `npm test`. The tests generate audio in a temporary directory and use local databases, a private test bucket and a simulated email binding. The room test uses full Chromium to set microphone permissions independently for each participant.
+
+## Pair contributors in a room
+
+A room is one paired session. The operator names the two speakers and a card; each contributor then joins from this site, checks their microphone and hears their partner over a live call. From `site/`, with the package installed and the dataset migrations applied:
+
+```sh
+node pair.js S0001 S0002 pharmacy-pickup
+```
+
+The command registers the session and both speaker codes in the dataset `sessions` table, with the first speaker as role A and the second as role B, and keeps the card beside the session in the `rooms` table: its id, its version, the invented details of one fill, and each role's half of that fill. The session ID is chosen inside the insert, so two pairings cannot take the same one. The card is named by its id or by the path of a card file. `--seed N` fixes the fill and `--today YYYY-MM-DD` the day its dates count from.
+
+For a deployed site, pass a private Wrangler config as the last argument. Give its `DATASET` binding `"remote": true` and authenticate Wrangler as the operator; the command writes to that database through Wrangler's platform proxy. Wrangler warns that the `Room` Durable Object will not work in local development; the command does not use it.
+
+Pairing refuses what could never be released, or should not be recorded:
+
+- An unknown speaker, or one who has withdrawn.
+- Two speakers in different dataset splits. The export drops such a session, so it could never be released.
+- A speaker whose first language is not the language of their role. The primary language subtag is compared, so `es-MX` matches a role that speaks `es`.
+- An `example` or `draft` card. Contributors record with `production` cards only ([who writes the text](../docs/cue-cards.md#who-writes-the-text)). `--allow-unchecked` admits an unchecked card. It is off by default and is for staging and tests only: the first staging session (#95) runs with a placeholder card.
+
+Each contributor opens `/room/<session>` signed in. Entry calls `authorizeRecording`, so a signed-out, ineligible or withdrawn contributor, or one without current consent, cannot enter, and a speaker who is not assigned to the room cannot either. The page and `GET /room/<session>/card` hold that speaker's role and half of the card and nothing of the other role. The browser reads its ICE servers from the same JSON.
+
+The call is WebRTC between the two browsers ([stack decision](../docs/decisions/0001-stack.md)). `GET /room/<session>/signal` is a WebSocket to the `Room` Durable Object, which relays the signalling between the two browsers; it refuses a request without the site's own `Origin`. `ROOM_ICE_SERVERS` is a JSON list of `RTCIceServer` values, empty by default: local tests need none. Malformed JSON or an invalid server list prevents joining the call. Set the list as a secret when it holds credentials. With a TURN server in the list, the call uses the relay only, so neither contributor's browser learns the other's address and a strict NAT or firewall does not block the call. The list reaches the browsers as it is, so its credentials must stay valid for the session; issuing short-lived TURN credentials on the server is left for #95.
 
 ## Record a microphone
 

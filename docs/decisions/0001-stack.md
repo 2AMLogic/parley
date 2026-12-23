@@ -76,10 +76,19 @@ The contribution site needs four things before any site code lands. The site iss
 
 - **Web framework.** The issue asked for one; the approved table names the platform only. #6 should choose
   a framework that builds to Workers and can record audio and hold a WebRTC call in the browser.
+  **Decided on 2026-12-23 with the paired room (#92): no framework.** The contributor Worker stays plain ES
+  modules on Workers, as #5 built it. The room adds a Durable Object for signalling and one browser script.
 - **Live-call transport.** The approved table has no entry for the call between two contributors (#6).
   Cloudflare Realtime is the matching service on this stack: $0.05 per GB sent to browsers, with the first
   1,000 GB free each month. At 1,000 recorded hours and 64 kbit/s per listener that is about 58 GB, so it
-  would cost nothing.
+  would cost nothing. **Decided on 2026-12-23 with the paired room (#92): WebRTC between the two browsers,
+  signalled through a Durable Object in the contributor Worker.** It needs no account-level app or credential,
+  so the same code runs in local development and in CI. The Worker supplies the ICE servers: with none, as in
+  tests, the browsers connect directly; with a TURN server configured, the call uses the relay only, so neither
+  contributor's browser learns the other's address and a strict NAT or firewall does not block it. Cloudflare
+  Realtime was the alternative: it relays every call by construction, but it needs a Realtime app and credentials
+  for every call, which keeps it out of local development and CI. Signalling sits behind one WebSocket route, so
+  the transport can change without touching the room pages.
 - **Which GPU provider.** The decision names Lambda or AWS. #8 and #9 size the jobs.
 - **Who sends the sign-in email.** The cost below assumes Cloudflare Email Service. Another sender changes
   the email line only.

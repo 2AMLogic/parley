@@ -6,7 +6,16 @@ import argparse
 import sys
 from pathlib import Path
 
-from training.mt import backtranslate, card, data, evaluate, quantize, train, vocabulary
+from training.mt import (
+    backtranslate,
+    card,
+    data,
+    evaluate,
+    quantize,
+    ternary,
+    train,
+    vocabulary,
+)
 from training.mt.common import MtError
 from training.mt.config import load
 from training.mt.translate import Translator
@@ -128,6 +137,17 @@ def _quantize(args: argparse.Namespace) -> dict:
     return written
 
 
+def _export_ternary(args: argparse.Namespace) -> dict:
+    written = ternary.export(Path(args.checkpoint))
+    sizes = written["quantization"]["bytes"]
+    print(
+        f"{written['file']}: {written['bytes']:,} bytes (ternary weights and their scales "
+        f"{sizes['ternary']:,}, float32 tensors {sizes['full_precision']:,}), "
+        f"sha256 {written['sha256']}"
+    )
+    return written
+
+
 def _results(args: argparse.Namespace) -> dict:
     sys.stdout.write(card.results([Path(run_dir) for run_dir in args.run_dir]))
     return {"runs": len(args.run_dir)}
@@ -196,6 +216,13 @@ def main(argv: list[str] | None = None) -> int:
         help="weights per scale at 4 bits (default: 128); 8 bits uses one scale per row",
     )
     command = commands.add_parser(
+        "export-ternary",
+        help="write a checkpoint with packed 2-bit weights beside one trained with ternary weights",
+    )
+    command.add_argument(
+        "--checkpoint", required=True, help="path to the .pt file a ternary run wrote"
+    )
+    command = commands.add_parser(
         "results", help="write the results table for the given run directories"
     )
     command.add_argument("--run-dir", action="append", required=True)
@@ -212,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         "card": _card,
         "baseline": _baseline,
         "quantize": _quantize,
+        "export-ternary": _export_ternary,
         "results": _results,
     }
     try:

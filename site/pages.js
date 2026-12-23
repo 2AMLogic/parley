@@ -14,6 +14,10 @@ export function escapeHtml(value) {
   );
 }
 
+// The room page also connects to its own origin for the call (docs/decisions/0001-stack.md).
+const policy = (connect = "") =>
+  `default-src 'none'; style-src 'unsafe-inline'; script-src 'self';${connect} form-action 'self'; base-uri 'none'; frame-ancestors 'none'`;
+
 export function page(title, body, status = 200, headers = {}) {
   return new Response(
     `<!doctype html>
@@ -38,8 +42,7 @@ export function page(title, body, status = 200, headers = {}) {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "Referrer-Policy": "same-origin",
-        "Content-Security-Policy":
-          "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy": policy(),
         "X-Content-Type-Options": "nosniff",
         ...headers,
       },
@@ -150,6 +153,122 @@ export function recorderPanel(language) {
       .join("")}</p>`;
   return `<section class="recorder" aria-label="${text.label}">${line("state", "idle", "interrupted")}
     ${line("connection", "connecting", "reconnecting")}<p>${text.time} <time>00:00</time></p></section>`;
+}
+
+// A participant reads the room in the language of their role, like the card itself.
+const roomText = {
+  en: {
+    languages: { en: "English", es: "Spanish" },
+    title: "Your recording room",
+    role: "Speaker {code}, you are role {role} and you speak {language}. Session {session}.",
+    join: [
+      "Find a quiet place and wear headphones if you can, so that only your voice is recorded.",
+      "Check your microphone. Your browser asks whether it may use it.",
+      "When the check passes, join the call and wait for your partner. Then follow your cue card.",
+    ],
+    check: "Check my microphone",
+    checking:
+      "Speak as you normally would. We are checking that your microphone picks up your voice.",
+    denied:
+      "Your browser did not let us use the microphone. To allow it, open this site's settings " +
+      "from the padlock or camera icon in the address bar, allow the microphone, then come back here.",
+    retry: "Try again",
+    passed: "Your microphone works.",
+    start: "Join the call",
+    waiting: "Waiting for your partner.",
+    connecting: "Connecting to your partner.",
+    connected: "Connected. You can talk to your partner now.",
+    left: "Your partner has left the room.",
+    closed: "The connection to the room closed. Reload this page to join again.",
+    card: "Your cue card",
+    meta: "Card {card}, version {version}, role {role}.",
+    goal: "Your goal",
+    rules: "Rules",
+    details: "Details you can use",
+    placeholder:
+      "This is a placeholder card: its text has not been checked for a recorded session. ",
+    invented:
+      "Every detail on this card was invented for this conversation. Never use a real name, " +
+      "number or address.",
+    javascript: "Enable JavaScript to check your microphone and join the call.",
+  },
+  es: {
+    languages: { en: "inglés", es: "español" },
+    title: "Tu sala de grabación",
+    role: "Hablante {code}, eres el rol {role} y hablas en {language}. Sesión {session}.",
+    join: [
+      "Busca un lugar silencioso y usa auriculares si puedes, para que solo se grabe tu voz.",
+      "Comprueba tu micrófono. El navegador te pedirá permiso para usarlo.",
+      "Cuando la comprobación pase, entra en la llamada y espera a tu pareja. Después sigue tu tarjeta de rol.",
+    ],
+    check: "Comprobar mi micrófono",
+    checking: "Habla con normalidad. Estamos comprobando que tu micrófono capta tu voz.",
+    denied:
+      "Tu navegador no nos dejó usar el micrófono. Para permitirlo, abre los ajustes de este " +
+      "sitio desde el candado o el icono de cámara en la barra de direcciones, permite el " +
+      "micrófono y vuelve aquí.",
+    retry: "Reintentar",
+    passed: "Tu micrófono funciona.",
+    start: "Entrar en la llamada",
+    waiting: "Esperando a tu pareja.",
+    connecting: "Conectando con tu pareja.",
+    connected: "Conectado. Ya puedes hablar con tu pareja.",
+    left: "Tu pareja ha salido de la sala.",
+    closed: "Se cerró la conexión con la sala. Vuelve a cargar esta página para entrar de nuevo.",
+    card: "Tu tarjeta de rol",
+    meta: "Tarjeta {card}, versión {version}, rol {role}.",
+    goal: "Tu objetivo",
+    rules: "Normas",
+    details: "Datos que puedes usar",
+    placeholder:
+      "Esta es una tarjeta de marcador de posición: su texto no se ha revisado para una sesión grabada. ",
+    invented:
+      "Todos los datos de esta tarjeta se inventaron para esta conversación. No uses nunca un " +
+      "nombre, un número o una dirección reales.",
+    javascript: "Activa JavaScript para comprobar tu micrófono y entrar en la llamada.",
+  },
+};
+
+// `card` is the stored half of the cue card that this participant's role may see, and nothing
+// of the other role. The #room element names the session and the role for the client script
+// and the recorder.
+export function roomPage({ session, role, code, card }) {
+  const text = roomText[card.language] ?? roomText.en;
+  const names = {
+    code,
+    role,
+    session,
+    language: text.languages[card.language] ?? card.language,
+    card: card.card,
+    version: card.version,
+  };
+  const line = (key) => escapeHtml(text[key].replace(/\{(\w+)\}/g, (_, name) => names[name]));
+  const paragraph = (status) =>
+    `<p data-status="${status}"${status === "waiting" ? "" : " hidden"}>${escapeHtml(text[status])}</p>`;
+  const body = `<div lang="${escapeHtml(card.language)}">
+  <p>${line("role")}</p>
+  <ol>${text.join.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ol>
+  <section id="room" data-session="${escapeHtml(session)}" data-role="${role}">
+    <div data-step="idle"><button id="check" type="button">${escapeHtml(text.check)}</button></div>
+    <div data-step="checking" hidden><p>${escapeHtml(text.checking)}</p>
+    <meter id="level" min="0" max="1" value="0"></meter></div>
+    <div data-step="denied" hidden><p>${escapeHtml(text.denied)}</p>
+    <button id="retry" type="button">${escapeHtml(text.retry)}</button></div>
+    <div data-step="passed" hidden><p>${escapeHtml(text.passed)}</p>
+    <button id="join" type="button">${escapeHtml(text.start)}</button></div>
+    <div data-step="call" hidden>${["waiting", "connecting", "connected", "left", "closed"].map(paragraph).join("")}
+    <audio id="peer" autoplay></audio></div>
+    <noscript><p>${escapeHtml(text.javascript)}</p></noscript>
+  </section>
+  <h2>${escapeHtml(text.card)}</h2>
+  <p>${line("meta")}</p>
+  <h3>${escapeHtml(text.goal)}</h3><p>${escapeHtml(card.goal)}</p>
+  <h3>${escapeHtml(text.rules)}</h3><ul>${card.constraints.map((rule) => `<li>${escapeHtml(rule)}</li>`).join("")}</ul>
+  <h3>${escapeHtml(text.details)}</h3><dl>${card.details.map((detail) => `<dt>${escapeHtml(detail.label)}</dt><dd>${escapeHtml(detail.text)}</dd>`).join("")}</dl>
+  <p>${card.status === "production" ? "" : escapeHtml(text.placeholder)}${escapeHtml(text.invented)}</p>
+  </div>
+  <script src="/room.js"></script>`;
+  return page(text.title, body, 200, { "Content-Security-Policy": policy(" connect-src 'self';") });
 }
 
 export function verifyPage() {
