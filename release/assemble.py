@@ -180,7 +180,8 @@ def silence(samples: np.ndarray, rate: int, spans: Iterable[Span]) -> np.ndarray
     silenced = samples.copy()
     for start, end in spans:
         first, last = sample_span(start, end, rate)
-        silenced[max(first, 0) : min(last, silenced.size)] = 0
+        # Both ends are clamped: a negative slice end would count back from the end of the track.
+        silenced[max(first, 0) : max(last, 0)] = 0
     return silenced
 
 

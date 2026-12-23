@@ -270,6 +270,20 @@ def test_windows_are_clipped_to_the_track():
     )
 
 
+def test_a_window_wholly_before_the_other_track_silences_nothing_on_it():
+    # T0002 starts 5.0 s after T0001, so SG0001 [0.2, 0.8] reaches T0002 at [-5.3, -3.7].
+    record = detail(
+        ("tracks", [TRACKS[0], dict(TRACKS[1], offset=5.0)]),
+        segments=(("SG0001", "T0001", 0.2, 0.8), ("SG0002", "T0002", 1.0, 2.0)),
+    )
+    record["segments"][0].update(transcript=text("unreviewed"))
+    audio = {t["id"]: track(8.0, seed=n) for n, t in enumerate(TRACKS)}
+    session = build(record, audio)
+    # The whole of T0002, the kept segment included, is still the recording.
+    assert np.array_equal(decode(session.audio["T0002"])[0], decode(audio["T0002"])[0])
+    assert [s["id"] for s in session.record["segments"]] == ["SG0002"]
+
+
 # The session record.
 
 
