@@ -3,7 +3,16 @@
 import pytest
 
 from scenarios.details import fill, record
-from screening.patterns import allowed_names, screen_text
+from screening.patterns import (
+    LINKS,
+    NOT_NAMES,
+    NOT_SPANISH_STREET_NAMES,
+    NOT_STREET_NAMES,
+    TITLES,
+    _fold,
+    allowed_names,
+    screen_text,
+)
 from tests.scenarios.support import card
 from tests.screening.support import SEED, TODAY
 
@@ -179,6 +188,8 @@ def test_a_name_from_another_fill_is_flagged():
         "I watch the 2025-2026 season.",
         "Tomorrow is fine for me.",
         "Mañana a las tres.",
+        "Nos vemos el Miércoles por la tarde.",
+        "Nos vemos el Sábado por la mañana.",
         "Bueno, gracias a Dios.",
         "El uno es para ti.",
         "Tengo dos hijos y tres perros.",
@@ -196,6 +207,16 @@ def test_a_capitalised_run_that_is_not_a_name_is_left_to_the_reviewer():
     assert found("I flew to New York last week.") == [("name", "New York")]
     assert found("I live in Fairholm now.") == [("name", "Fairholm")]
     assert found("Nos vemos el lunes, vale?") == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [NOT_STREET_NAMES, NOT_SPANISH_STREET_NAMES, TITLES, LINKS, NOT_NAMES],
+    ids=["NOT_STREET_NAMES", "NOT_SPANISH_STREET_NAMES", "TITLES", "LINKS", "NOT_NAMES"],
+)
+def test_every_word_list_entry_equals_its_own_fold(words):
+    """A lookup folds the word it tests, so an entry that is not already folded never matches."""
+    assert {entry for entry in words if _fold(entry) != entry} == set()
 
 
 def test_spans_are_character_offsets_into_the_text():
