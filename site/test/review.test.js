@@ -173,6 +173,45 @@ test("import rejects unknown or mismatched speakers and cleans up a withdrawal d
   assert.equal(await audio.head(key), null);
 });
 
+test("a matching import retry removes late audio after another writer published the session", async () => {
+  await importSession(env, path);
+  assert.equal((await withdraw(env, "S0001")).status, 200);
+  // Seed the storage state left by an interrupted upload to the already published session.
+  await env.AUDIO.put(key, flac);
+  await assert.rejects(importSession(env, path), /withdrawn/);
+  assert.equal(await env.AUDIO.head(key), null);
+  assert.ok(await env.AUDIO.head("tracks/S0002/SE0001/T0002/normalised.flac"));
+});
+
+test("a failed late deletion stays queued until a fresh withdrawal pass drains the speaker prefix", async () => {
+  await importSession(env, path);
+  assert.equal((await withdraw(env, "S0001")).status, 200);
+  const audio = env.AUDIO;
+  const failedDelete = {
+    async delete() {
+      throw Error("temporary storage failure");
+    },
+  };
+  const olderPass = {
+    async list(options) {
+      const page = await audio.list(options);
+      assert.equal(page.objects.length, 0);
+      await audio.put(key, flac);
+      await assert.rejects(importSession({ ...env, AUDIO: failedDelete }, path), /temporary storage failure/);
+      return page;
+    },
+  };
+  assert.equal((await withdraw({ ...env, AUDIO: olderPass }, "S0001")).status, 202);
+  const completion = () =>
+    env.DATASET.prepare("SELECT completed_at FROM withdrawals WHERE code='S0001'").first("completed_at");
+  assert.equal(await completion(), null);
+  assert.ok(await audio.head(key));
+  await contributor.scheduled({}, env);
+  assert.equal(await audio.head(key), null);
+  assert.ok(await completion());
+  assert.ok(await audio.head("tracks/S0002/SE0001/T0002/normalised.flac"));
+});
+
 // The machine-draft writer is allowed to seed only version one.
 function draft() {
   const text = (value) =>

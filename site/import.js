@@ -96,10 +96,39 @@ export async function importSession(env, path) {
       .bind(...pair, session),
   ]);
   const claim = imported.results[0];
+
+  async function discardIneligibleTracks() {
+    // Another writer may have published this import while our upload was in flight.
+    // Preserve the other speaker's published track. Discard both if still unpublished.
+    const { results: withdrawn } = await db
+      .prepare(
+        `SELECT w.code, i.ready FROM review_imports i CROSS JOIN withdrawals w
+         WHERE i.session=? AND w.code IN (?,?)`,
+      )
+      .bind(session, a, b)
+      .all();
+    if (!withdrawn.length) return;
+    const discard = withdrawn[0].ready
+      ? files.filter((file) => withdrawn.some((w) => w.code === file.speaker))
+      : files;
+    try {
+      await env.AUDIO.delete(discard.map(key));
+    } catch (error) {
+      // The withdrawal may already have finished. Let the scheduled worker retry
+      // the speaker prefixes, even if an older cleanup pass is still completing.
+      await db
+        .prepare(
+          `UPDATE withdrawals SET completed_at=NULL, cleanup_generation=cleanup_generation+1
+           WHERE code IN (?,?)`,
+        )
+        .bind(a, b)
+        .run();
+      throw error;
+    }
+  }
+
   if (!claim?.eligible) {
-    // An interrupted writer might have left a late object. A retry of that exact
-    // import can finish its cleanup even after the withdrawal job has drained.
-    if (claim?.fingerprint === fingerprint && !claim.ready) await env.AUDIO.delete(files.map(key));
+    if (claim?.fingerprint === fingerprint) await discardIneligibleTracks();
     throw new Error("Unknown, withdrawn or mismatched session speakers");
   }
   requireInput(
@@ -111,7 +140,7 @@ export async function importSession(env, path) {
   async function checkSpeakers() {
     const allowed = await db.prepare(eligible).bind(...pair).first();
     if (allowed) return;
-    await env.AUDIO.delete(files.map(key));
+    await discardIneligibleTracks();
     throw new Error("Speaker withdrew during import");
   }
 
