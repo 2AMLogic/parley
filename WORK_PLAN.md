@@ -7,13 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T13:37:02Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T14:50:51Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#100**: feat: let Prolific participants enter with a verified study link *(held: champion merge-risk hold)*
-- **#111**: feat: add a sampled second review pass with agreement and work counts *(held: champion critical-file hold)*
+_None._
 
 ## Very Important
 
@@ -26,11 +25,8 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#6**: Paired recording session in the browser *(held)*
-- **#57**: Deploy the contribution site: staging, then production
-- **#58**: Let Prolific participants take part without giving an email address
 - **#59**: Contributor terms, privacy notice and study description from the operator *(held)*
 - **#95**: Complete the contributor recording flow and verify the two-device play-test
-- **#102**: A refused multipart abort blocks a withdrawal's audio deletion
 
 ## Ready
 
@@ -49,21 +45,20 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#25**: Review quality and accounting: second-pass sampling, agreement report, time and task counts
-- **#57**: Deploy the contribution site: staging, then production
-- **#58**: Let Prolific participants take part without giving an email address
+- **#95**: Complete the contributor recording flow and verify the two-device play-test
+- **#126**: Deploy config check: list the fields a config may use instead of 40 binding types it may not
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#122**: chore(site): configure parleyproject.org Cloudflare bindings for staging and production
+- **#111**: feat: add a sampled second review pass with agreement and work counts
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#100**: feat: let Prolific participants enter with a verified study link — closes #58 *(held: champion merge-risk hold)*
-- **#111**: feat: add a sampled second review pass with agreement and work counts — closes #25 *(held: champion critical-file hold)*
+- **#128**: fix: fail the deploy config check on any unlisted config field — closes #126
 
 ## Proposed
 
@@ -73,10 +68,8 @@ Issues carrying `loom:curated`.
 - **#12**: Bootstrap English-Spanish translation model *(curated)* *(held)*
 - **#20**: Recruit and pay contributors through Prolific *(curated)* *(held)*
 - **#25**: Review quality and accounting: second-pass sampling, agreement report, time and task counts *(curated)*
-- **#57**: Deploy the contribution site: staging, then production *(curated)*
-- **#58**: Let Prolific participants take part without giving an email address *(curated)*
-- **#76**: Translation: 8-bit and 4-bit post-training quantization with a shared evaluation *(curated)* *(held)*
 - **#79**: Translation: ternary (1.58-bit) quantization-aware training *(curated)* *(held)*
+- **#95**: Complete the contributor recording flow and verify the two-device play-test *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -90,15 +83,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 6 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 7 |
+| Held, no other bucket | 8 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 8 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 6 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
