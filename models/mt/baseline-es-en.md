@@ -59,4 +59,6 @@ From the repository root, with the `mt` dependency group installed
 - Weights: CC-BY 4.0 (LICENSES/CC-BY-4.0.txt). Code: Apache-2.0 (LICENSE).
 - No output of an outside model was used to make or clean any data (CLAUDE.md rule 3).
 - UN Parallel Corpus: The following disclaimer, an integral part of the United Nations Parallel Corpus, shall be respected with regard to the Corpus (no other restrictions apply): [...] When using the United Nations Corpus, the user must acknowledge the United Nations as the source of the information.
+  - Citation: Ziemski, Junczys-Dowmunt and Pouliquen (2016), The United Nations Parallel Corpus, LREC'16.
 - Europarl: Terms of Use: We are not aware of any copyright restrictions of the material. Please cite the paper, if you use this corpus in your work.
+  - Citation: Koehn (2005), Europarl: A Parallel Corpus for Statistical Machine Translation, MT Summit 2005.

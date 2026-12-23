@@ -93,6 +93,28 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
     assert "| tiny-en-es | en → es |" in card.baseline([work])
 
 
+def test_a_model_card_cites_only_the_sources_that_have_a_citation(tmp_path: Path):
+    register = yaml.safe_load(install_register(tmp_path).read_text(encoding="utf-8"))
+    records = register["sources"]
+    records["europarl"].pop("citation", None)
+    (tmp_path / "sources.yml").write_text(yaml.safe_dump(register), encoding="utf-8")
+    work = tmp_path / "cited-en-es"
+    work.mkdir()
+    config = merged(CONFIG, name=work.name, sources=["un-parallel-corpus", "europarl"])
+    config = load(write_config(tmp_path, config))
+    write_json(work / "run.json", {"config": config.raw, "vocabulary_size": 300, "parameters": 1})
+
+    text = card.model_card(work)
+
+    _, attribution = text.split("(CLAUDE.md rule 3).\n")
+    united_nations, europarl = records["un-parallel-corpus"], records["europarl"]
+    assert attribution.splitlines() == [
+        f"- UN Parallel Corpus: {united_nations['licence_statement']}",
+        f"  - Citation: {united_nations['citation']}",
+        f"- Europarl: {europarl['licence_statement']}",
+    ]
+
+
 def test_a_training_step_runs_under_bf16_autocast_on_the_cpu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

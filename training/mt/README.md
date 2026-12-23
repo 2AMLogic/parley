@@ -106,11 +106,12 @@ A quantized checkpoint is `parley-mt` version 2. It keeps the configuration, sou
 digest and run record of its source, and its `model` section maps each name either to a float32
 tensor or to a packed entry with `shape`, `bits`, `group_size`, `values` and `scales`. `values`
 is an int8 tensor at 8 bits and, below that, a uint8 tensor holding `8 / bits` two's-complement
-integers per byte, the first in the low bits. `scales` is float32 with one row per group. The
-`quantization` section records the method, the bits, the group size (`null` means one scale per
-row), the file name and SHA-256 of the checkpoint it was made from, and the tensors that were
-quantized. The embedding and output matrix, one tensor in the model, is stored once. Every file
-loads with `torch.load(path, weights_only=True)`.
+integers per byte, the first in the low bits. `scales` is float32 of shape `[rows, groups]`: one
+row per weight row, one column per group. The `quantization` section records the method, the
+bits, the group size (`null` means one scale per row), the file name and SHA-256 of the
+checkpoint it was made from, and the tensors that were quantized. The embedding and output
+matrix, one tensor in the model, is stored once. Every file loads with
+`torch.load(path, weights_only=True)`.
 
 `load_checkpoint` rebuilds float32 weights from either kind, so `evaluate`, `translate` and
 `backtranslate` take a quantized checkpoint as they take a float32 one. Inference then runs in
