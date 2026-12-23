@@ -1,0 +1,5 @@
+CREATE TABLE reviewers (
+  reviewer_number INTEGER PRIMARY KEY AUTOINCREMENT CHECK (reviewer_number BETWEEN 1 AND 9999),
+  email TEXT NOT NULL UNIQUE,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1))
+);
