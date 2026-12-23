@@ -28,6 +28,9 @@ Every path in a record is relative to the directory that holds the manifest, and
 is never committed to git (`CLAUDE.md` rule 4): a release may ship it beside the records, or offer it for
 download elsewhere, as long as each track's `audio` path says where it sits.
 
+A release built for publication carries three more files at its top: a dataset card, the licence text and an
+attribution file. [`releasing.md`](releasing.md) says what writes them and what checks the result.
+
 There are three kinds of record. Each has a schema of its own, and all three take their shared definitions from
 `common.schema.json`:
 
