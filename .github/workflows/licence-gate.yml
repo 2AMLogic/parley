@@ -153,7 +153,7 @@ jobs:
       - name: Run the installed release command from outside the checkout
         working-directory: ${{ runner.temp }}
         run: python -m release --help
-      - uses: actions/setup-node@2499707292cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
       - name: Install the site's dependencies, which the assembly test drives
