@@ -43,6 +43,7 @@ async function serve() {
       CONTRIBUTOR_SIGNUP: text("true"),
       TERMS_VERSION: text(terms),
       TERMS_TEXT: text("Synthetic test fixture"),
+      REPORT_TO: text("operator@example.invalid"),
     },
   });
   await worker.url;
@@ -495,6 +496,42 @@ test("a closed signalling socket while recording keeps the microphone and rejoin
   await page.locator('[data-status="waiting"]').waitFor({ state: "visible", timeout: 15_000 });
   assert.ok(sockets >= 2, "the room was joined again");
   assert.equal(await page.evaluate(() => window.mic.readyState), "live");
+  assert.deepEqual(errors, []);
+});
+
+test("a participant reports a problem from the room page without leaving it", async () => {
+  const a = await speaker("first@example.invalid", "en");
+  const b = await speaker("second@example.invalid", "es");
+  const { session } = await pair(env, { a: a.code, b: b.code, ...pharmacy, allowUnchecked: true });
+  const url = await serve();
+  await using browser = await chromium.launch({
+    channel: "chromium",
+    args: ["--use-fake-device-for-media-stream"],
+  });
+  const { page, errors } = await enterWithMicrophone(browser, url, session, a);
+  const sent = [];
+  await page.route("**/report", (route) => {
+    sent.push(route.request().postData());
+    return route.fulfill({ status: sent.length === 1 ? 200 : 503 });
+  });
+  await page.locator("#check").click();
+  await page.locator("#join").waitFor();
+  const before = page.url();
+  await page.locator("#report-form textarea").fill("The microphone check never passed.");
+  await page.getByRole("button", { name: "Send report" }).click();
+  await page.locator('[data-report="sent"]').waitFor({ state: "visible" });
+  assert.equal(page.url(), before, "the page was not left");
+  const fields = new URLSearchParams(sent[0]);
+  assert.equal(fields.get("session"), session);
+  assert.equal(fields.get("text"), "The microphone check never passed.");
+  assert.match(fields.get("status"), /^recording: idle; connection: connecting$/);
+  // A report that does not leave says so. The text stays for another try.
+  await page.getByRole("button", { name: "Send report" }).click();
+  await page.locator('[data-report="failed"]').waitFor({ state: "visible" });
+  assert.equal(
+    await page.locator("#report-form textarea").inputValue(),
+    "The microphone check never passed.",
+  );
   assert.deepEqual(errors, []);
 });
 

@@ -95,29 +95,31 @@ function lostRoom() {
 
 function connect() {
   if (peer) return peer;
-  peer = new RTCPeerConnection(options);
-  recorder.watch(peer);
-  peer.addEventListener("icecandidate", (event) => {
+  const connection = (peer = new RTCPeerConnection(options));
+  recorder.watch(connection);
+  connection.addEventListener("icecandidate", (event) => {
     if (event.candidate) transmit({ type: "candidate", candidate: event.candidate.toJSON() });
   });
-  peer.addEventListener("track", (event) => {
+  connection.addEventListener("track", (event) => {
     const audio = element("peer");
     audio.srcObject = event.streams[0];
     audio.play().catch(() => {
       audio.controls = true;
     });
   });
-  peer.addEventListener("connectionstatechange", () => {
-    const state = peer.connectionState;
+  connection.addEventListener("connectionstatechange", () => {
+    // A connection that was hung up says nothing about the call.
+    if (connection !== peer) return;
+    const state = connection.connectionState;
     if (state === "connected") status("connected");
     else if (state === "failed" && role === "A" && !restarted) {
       restarted = true;
       offer({ iceRestart: true });
     }
   });
-  for (const track of stream.getTracks()) peer.addTrack(track, stream);
+  for (const track of stream.getTracks()) connection.addTrack(track, stream);
   status("connecting");
-  return peer;
+  return connection;
 }
 
 async function offer(iceRestart) {
@@ -230,8 +232,8 @@ async function finish() {
   }
 }
 
-// The report goes from this page, so leaving the form does not leave the recording. The page's
-// own state travels with it, to say what the contributor saw.
+// The report is sent from this page without leaving it, so a recording still held here is not
+// lost. What the page showed at the time travels with it.
 const form = element("report-form");
 form?.addEventListener("submit", async (event) => {
   event.preventDefault();

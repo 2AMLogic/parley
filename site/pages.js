@@ -157,7 +157,8 @@ const recorderText = {
     upload: {
       sending: "Enviando tu grabación: {percent}%.",
       retrying: "El envío se interrumpió. Deja esta página abierta: vuelve a empezar solo.",
-      failed: "El almacén rechazó la grabación. Informa del problema abajo y deja esta página abierta.",
+      failed:
+        "El almacenamiento rechazó la grabación. Informa del problema abajo y deja esta página abierta.",
     },
   },
 };
@@ -207,7 +208,7 @@ const roomText = {
     connected: "Connected. You can talk to your partner now.",
     left: "Your partner has left the room.",
     reconnecting:
-      "The connection to the room was lost. Your recording is safe on this device, and the room joins again by itself.",
+      "The connection to the room was lost. Your recording is safe on this device, and this page joins the room again by itself.",
     closed: "The recording could not start. Reload this page to join again.",
     finish: "Finish and send your recording",
     again: "Try the upload again",
@@ -254,7 +255,7 @@ const roomText = {
     connected: "Conectado. Ya puedes hablar con tu pareja.",
     left: "Tu pareja ha salido de la sala.",
     reconnecting:
-      "Se perdió la conexión con la sala. Tu grabación está a salvo en este dispositivo y la sala vuelve a entrar sola.",
+      "Se perdió la conexión con la sala. Tu grabación está a salvo en este dispositivo y esta página vuelve a conectar sola.",
     closed: "No se pudo iniciar la grabación. Vuelve a cargar esta página para entrar de nuevo.",
     finish: "Terminar y enviar mi grabación",
     again: "Reintentar el envío",

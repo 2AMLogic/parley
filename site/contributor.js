@@ -9,9 +9,9 @@ import {
   verifyPage,
   verifyScript,
 } from "./pages.js";
+import { report } from "./problem.js";
 import { recorderScript, recorderWorklet } from "./recorder-client.js";
 import { roomClient } from "./room-client.js";
-import { report } from "./problem.js";
 import { Room, room } from "./room.js";
 import { scheduled, withdraw } from "./withdrawal.js";
 import { reviewGet, reviewSave } from "./review.js";
