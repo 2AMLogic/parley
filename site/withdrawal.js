@@ -3,7 +3,10 @@ import { discardUpload } from "./upload.js";
 
 async function cleanUp(env, code) {
   const queue = env.DATASET;
-  await queue.prepare("UPDATE withdrawals SET attempted_at=unixepoch() WHERE code=?").bind(code).run();
+  const generation = await queue
+    .prepare("UPDATE withdrawals SET attempted_at=unixepoch() WHERE code=? RETURNING cleanup_generation")
+    .bind(code)
+    .first("cleanup_generation");
 
   // The code is reserved for life. Keep the private acceptance history under its opaque account ID.
   const number = Number(code.slice(1));
@@ -25,11 +28,13 @@ async function cleanUp(env, code) {
   const listed = await env.AUDIO.list({ prefix: "tracks/" + code + "/", limit: 500 });
   if (listed.objects.length) await env.AUDIO.delete(listed.objects.map((object) => object.key));
   if (listed.truncated) return false;
-  await queue
-    .prepare("UPDATE withdrawals SET completed_at=COALESCE(completed_at, unixepoch()) WHERE code=?")
-    .bind(code)
-    .run();
-  return true;
+  // A late upload can requeue this prefix after the list. Only complete the pass we started.
+  const completed = await queue
+    .prepare(`UPDATE withdrawals SET completed_at=COALESCE(completed_at, unixepoch())
+      WHERE code=? AND cleanup_generation=? RETURNING completed_at`)
+    .bind(code, generation)
+    .first();
+  return completed !== null;
 }
 
 async function attempt(env, code) {
