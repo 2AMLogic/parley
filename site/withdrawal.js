@@ -17,6 +17,11 @@ async function cleanUp(env, code) {
     env.IDENTITY.prepare("UPDATE accounts SET email=NULL WHERE speaker_number=?").bind(number),
   ]);
 
+  // Each pass drains one bounded page. Restarting at the prefix also covers a partial delete.
+  // The deletion comes first, so that an open upload storage will not end cannot hold it up.
+  const listed = await env.AUDIO.list({ prefix: "tracks/" + code + "/", limit: 500 });
+  if (listed.objects.length) await env.AUDIO.delete(listed.objects.map((object) => object.key));
+
   // A track still uploading is the speaker's audio as well: end its upload and drop its state.
   const pending = await queue
     .prepare("SELECT * FROM tracks WHERE speaker=? AND completed_at IS NULL")
@@ -24,9 +29,6 @@ async function cleanUp(env, code) {
     .all();
   for (const row of pending.results) await discardUpload(env, queue, row);
 
-  // Each pass drains one bounded page. Restarting at the prefix also covers a partial delete.
-  const listed = await env.AUDIO.list({ prefix: "tracks/" + code + "/", limit: 500 });
-  if (listed.objects.length) await env.AUDIO.delete(listed.objects.map((object) => object.key));
   if (listed.truncated) return false;
   // A late upload can requeue this prefix after the list. Only complete the pass we started.
   const completed = await queue
