@@ -28,8 +28,14 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - run: npm run check:deploy
+      - name: Dry-run both Workers in both environments without credentials
+        run: |
+          for config in wrangler.contributors.jsonc wrangler.export.jsonc; do
+            for environment in staging production; do
+              npx wrangler deploy --dry-run --config "$config" --env "$environment"
+            done
+          done
       - run: npx playwright install --with-deps --only-shell chromium
       - run: command -v flac || sudo apt-get install -y flac
       - run: npm test
-      - run: npx wrangler deploy --dry-run --config wrangler.contributors.jsonc
-      - run: npx wrangler deploy --dry-run --config wrangler.export.jsonc
