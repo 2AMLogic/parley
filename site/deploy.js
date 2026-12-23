@@ -23,6 +23,7 @@ export async function checkDeployment(
   const home = await visit(site + "/");
   const terms = await visit(site + "/terms");
   const released = await visit(exporter + "/export");
+  const track = await visit(exporter + "/export/SE0001/T0001.flac");
   const address = await wrangler(["r2", "bucket", "dev-url", "get", bucket], true);
   const domains = await wrangler(["r2", "bucket", "domain", "list", bucket], true);
   const closed = (run) => run.status === 0 && run.output.includes(disabled);
@@ -44,6 +45,11 @@ export async function checkDeployment(
       check: "the export endpoint refuses a request without its token",
       ok: released.status === 403,
       detail: `GET /export returned ${released.status}`,
+    },
+    {
+      check: "the audio route refuses a request without its token",
+      ok: track.status === 403,
+      detail: `GET /export/SE0001/T0001.flac returned ${track.status}`,
     },
     {
       check: "the audio bucket is not publicly readable",
