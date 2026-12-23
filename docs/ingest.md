@@ -9,9 +9,11 @@ Ingest takes the two tracks a session uploaded and makes them ready for transcri
 
 It then saves one JSON file for the session, the **ingest result**, with the segments and the flags.
 
-The code is in [`ingest/`](../ingest/) and runs on one machine against local files. After ingest,
-the operator can load the result and both normalised tracks into the private reviewer workspace
-with the [session import command](../site/README.md#reviewer-access-and-session-import).
+The code is in [`ingest/`](../ingest/) and runs on one machine against local files. After a paired session, the
+contribution site writes the upload metadata and the two originals with its
+[handoff command](../site/README.md#hand-a-session-to-ingest). After ingest, the operator can load the result
+and both normalised tracks into the private reviewer workspace with the
+[session import command](../site/README.md#reviewer-access-and-session-import).
 
 ## Running it
 

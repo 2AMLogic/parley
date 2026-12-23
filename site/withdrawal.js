@@ -1,4 +1,5 @@
 import { page } from "./pages.js";
+import { discardUpload } from "./upload.js";
 
 async function cleanUp(env, code) {
   const queue = env.DATASET;
@@ -15,6 +16,13 @@ async function cleanUp(env, code) {
     env.IDENTITY.prepare("DELETE FROM magic_links WHERE email=(" + owner + ")").bind(number),
     env.IDENTITY.prepare("UPDATE accounts SET email=NULL WHERE speaker_number=?").bind(number),
   ]);
+
+  // A track still uploading is the speaker's audio as well: end its upload and drop its state.
+  const pending = await queue
+    .prepare("SELECT * FROM tracks WHERE speaker=? AND completed_at IS NULL")
+    .bind(code)
+    .all();
+  for (const row of pending.results) await discardUpload(env, queue, row);
 
   // Each pass drains one bounded page. Restarting at the prefix also covers a partial delete.
   const listed = await env.AUDIO.list({ prefix: "tracks/" + code + "/", limit: 500 });
