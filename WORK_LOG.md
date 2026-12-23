@@ -10,8 +10,19 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-23
+
+- **PR #46**: feat: gate contributor recording on eligibility and consent
+- **Issue #5** (closed): Contributor sign-up, eligibility and consent records
+
 ### 2026-12-22
 
+- **PR #88**: chore: move the translation dependencies into an mt dependency group
+- **PR #86**: fix: set a Python 3.11 floor on the asr group so uv resolves on 3.10
+- **PR #82**: perf: find ingest run edges from boolean mask differences
+- **Issue #87** (closed): Remove training/mt/requirements.txt: declare the translation dependencies as a dependency group
+- **Issue #84** (closed): Whole-project dependency resolve fails: requires-python >=3.10 vs torch==2.16.0 in the asr group
+- **Issue #71** (closed): Remove integer mask conversions from ingest clipping and speech detection
 - **PR #81**: chore: move screening lint into the shared Ruff job
 - **PR #80**: feat: add 8-bit and 4-bit weight quantization and a shared evaluation
 - **PR #78**: fix: derive the translation model's mask values from the tensor dtype
