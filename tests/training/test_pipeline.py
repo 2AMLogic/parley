@@ -23,6 +23,7 @@ from training.mt.__main__ import main
 from training.mt.common import CHECKPOINT_FORMAT, MtError, read_json, sha256_file, write_json
 from training.mt.config import Config, load
 from training.mt.model import TinyTransformer
+from training.mt.ternary import TernaryLinear
 from training.mt.translate import Translator
 
 
@@ -48,6 +49,7 @@ def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[
 def architecture_of(model: TinyTransformer) -> dict:
     """The architecture a model was built with, read from its modules rather than its arguments."""
     layer = model.encoder[0]
+    query = layer.self_attention.query
     return {
         "vocab_size": model.embed.num_embeddings,
         "d_model": model.d_model,
@@ -55,6 +57,8 @@ def architecture_of(model: TinyTransformer) -> dict:
         "heads": layer.self_attention.heads,
         "d_ff": layer.feed_forward.layers[0].out_features,
         "dropout": model.dropout.p,
+        "ternary": isinstance(query, TernaryLinear),
+        "ternary_group_size": getattr(query, "group_size", None),
     }
 
 
@@ -107,7 +111,12 @@ def test_a_non_default_architecture_is_rebuilt_from_its_checkpoint(tmp_path: Pat
     _, work = run_pipeline(tmp_path, "wide-en-es", model=settings)
     size = vocabulary.load(work / vocabulary.VOCABULARY_FILE).get_vocab_size()
     state = torch.load(work / "best.pt", weights_only=True)
-    assert state["model_args"] == {"vocab_size": size, **settings}
+    assert state["model_args"] == {
+        "vocab_size": size,
+        **settings,
+        "ternary": False,
+        "ternary_group_size": None,
+    }
     rebuilt, reloaded = train.load_checkpoint(work / "best.pt")
     assert architecture_of(rebuilt) == reloaded["model_args"]
     translator = Translator.from_checkpoint(work / "best.pt", torch.device("cpu"))
@@ -140,7 +149,7 @@ def test_a_checkpoint_from_an_earlier_run_still_loads(tmp_path: Path):
     )
     model, state = train.load_checkpoint(tmp_path / "best.pt")
     assert state["step"] == 7 and state["model_args"] == arguments
-    assert architecture_of(model) == arguments
+    assert architecture_of(model) == {**arguments, "ternary": False, "ternary_group_size": None}
     for name, tensor in trained.state_dict().items():
         assert torch.equal(tensor, state["model"][name])
 
