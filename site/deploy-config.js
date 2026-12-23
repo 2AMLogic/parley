@@ -27,6 +27,13 @@ const inheritedFields = [
 ];
 const knownFields = new Set([...Object.keys(bindingTypes), ...inheritedFields]);
 
+const isSecondPassRate = (rate) =>
+  typeof rate === "string" &&
+  rate.trim() !== "" &&
+  Number.isFinite(Number(rate)) &&
+  Number(rate) >= 0 &&
+  Number(rate) <= 1;
+
 const placeholderId = /^00000000-0000-4000-8000-00000000/;
 const placeholderHost = (host) => host?.endsWith(".invalid") === true;
 
@@ -80,6 +87,12 @@ export function checkDeployConfigs(configs) {
         if (typeof value !== "string")
           problems.push(`${file} ${env}: ${name} in vars is ${JSON.stringify(value)}, not a string`);
         else if (!value) problems.push(`${file} ${env}: ${name} in vars is empty`);
+      // The review site refuses anything but a number from 0 to 1.
+      const rate = config.vars?.SECOND_PASS_RATE;
+      if (file === workers.contributor && rate !== undefined && !isSecondPassRate(rate))
+        problems.push(
+          `${file} ${env}: SECOND_PASS_RATE is ${JSON.stringify(rate)} but must be text from "0" to "1"`,
+        );
       const domain = customDomain(config);
       if (!domain) problems.push(`${file} ${env} has no custom domain route`);
       else if (URL.parse("https://" + domain)?.hostname !== domain)

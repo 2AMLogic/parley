@@ -10,6 +10,7 @@ import { getPlatformProxy } from "wrangler";
 import contributor from "../contributor.js";
 import { importSession } from "../import.js";
 import { withdraw } from "../withdrawal.js";
+import { activeTime, idleSeconds } from "../review-assets/review/active-time.js";
 import { migrate } from "./migrations.js";
 
 const origin = "https://parley.example";
@@ -410,4 +411,355 @@ test("a reviewer completes a bilingual session in Chromium using the segment wav
   assert.deepEqual(reads, [session + "/T0001.flac", session + "/T0002.flac"]);
   await page.getByRole("link", { name: "All sessions" }).click();
   await page.getByText(/3 of 3 done/).waitFor();
+});
+
+async function thirdReviewer() {
+  await env.IDENTITY.prepare("INSERT INTO reviewers(email) VALUES ('third@example.invalid')").run();
+  return login("third@example.invalid");
+}
+
+const saveAs = (id, cookie, base, transcript, translation, action, seconds) =>
+  request(session + "/" + id, cookie, { ...fields(base, transcript, translation, action), seconds });
+
+test("the second pass selects finished segments by a fixed number and always takes test segments", async () => {
+  await importSession(env, path);
+  const ids = ["SG0001", "SG0002", "SG0003"];
+  for (const id of ids)
+    assert.equal(
+      (await request(session + "/" + id, reviewer, fields(0, "placeholder " + id, "texto", "done"))).status,
+      200,
+    );
+  // What one reviewer is offered, at one rate.
+  const offered = async (cookie, rate) => {
+    env.SECOND_PASS_RATE = rate;
+    const count = Number(
+      (await (await request("/review", cookie)).text()).match(/(\d+) for a second pass/)?.[1] ?? 0,
+    );
+    const options = [
+      ...(await (await request(session, cookie)).text()).matchAll(
+        /<option value="(SG\d{4})">([^<]*)<\/option>/g,
+      ),
+    ];
+    const passes = {};
+    for (const id of ids) passes[id] = (await (await request(session + "/" + id, cookie)).json()).next_pass;
+    return {
+      count,
+      listed: options.filter(([, , label]) => label.includes("Second pass")).map(([, id]) => id),
+      passes,
+    };
+  };
+  const selected = async (rate) =>
+    (
+      await env.DATASET.prepare(
+        "SELECT segment FROM current_review_tasks WHERE test OR sample < ? ORDER BY segment",
+      )
+        .bind(rate)
+        .all()
+    ).results.map((r) => r.segment);
+  const none = { count: 0, listed: [], passes: { SG0001: 1, SG0002: 1, SG0003: 1 } };
+  assert.deepEqual(await offered(other, "0"), none);
+  // The segments of a speaker in the test split are always selected.
+  await env.DATASET.prepare("UPDATE speakers SET split='test' WHERE code='S0002'").run();
+  for (const rate of ["0", "0.5", "1"]) {
+    const expected = await selected(Number(rate));
+    const { count, listed, passes } = await offered(other, rate);
+    assert.deepEqual(listed, expected, rate);
+    assert.equal(count, expected.length);
+    assert.deepEqual(
+      ids.filter((id) => passes[id] === 2),
+      expected,
+    );
+  }
+  // The first passes above finished while nothing was selected at rate 0.
+  assert.deepEqual(await selected(0), ["SG0002"]);
+  assert.deepEqual(await selected(1), ids);
+  // A reviewer who did the first pass is never offered the second pass.
+  for (const rate of ["0", "0.5", "1"]) assert.deepEqual(await offered(reviewer, rate), none);
+  // A rate outside 0 to 1 is refused.
+  for (const rate of ["1.5", "-1", "abc", " "]) {
+    env.SECOND_PASS_RATE = rate;
+    assert.equal((await request("/review")).status, 500, rate);
+    assert.equal((await request(segment, reviewer, fields(3, "placeholder", "texto"))).status, 500);
+  }
+  delete env.SECOND_PASS_RATE;
+  assert.equal((await request("/review")).status, 500);
+});
+
+test("only a reviewer who saved no first-pass version takes the second pass, which closes the first pass", async () => {
+  await importSession(env, path);
+  env.SECOND_PASS_RATE = "1";
+  const third = await thirdReviewer();
+  const task = async (cookie) => await (await request(segment, cookie)).json();
+  // Two people share the first pass. The reply to the second save is lost.
+  assert.equal((await request(segment, reviewer, fields(0, "shared one", ""))).status, 200);
+  const lost = fields(1, "shared one", "shared two", "done");
+  assert.equal((await request(segment, other, lost)).status, 200);
+  for (const cookie of [reviewer, other]) {
+    assert.equal((await task(cookie)).next_pass, 1);
+    assert.equal((await task(cookie)).closed, false);
+  }
+  // Until the second pass starts, its own reviewers can still reopen the first pass.
+  assert.equal((await request(segment, reviewer, fields(2, "reopened", "shared two"))).status, 200);
+  assert.equal((await task(third)).next_pass, 1);
+  assert.equal((await request(segment, other, fields(3, "reopened", "shared two", "done"))).status, 200);
+  assert.equal((await task(third)).next_pass, 2);
+  assert.equal((await request(segment, third, fields(4, "second pass text", "shared two"))).status, 200);
+  // First-pass reviewers can no longer save, but the retry of a lost save gets its receipt.
+  for (const cookie of [reviewer, other]) {
+    const current = await task(cookie);
+    assert.equal(current.next_pass, 1);
+    assert.equal(current.closed, true);
+    const refused = await request(segment, cookie, fields(5, "late edit", "late edit", "done"));
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json()).error, /first pass is closed/);
+  }
+  const retry = await request(segment, other, lost);
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).version, 2);
+  // The second pass stays open to the reviewers who may take it.
+  assert.equal(
+    (await request(segment, third, fields(5, "second pass text", "shared two", "done"))).status,
+    200,
+  );
+  const history = await env.DATASET.prepare(
+    "SELECT reviewer, pass, completed_at FROM review_versions ORDER BY version",
+  ).all();
+  assert.deepEqual(
+    history.results.map((r) => [r.reviewer, r.pass]),
+    [
+      ["R0001", 1],
+      ["R0002", 1],
+      ["R0001", 1],
+      ["R0002", 1],
+      ["R0003", 2],
+      ["R0003", 2],
+    ],
+  );
+  assert.doesNotMatch(await (await request(session)).text(), /Second pass/);
+  assert.match(await (await request(session, third)).text(), /SG0001 · Done/);
+});
+
+test("a finished second pass marks both texts reviewed by its reviewer and keeps the first pass", async () => {
+  await importSession(env, path);
+  env.SECOND_PASS_RATE = "1";
+  const third = await thirdReviewer();
+  const current = async (id) => await (await request(session + "/" + id)).json();
+  // Unchanged texts: a model draft accepted in the first pass.
+  await draft();
+  assert.equal(
+    (await request(segment, reviewer, fields(1, "placeholder source", "placeholder target", "done"))).status,
+    200,
+  );
+  assert.equal(
+    (await request(segment, third, fields(2, "placeholder source", "placeholder target", "done"))).status,
+    200,
+  );
+  let saved = await current("SG0001");
+  const reviewed = { status: "reviewed", by: "R0003" };
+  assert.deepEqual(saved.transcript, {
+    text: "placeholder source",
+    provenance: ["model:parley-test@0.1.0"],
+    review: reviewed,
+  });
+  assert.deepEqual(saved.translation, {
+    text: "placeholder target",
+    provenance: ["model:parley-test@0.1.0"],
+    review: reviewed,
+  });
+  assert.equal(saved.pass, 2);
+  assert.ok(saved.second_completed_at);
+  // Changed texts: a correction makes the second reviewer the last producer.
+  const second = session + "/SG0002";
+  assert.equal(
+    (await request(second, reviewer, fields(0, "texto primero", "first text", "done"))).status,
+    200,
+  );
+  // A changed source still needs its translation checked before the second pass can finish.
+  assert.equal(
+    (await request(second, third, fields(1, "texto corregido", "first text", "done"))).status,
+    400,
+  );
+  assert.equal(
+    (await request(second, third, fields(1, "texto corregido", "first text", "save"))).status,
+    200,
+  );
+  assert.equal(
+    (await request(second, third, fields(2, "texto corregido", "first text", "done"))).status,
+    200,
+  );
+  saved = await current("SG0002");
+  assert.deepEqual(saved.transcript, {
+    text: "texto corregido",
+    provenance: ["human:R0001", "human:R0003"],
+    review: reviewed,
+  });
+  assert.deepEqual(saved.translation, {
+    text: "first text",
+    provenance: ["human:R0001"],
+    review: reviewed,
+  });
+  // No usable speech: a finished second pass leaves both texts empty, as a first pass does.
+  const third_ = session + "/SG0003";
+  assert.equal((await request(third_, reviewer, fields(0, "placeholder", "texto", "done"))).status, 200);
+  assert.equal((await request(third_, third, fields(1, "", "", "no-speech"))).status, 200);
+  saved = await current("SG0003");
+  assert.equal(saved.transcript, null);
+  assert.equal(saved.translation, null);
+  assert.equal(saved.no_speech, 1);
+  assert.ok(saved.second_completed_at);
+  // The first-pass versions are still stored as they were saved.
+  const history = (
+    await env.DATASET.prepare(
+      "SELECT segment, version, pass, transcript, completed_at FROM review_versions ORDER BY segment, version",
+    ).all()
+  ).results;
+  assert.deepEqual(
+    history.map((r) => [r.segment, r.version, r.pass]),
+    [
+      ["SG0001", 1, 1],
+      ["SG0001", 2, 1],
+      ["SG0001", 3, 2],
+      ["SG0002", 1, 1],
+      ["SG0002", 2, 2],
+      ["SG0002", 3, 2],
+      ["SG0003", 1, 1],
+      ["SG0003", 2, 2],
+    ],
+  );
+  assert.deepEqual(JSON.parse(history[3].transcript), {
+    text: "texto primero",
+    provenance: ["human:R0001"],
+    review: { status: "unreviewed" },
+  });
+  assert.deepEqual(JSON.parse(history[1].transcript).review, { status: "reviewed", by: "R0001" });
+  // Only a finished pass has a completion time.
+  assert.deepEqual(
+    history.map((r) => r.completed_at !== null),
+    [false, true, true, true, false, true, true, true],
+  );
+});
+
+test("work is counted once per segment and pass from the saved versions, and a repeated save adds nothing", async () => {
+  await importSession(env, path);
+  env.SECOND_PASS_RATE = "1";
+  const third = await thirdReviewer();
+  const work = async () =>
+    (
+      await env.DATASET.prepare(
+        "SELECT segment, type, reviewer, language, completed_at FROM review_work ORDER BY segment, type",
+      ).all()
+    ).results.map(({ segment, type, reviewer, language, completed_at }) => [
+      segment,
+      type,
+      reviewer,
+      language,
+      completed_at,
+    ]);
+  const time = async () =>
+    (
+      await env.DATASET.prepare(
+        "SELECT reviewer, pass, sum(active_seconds) AS seconds FROM review_versions GROUP BY reviewer, pass ORDER BY reviewer, pass",
+      ).all()
+    ).results.map((r) => [r.reviewer, r.pass, r.seconds]);
+  // One reviewer transcribes and another translates: each is credited with their own part.
+  assert.equal((await saveAs("SG0001", reviewer, 0, "first draft", "", "save", 30)).status, 200);
+  const done = { ...fields(1, "first draft", "segundo texto", "done"), seconds: 45 };
+  // The same save arrives twice.
+  const retries = await Promise.all([request(segment, other, done), request(segment, other, done)]);
+  assert.deepEqual(
+    retries.map((r) => r.status),
+    [200, 200],
+  );
+  assert.deepEqual(await await retries[0].json(), await await retries[1].json());
+  const first = await work();
+  assert.deepEqual(
+    first.map(([segment, type, reviewer, language]) => [segment, type, reviewer, language]),
+    [
+      ["SG0001", "transcription", "R0001", "en"],
+      ["SG0001", "translation", "R0002", "es"],
+    ],
+  );
+  assert.ok(first.every(([, , , , completed_at]) => Math.abs(Date.now() / 1000 - completed_at) < 60));
+  assert.deepEqual(await time(), [
+    ["R0001", 1, 30],
+    ["R0002", 1, 45],
+  ]);
+  // Reopening and finishing both passes again adds no work.
+  assert.equal((await saveAs("SG0001", reviewer, 2, "first draft", "segundo texto", "done", 0)).status, 200);
+  assert.equal((await saveAs("SG0001", third, 3, "first draft", "segundo texto", "done", 0)).status, 200);
+  assert.equal((await saveAs("SG0001", third, 4, "primer texto", "segundo texto", "save", 0)).status, 200);
+  assert.equal((await saveAs("SG0001", third, 5, "primer texto", "segundo texto", "done", 0)).status, 200);
+  // A first pass marked as no usable speech counts as such, even if it is later transcribed.
+  assert.equal((await saveAs("SG0003", reviewer, 0, "", "", "no-speech", 0)).status, 200);
+  assert.equal((await saveAs("SG0003", reviewer, 1, "late text", "texto tardío", "done", 0)).status, 200);
+  assert.equal((await saveAs("SG0003", third, 2, "late text", "texto tardío", "done", 0)).status, 200);
+  const counted = await work();
+  assert.deepEqual(
+    counted.map(([segment, type, reviewer, language]) => [segment, type, reviewer, language]),
+    [
+      ["SG0001", "second_pass", "R0003", "en"],
+      ["SG0001", "transcription", "R0001", "en"],
+      ["SG0001", "translation", "R0002", "es"],
+      ["SG0003", "no_speech", "R0001", "en"],
+      ["SG0003", "second_pass", "R0003", "en"],
+    ],
+  );
+  // Counts come from the saved versions, so a withdrawal changes nothing.
+  await withdraw(env, "S0001");
+  assert.deepEqual(await work(), counted);
+  assert.equal((await request(segment)).status, 404);
+});
+
+test("active time claims are cut to the time since the reviewer's previous save and to one hour", async () => {
+  await importSession(env, path);
+  const claimed = async (id) =>
+    (
+      await env.DATASET.prepare(
+        "SELECT active_seconds FROM review_versions WHERE segment=? ORDER BY version DESC LIMIT 1",
+      )
+        .bind(id)
+        .first()
+    )["active_seconds"];
+  assert.equal((await saveAs("SG0001", reviewer, 0, "placeholder", "", "save", 5000)).status, 200);
+  assert.equal(await claimed("SG0001"), 3600);
+  await env.DATASET.prepare(
+    "UPDATE review_versions SET saved_at=unixepoch()-12 WHERE segment='SG0001'",
+  ).run();
+  assert.equal((await saveAs("SG0002", reviewer, 0, "placeholder", "", "save", 500)).status, 200);
+  // The claim is cut to the elapsed seconds, which are 12 or 13 across a clock tick.
+  assert.ok([12, 13].includes(await claimed("SG0002")));
+  await env.DATASET.prepare(
+    "UPDATE review_versions SET saved_at=unixepoch()-600 WHERE segment='SG0002'",
+  ).run();
+  assert.equal((await saveAs("SG0003", reviewer, 0, "placeholder", "", "save", 5)).status, 200);
+  assert.equal(await claimed("SG0003"), 5);
+  for (const seconds of ["-1", "1.5", "abc", "", "1234567"])
+    assert.equal(
+      (await request(segment, reviewer, { ...fields(1, "placeholder", ""), seconds })).status,
+      400,
+      seconds,
+    );
+  // A request without a figure claims nothing.
+  assert.equal((await request(segment, reviewer, fields(1, "placeholder"))).status, 200);
+  assert.equal(await claimed("SG0001"), 0);
+});
+
+test("active time adds the gaps between actions and drops longer pauses", () => {
+  let now = 0;
+  const clock = activeTime(() => now);
+  clock.act();
+  now = 20_000;
+  clock.act();
+  now += (idleSeconds + 1) * 1000;
+  clock.act();
+  now += 30_000;
+  clock.act();
+  assert.equal(clock.take(), 50);
+  assert.equal(clock.take(), 0);
+  clock.act();
+  now += idleSeconds * 1000;
+  clock.act();
+  now += 1500;
+  clock.act();
+  assert.equal(clock.take(), 62);
 });

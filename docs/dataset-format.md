@@ -165,6 +165,12 @@ The transcript and the translation of a segment each have their own `provenance`
 be reviewed while the other is not, and one may come from the model while the other was written by a person. A
 consumer that needs checked text looks at each text's own `review.status`.
 
+In the review workspace, a text that a person writes or changes stays `unreviewed` until a second reviewer finishes a
+[second pass](review-quality.md#the-second-pass) on its segment. Finishing a second pass sets both the transcript and
+the translation to `reviewed`, with the second reviewer in `by`, whether or not that pass changed them: two people have
+then worked on each text. A correction in the second pass adds the second reviewer to the `provenance` after the first
+reviewer's entry.
+
 ## Splits
 
 `split` is `train`, `dev` or `test`, and it is assigned to a **speaker**, never to a session or a segment. A
