@@ -1,6 +1,7 @@
 // Private track storage for the recorder. A track goes to the AUDIO bucket in parts, one per
 // request, and is assembled into one original under the speaker's prefix. site/README.md,
 // "Recorder and storage contract", documents the three routes.
+import { deviceClasses, roomNoise } from "./pages.js";
 
 export const PART_BYTES = 8 * 1024 * 1024; // R2 keeps every part but the last at 5 MiB or more
 const JSON_BYTES = 4096; // the start and complete requests hold a few short fields
@@ -54,6 +55,22 @@ async function readBody(request, limit) {
 
 const trackRow = (db, session, track) =>
   db.prepare("SELECT * FROM tracks WHERE session=? AND id=?").bind(session, track).first();
+
+function conditions(input) {
+  const { device_class, room_noise } = input ?? {};
+  if (
+    (device_class !== undefined && !deviceClasses.includes(device_class)) ||
+    (room_noise !== undefined && !roomNoise.includes(room_noise))
+  ) {
+    return null;
+  }
+  return { device_class: device_class ?? null, room_noise: room_noise ?? null };
+}
+
+const UNLISTED =
+  `Name the device class (${deviceClasses.join(", ")}) and the room noise ` +
+  `(${roomNoise.join(", ")}).`;
+const UNANSWERED = "Name the device class and the room noise. A track is completed only with both.";
 
 async function storedParts(db, uploadId) {
   const { results } = await db
@@ -152,6 +169,8 @@ async function start(env, db, { session, speaker, id }, input) {
       400,
     );
   }
+  const said = conditions(input);
+  if (!said) return reply({ error: UNLISTED }, 400);
   let row = await trackRow(db, session, id);
   if (row?.completed_at != null) {
     return state(session, speaker, id, row, await storedParts(db, row.upload_id));
@@ -173,9 +192,20 @@ async function start(env, db, { session, speaker, id }, input) {
       await db
         .prepare(
           `INSERT INTO tracks(session, id, speaker, attempt, language, container, upload_id,
-          object_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          object_key, device_class, room_noise) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(session, id, speaker, attempt, language, container, upload.uploadId, key)
+        .bind(
+          session,
+          id,
+          speaker,
+          attempt,
+          language,
+          container,
+          upload.uploadId,
+          key,
+          said.device_class,
+          said.room_noise,
+        )
         .run();
     } catch (error) {
       await upload.abort().catch(() => {});
@@ -246,10 +276,17 @@ async function complete(env, db, { session, speaker, id }, input) {
       400,
     );
   }
+  const said = conditions(input);
+  if (!said) return reply({ error: UNLISTED }, 400);
   const row = await trackRow(db, session, id);
   if (!row || row.attempt !== attempt) return closed();
   // A retry of a completion whose receipt was lost.
   if (row.completed_at != null) return reply(JSON.parse(row.receipt));
+  const answer = {
+    device_class: row.device_class ?? said.device_class,
+    room_noise: row.room_noise ?? said.room_noise,
+  };
+  if (!answer.device_class || !answer.room_noise) return reply({ error: UNANSWERED }, 400);
   const parts = await storedParts(db, row.upload_id);
   if (!parts.length) return reply({ error: "Nothing of this track is stored yet." }, 400);
   const key = row.object_key;
@@ -298,11 +335,21 @@ async function complete(env, db, { session, speaker, id }, input) {
   // The exclusion is checked again as the completion is saved, after storage wrote the original.
   const saved = await db
     .prepare(
-      `UPDATE tracks SET duration=?, offset=?, completed_at=?, receipt=?
+      `UPDATE tracks SET duration=?, offset=?, device_class=?, room_noise=?,
+      completed_at=?, receipt=?
       WHERE upload_id=? AND completed_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM withdrawals WHERE code=?)`,
     )
-    .bind(duration, offset, receipt.completed_at, JSON.stringify(receipt), row.upload_id, speaker)
+    .bind(
+      duration,
+      offset,
+      answer.device_class,
+      answer.room_noise,
+      receipt.completed_at,
+      JSON.stringify(receipt),
+      row.upload_id,
+      speaker,
+    )
     .run();
   if (saved.meta.changes) return reply(receipt);
   // Another request completed this upload meanwhile, the speaker withdrew as storage finished, or

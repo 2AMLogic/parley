@@ -1,4 +1,6 @@
 export const adultBands = ["18-24", "25-34", "35-44", "45-54", "55-64", "65-plus"];
+export const deviceClasses = ["phone", "tablet", "laptop", "desktop", "other"];
+export const roomNoise = ["quiet", "moderate", "loud"];
 
 export function escapeHtml(value) {
   return value.replace(
@@ -191,7 +193,7 @@ const roomText = {
     join: [
       "Find a quiet place and wear headphones if you can, so that only your voice is recorded.",
       "Check your microphone. Your browser asks whether it may use it.",
-      "When the check passes, join the call and wait for your partner. Then follow your cue card.",
+      "When the check passes, answer two questions about your recording and join the call. Wait for your partner, then follow your cue card.",
       "When the conversation is over, finish the recording. Wait until it is stored before you close this page.",
     ],
     check: "Check my microphone",
@@ -202,6 +204,19 @@ const roomText = {
       "from the padlock or camera icon in the address bar, allow the microphone, then come back here.",
     retry: "Try again",
     passed: "Your microphone works.",
+    about:
+      "Two questions about your recording. Your answers are stored with it, under your speaker code.",
+    device: "What are you recording on?",
+    devices: {
+      phone: "A phone",
+      tablet: "A tablet",
+      laptop: "A laptop",
+      desktop: "A desktop computer",
+      other: "Something else",
+    },
+    room: "How noisy is the place you are recording in?",
+    noise: { quiet: "Quiet", moderate: "Some noise", loud: "A lot of noise" },
+    choose: "Choose one",
     start: "Join the call",
     waiting: "Waiting for your partner.",
     connecting: "Connecting to your partner.",
@@ -238,7 +253,7 @@ const roomText = {
     join: [
       "Busca un lugar silencioso y usa auriculares si puedes, para que solo se grabe tu voz.",
       "Comprueba tu micrófono. El navegador te pedirá permiso para usarlo.",
-      "Cuando la comprobación pase, entra en la llamada y espera a tu pareja. Después sigue tu tarjeta de rol.",
+      "Cuando la comprobación pase, responde dos preguntas sobre tu grabación y entra en la llamada. Espera a tu pareja y después sigue tu tarjeta de rol.",
       "Cuando termine la conversación, termina la grabación. Espera a que esté guardada antes de cerrar esta página.",
     ],
     check: "Comprobar mi micrófono",
@@ -249,6 +264,19 @@ const roomText = {
       "micrófono y vuelve aquí.",
     retry: "Reintentar",
     passed: "Tu micrófono funciona.",
+    about:
+      "Dos preguntas sobre tu grabación. Tus respuestas se guardan con ella, bajo tu código de hablante.",
+    device: "¿Con qué estás grabando?",
+    devices: {
+      phone: "Un teléfono",
+      tablet: "Una tableta",
+      laptop: "Un portátil",
+      desktop: "Un ordenador de sobremesa",
+      other: "Otra cosa",
+    },
+    room: "¿Cuánto ruido hay en el lugar donde grabas?",
+    noise: { quiet: "Silencio", moderate: "Algo de ruido", loud: "Mucho ruido" },
+    choose: "Elige una",
     start: "Entrar en la llamada",
     waiting: "Esperando a tu pareja.",
     connecting: "Conectando con tu pareja.",
@@ -298,6 +326,11 @@ export function roomPage({ session, role, code, card, zero, report }) {
   const paragraph = (status) =>
     `<p data-status="${status}"${status === "waiting" ? "" : " hidden"}>${escapeHtml(text[status])}</p>`;
   const button = (id, words) => `<button id="${id}" type="button" hidden>${escapeHtml(words)}</button>`;
+  const question = (id, words, values, names) =>
+    `<label>${escapeHtml(words)}<select id="${id}" required>` +
+      `<option value="">${escapeHtml(text.choose)}</option>` +
+      values.map((value) => `<option value="${value}">${escapeHtml(names[value])}</option>`).join("") +
+      "</select></label>";
   const reportForm = report
     ? `<section id="report"><h2>${escapeHtml(text.report)}</h2>
     <p>${line("reportIntro")}</p>
@@ -319,6 +352,9 @@ export function roomPage({ session, role, code, card, zero, report }) {
     <div data-step="denied" hidden><p>${escapeHtml(text.denied)}</p>
     <button id="retry" type="button">${escapeHtml(text.retry)}</button></div>
     <div data-step="passed" hidden><p>${escapeHtml(text.passed)}</p>
+    <div id="conditions"><p>${escapeHtml(text.about)}</p>
+    ${question("device-class", text.device, deviceClasses, text.devices)}
+    ${question("room-noise", text.room, roomNoise, text.noise)}</div>
     <button id="join" type="button">${escapeHtml(text.start)}</button></div>
     <div data-step="call" hidden>${["waiting", "connecting", "connected", "reconnecting", "left", "closed"].map(paragraph).join("")}
     <audio id="peer" autoplay></audio>${button("finish", text.finish)}${button("again", text.again)}</div>

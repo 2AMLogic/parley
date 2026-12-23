@@ -380,9 +380,12 @@ const transient = (error) =>
 // has the whole track it calls acknowledge() and resolves to the receipt.
 export async function send(
   recorder,
-  { session, language, attempt, container = "wav" },
+  { session, language, attempt, container = "wav", device_class, room_noise },
   { fetch, progress = () => {}, pause = (ms) => new Promise((done) => setTimeout(done, ms)) } = {},
 ) {
+  if (!device_class || !room_noise) {
+    throw new Error("Name the device class and the room noise before the recording is sent.");
+  }
   const route = "/track/" + session + "/";
   const request = async (method, path, body, type) => {
     const response = await (fetch ?? globalThis.fetch)(route + path, {
@@ -403,7 +406,7 @@ export async function send(
       const state = await request(
         "POST",
         "start",
-        JSON.stringify({ language, container, attempt }),
+        JSON.stringify({ language, container, attempt, device_class, room_noise }),
         "application/json",
       );
       if (state.received > audio.size)
@@ -424,7 +427,12 @@ export async function send(
       }
       const receipt = state.completed
         ? state.receipt
-        : await request("POST", "complete", JSON.stringify({ attempt, duration, offset }), "application/json");
+        : await request(
+            "POST",
+            "complete",
+            JSON.stringify({ attempt, duration, offset, device_class, room_noise }),
+            "application/json",
+          );
       recorder.acknowledge();
       return receipt;
     } catch (error) {

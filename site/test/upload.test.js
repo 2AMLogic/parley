@@ -19,8 +19,12 @@ import {
 } from "./support.js";
 
 const SESSION = "SE0001";
-const START = { language: "en", container: "wav", attempt: "attempt-0001" };
-const COMPLETE = { attempt: "attempt-0001", duration: 131.138, offset: 0.25 };
+const SAID = { device_class: "laptop", room_noise: "quiet" };
+const START = { language: "en", container: "wav", attempt: "attempt-0001", ...SAID };
+const COMPLETE = { attempt: "attempt-0001", duration: 131.138, offset: 0.25, ...SAID };
+
+const omit = (fields, ...names) =>
+  Object.fromEntries(Object.entries(fields).filter(([name]) => !names.includes(name)));
 
 // Deterministic bytes that are not audio: the storage path never looks inside a track.
 function track(size, seed = 7) {
@@ -164,12 +168,13 @@ test("a track is stored in parts, resumes after a lost acknowledgement and compl
   assert.ok(Math.abs(Date.now() / 1000 - receipt.completed_at) < 60);
   assert.deepEqual(new Uint8Array(await object.arrayBuffer()), source);
   const saved = await env.DATASET.prepare(
-    "SELECT language, duration, offset, completed_at FROM tracks WHERE session=? AND id='T0001'",
+    "SELECT language, duration, offset, completed_at, device_class, room_noise FROM tracks WHERE session=? AND id='T0001'",
   )
     .bind(SESSION)
     .first();
   assert.deepEqual(saved, {
     language: "en",
+    ...SAID,
     duration: COMPLETE.duration,
     offset: COMPLETE.offset,
     completed_at: receipt.completed_at,
@@ -226,6 +231,120 @@ test("an upload is bound to a signed-in participant of its session", async (t) =
   });
   assert.equal(partner.body.track, "T0002");
   assert.equal(partner.body.speaker, bob.code);
+});
+
+test("a track is completed only with a device class and a room noise that are on their lists", async (t) => {
+  const { env, real, alice, bob, aliceTrack, bobTrack } = await pairing(t);
+  const stored = (session = SESSION, id = "T0001") =>
+    env.DATASET.prepare(
+      "SELECT device_class, room_noise, completed_at FROM tracks WHERE session=? AND id=?",
+    )
+      .bind(session, id)
+      .first();
+  const uploads = () => env.DATASET.prepare("SELECT count(*) AS n FROM tracks").first("n");
+
+  for (const name of ["device_class", "room_noise"]) {
+    await refused(aliceTrack.start(SESSION, { ...START, [name]: "made-up" }), 400);
+    assert.equal(await uploads(), 0, `no upload is opened for an unlisted ${name}`);
+  }
+  await aliceTrack.start(SESSION, START);
+  await aliceTrack.part(SESSION, START.attempt, 0, track(1000, 5));
+  for (const name of ["device_class", "room_noise"]) {
+    await refused(aliceTrack.complete(SESSION, { ...COMPLETE, [name]: "made-up" }), 400);
+    assert.deepEqual(
+      await stored(),
+      { ...SAID, completed_at: null },
+      `nothing changes for ${name}`,
+    );
+  }
+  assert.equal(await real.head(await keyOf(env)), null, "storage assembles nothing for a refusal");
+
+  const bare = omit(START, "device_class", "room_noise");
+  await aliceTrack.start(SESSION, { ...bare, attempt: "attempt-0002" });
+  await aliceTrack.part(SESSION, "attempt-0002", 0, track(1000, 6));
+  for (const name of ["device_class", "room_noise"]) {
+    const partial = omit({ ...COMPLETE, attempt: "attempt-0002" }, name);
+    await refused(aliceTrack.complete(SESSION, partial), 400);
+  }
+  assert.deepEqual(await stored(), { device_class: null, room_noise: null, completed_at: null });
+  assert.equal(
+    await real.head(await keyOf(env)),
+    null,
+    "storage assembles nothing while a value is missing",
+  );
+
+  const carried = await aliceTrack.complete(SESSION, {
+    attempt: "attempt-0002",
+    duration: 1,
+    offset: 0,
+    device_class: "phone",
+    room_noise: "moderate",
+  });
+  assert.equal(carried.status, 200);
+  assert.deepEqual(await stored(), {
+    device_class: "phone",
+    room_noise: "moderate",
+    completed_at: carried.body.completed_at,
+  });
+
+  const half = {
+    language: "es",
+    container: "wav",
+    attempt: "attempt-0003",
+    device_class: "tablet",
+  };
+  await bobTrack.start(SESSION, half);
+  await bobTrack.part(SESSION, half.attempt, 0, track(1000, 7));
+  await refused(bobTrack.complete(SESSION, { attempt: half.attempt, duration: 1, offset: 0 }), 400);
+  const oneHand = await bobTrack.complete(SESSION, {
+    attempt: half.attempt,
+    duration: 1,
+    offset: 0,
+    room_noise: "loud",
+  });
+  assert.equal(oneHand.status, 200);
+  assert.deepEqual(await stored(SESSION, "T0002"), {
+    device_class: "tablet",
+    room_noise: "loud",
+    completed_at: oneHand.body.completed_at,
+  });
+
+  await registerSession(env, "SE0002", alice.code, bob.code);
+  const opened = { ...START, attempt: "attempt-0004", device_class: "desktop", room_noise: "loud" };
+  await aliceTrack.start("SE0002", opened);
+  await aliceTrack.part("SE0002", opened.attempt, 0, track(1000, 8));
+  const restated = { ...COMPLETE, attempt: opened.attempt, ...SAID };
+  const kept = await aliceTrack.complete("SE0002", restated);
+  assert.equal(kept.status, 200);
+  assert.deepEqual(await stored("SE0002"), {
+    device_class: "desktop",
+    room_noise: "loud",
+    completed_at: kept.body.completed_at,
+  });
+
+  const row = await env.DATASET.prepare("SELECT * FROM tracks WHERE session=? AND id=?")
+    .bind("SE0002", "T0001")
+    .first();
+  assert.equal(row.speaker, alice.code);
+  assert.deepEqual(Object.keys(row).sort(), [
+    "attempt",
+    "completed_at",
+    "container",
+    "device_class",
+    "duration",
+    "id",
+    "language",
+    "object_key",
+    "offset",
+    "receipt",
+    "room_noise",
+    "session",
+    "speaker",
+    "upload_id",
+  ]);
+  for (const identity of ["alice@example.invalid", alice.cookie]) {
+    assert.ok(!JSON.stringify(row).includes(identity), "the row names the speaker by code alone");
+  }
 });
 
 test("parts that do not continue the stored audio are refused, and a new attempt replaces it", async (t) => {
@@ -743,7 +862,8 @@ function held(bytes) {
   const held = {
     recording: { audio: new Blob([bytes]), duration: 131.138, offset: 0.25, sampleRate: 48000 },
     acknowledged: 0,
-    stop: async () => held.recording,
+    stopped: 0,
+    stop: async () => (held.stopped++, held.recording),
     acknowledge() {
       if (!held.recording) throw new Error("There is no finished recording to acknowledge");
       held.recording = null;
@@ -777,7 +897,7 @@ test("the browser's upload step sends the recording in parts and lets go of it o
   const progress = [];
   const receipt = await send(
     recorder,
-    { session: SESSION, language: "en", attempt: "attempt-0001" },
+    { session: SESSION, language: "en", attempt: "attempt-0001", ...SAID },
     { fetch: page.fetch, progress: (...state) => progress.push(state) },
   );
   assert.equal(receipt.size, source.length);
@@ -815,7 +935,7 @@ test("after a lost answer and a cut connection the upload resumes and leaves one
   const progress = [];
   const receipt = await send(
     recorder,
-    { session: SESSION, language: "en", attempt: "attempt-0001" },
+    { session: SESSION, language: "en", attempt: "attempt-0001", ...SAID },
     { fetch: page.fetch, progress: (...state) => progress.push(state), pause },
   );
   assert.deepEqual(await storedBytes(real, receipt.audio), source);
@@ -854,7 +974,7 @@ test("a lost receipt is recovered by asking for the state, and nothing is comple
   const page = browser(env, alice.cookie, { lose: (n) => n === 2 });
   const receipt = await send(
     recorder,
-    { session: SESSION, language: "en", attempt: "attempt-0001" },
+    { session: SESSION, language: "en", attempt: "attempt-0001", ...SAID },
     { fetch: page.fetch, pause: async () => {} },
   );
   assert.equal(receipt.size, source.length);
@@ -875,10 +995,30 @@ test("a refusal that trying again cannot change gives up at once and keeps the r
   const page = browser(env, alice.cookie);
   env.CONTRIBUTOR_SIGNUP = "false";
   await assert.rejects(
-    send(recorder, { session: SESSION, language: "en", attempt: "attempt-0001" }, { fetch: page.fetch }),
+    send(
+      recorder,
+      { session: SESSION, language: "en", attempt: "attempt-0001", ...SAID },
+      { fetch: page.fetch },
+    ),
     /Recording is unavailable/,
   );
   assert.deepEqual(page.seen, ["POST /track/SE0001/start"], "nothing is tried again");
   assert.equal(recorder.acknowledged, 0);
   assert.ok(recorder.recording, "the audio stays in the page for a report or another try");
+});
+
+test("without both answers about the recording the upload step sends nothing and stops nothing", async (t) => {
+  const { env, alice } = await pairing(t);
+  const recorder = held(track(1000, 17));
+  const page = browser(env, alice.cookie);
+  const fields = { session: SESSION, language: "en", attempt: "attempt-0001" };
+  for (const answered of [{}, { device_class: "phone" }, { room_noise: "loud" }]) {
+    await assert.rejects(
+      send(recorder, { ...fields, ...answered }, { fetch: page.fetch }),
+      /device class and the room noise/,
+    );
+  }
+  assert.deepEqual(page.seen, [], "storage is not asked");
+  assert.equal(recorder.stopped, 0);
+  assert.ok(recorder.recording, "the recording stays in the page");
 });
