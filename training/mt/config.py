@@ -42,6 +42,8 @@ RULES: dict[str, dict[str, tuple]] = {
         "heads": ("int", 8, 1, 64),
         "d_ff": ("int", 1024, 16, 8192),
         "dropout": ("float", 0.1, 0.0, 0.9),
+        "ternary": ("bool", False, None, None),
+        "ternary_group_size": ("int-or-null", None, 1, None),
     },
     "train": {
         "batch_tokens": ("int", 8192, 16, None),
@@ -124,16 +126,23 @@ def _check(where: str, value: Any, rule: tuple) -> None:
     kind, _, low, high = rule
     if kind == "int":
         ok = isinstance(value, int) and not isinstance(value, bool)
+    elif kind == "int-or-null":
+        ok = value is None or (isinstance(value, int) and not isinstance(value, bool))
     elif kind == "float":
         ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif kind == "bool":
+        ok = isinstance(value, bool)
     elif kind == "path-or-null":
         ok = value is None or (isinstance(value, str) and value.strip() != "")
     else:
         return
     if not ok:
-        raise MtError(f"{where} must be {kind.replace('-', ' ')}, not {value!r}")
-    if kind in ("int", "float") and (
-        (low is not None and value < low) or (high is not None and value > high)
+        wanted = "true or false" if kind == "bool" else kind.replace("-", " ")
+        raise MtError(f"{where} must be {wanted}, not {value!r}")
+    if (
+        kind in ("int", "int-or-null", "float")
+        and value is not None
+        and ((low is not None and value < low) or (high is not None and value > high))
     ):
         if low is not None and high is not None:
             span = f"between {low} and {high}"
@@ -233,6 +242,15 @@ def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
         raise MtError(f"{where}: train.lr must be above zero")
     if filled["model"]["d_model"] % filled["model"]["heads"]:
         raise MtError(f"{where}: model.d_model must be divisible by model.heads")
+    group = filled["model"]["ternary_group_size"]
+    if group is not None and not filled["model"]["ternary"]:
+        raise MtError(f"{where}: model.ternary_group_size needs model.ternary: true")
+    for key in ("d_model", "d_ff"):
+        if group is not None and filled["model"][key] % group:
+            raise MtError(
+                f"{where}: model.ternary_group_size must divide model.{key}, "
+                "since a group of weights lies within one row"
+            )
     if filled["data"]["min_chars"] >= filled["data"]["max_chars"]:
         raise MtError(f"{where}: data.min_chars must be below data.max_chars")
     if filled["data"]["dev_fraction"] + filled["data"]["test_fraction"] > 0.5:
