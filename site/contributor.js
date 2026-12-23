@@ -9,9 +9,13 @@ import {
   verifyPage,
   verifyScript,
 } from "./pages.js";
+import { roomClient } from "./room-client.js";
+import { Room, room } from "./room.js";
 import { scheduled, withdraw } from "./withdrawal.js";
 import { reviewGet, reviewSave } from "./review.js";
 import { track } from "./upload.js";
+
+export { Room };
 
 function currentTerms(env) {
   const version = env.TERMS_VERSION?.trim();
@@ -130,11 +134,17 @@ async function recordConsent(env, user, form) {
 }
 
 async function get(request, env, path) {
-  if (path === "/verify") return verifyPage();
-  if (path === "/verify.js")
-    return new Response(verifyScript, {
+  const script = (source) =>
+    new Response(source, {
       headers: { "Content-Type": "text/javascript", "X-Content-Type-Options": "nosniff" },
     });
+  if (path === "/verify") return verifyPage();
+  if (path === "/verify.js") return script(verifyScript);
+  if (path === "/room.js") return script(roomClient);
+  if (path === "/room" || path.startsWith("/room/")) {
+    const [id, ...routes] = path.slice(6).split("/");
+    return room(request, env, id, routes, await authorizeRecording(request, env));
+  }
   const open = env.CONTRIBUTOR_SIGNUP === "true";
   if (path === "/review" || path.startsWith("/review/")) {
     return reviewGet(request, env, path, await signedIn(request, env));

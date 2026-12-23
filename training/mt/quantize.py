@@ -132,6 +132,10 @@ def quantize_checkpoint(
     model, state = load_checkpoint(checkpoint)
     if "quantization" in state:
         raise MtError(f"{checkpoint} is already quantized: quantize a float32 checkpoint instead")
+    if state["model_args"].get("ternary"):
+        raise MtError(
+            f"{checkpoint} was trained with ternary weights: pack them with `export-ternary`"
+        )
     weights: dict[str, Any] = {}
     entries: dict[int, dict[str, Any]] = {}
     quantized = []

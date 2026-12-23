@@ -28,6 +28,7 @@ python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu --g
 | `card` | Writes the model card from the run record | `card.md` |
 | `backtranslate` | Turns accepted monolingual text into synthetic pairs with our own model | `pairs.tsv`, `provenance.json`, `manifest.yml` |
 | `quantize` | Writes a checkpoint with 8-bit or 4-bit integer weights beside a float32 one | `best.int8.pt`, `best.int4-g128.pt` |
+| `export-ternary` | Packs the weights of a run trained with ternary weights as 2-bit values and their scales | `best.ternary.pt` |
 | `results` | Writes the results table from the metrics records of the run directories | stdout |
 
 `all` runs the first five and writes the card. Runs live in `training/mt/.work/<config name>` (not
@@ -36,7 +37,9 @@ committed) unless `--work-dir` says otherwise.
 ## Configurations
 
 `configs/baseline-en-es.yml` and `configs/baseline-es-en.yml` are the two baseline runs;
-`configs/smoke-en-es.yml` is a small run for checking that the pipeline works.
+`configs/ternary-en-es.yml` and `configs/ternary-es-en.yml` train the same model with ternary
+weights (see "Ternary weights" below); `configs/smoke-en-es.yml` is a small run for checking that
+the pipeline works.
 
 Every config names its external inputs under `sources`. The licence gate (`python -m sources.check`,
 run in CI) refuses a config that names a source the register has not accepted, and
@@ -113,6 +116,60 @@ loads with `torch.load(path, weights_only=True)`.
 `backtranslate` take a quantized checkpoint as they take a float32 one. Inference then runs in
 float32 on the dequantized weights, so CPU latency is not expected to fall with precision; what
 shrinks is the file.
+
+## Ternary weights
+
+A config with `model.ternary: true` trains ternary weights, in the style of published 1.58-bit
+training. Every attention and feed-forward matrix keeps a full-precision latent weight `w`, which
+the optimiser updates, and computes with `s * clip(round(w / s), -1, 1)`: each weight is -1, 0 or
++1 times a scale `s`, the mean absolute value of the latent weights that share it.
+`model.ternary_group_size: null` gives one scale per matrix; a number `g` gives one per group of
+`g` consecutive weights in a row, and must divide `d_model` and `d_ff`. The rounding passes
+gradients unchanged (a straight-through estimator). The token embedding, which is also the output
+layer, the position embedding, the layer norms and the biases stay float32, so the embedding,
+not the ternary matrices, is most of the packed file. Activations are not quantized.
+
+The two ternary configs are the baseline configs with `ternary: true` and one scale per matrix
+added, trained from scratch. A test keeps their sources, data, vocabulary, test set and
+architecture equal to the baseline's, so the gap between the two compares like with like.
+
+There are two routes to the weights:
+
+- **From scratch**, as the committed configs do:
+  `python -m training.mt all --config training/mt/configs/ternary-en-es.yml`.
+- **Quantization-aware training from the baseline.** A config with
+  `train.init_from: baseline-en-es` starts from that run's `best.pt`. The ternary layer has the
+  parameter names of an ordinary linear layer, so the float32 weights load unchanged as the latent
+  weights. As for a fine-tune, copy the baseline's `data/` and `tokenizer.json` into the new run
+  directory and run `train`.
+
+`run.json` records, under `ternary`, the route (`from scratch` or `quantization-aware training`,
+with the run and checkpoint it started from), the scales, and the names of the ternary tensors
+and of the tensors kept in full precision. The model card repeats the route and the scales.
+
+`export-ternary` packs a ternary run's checkpoint beside it, as `best.ternary.pt` (or
+`best.ternary-g<g>.pt`), in the quantized checkpoint format above: each ternary matrix as 2-bit
+two's-complement integers, four to a byte, with float32 scales per row and group (a matrix with
+one scale repeats it on every row), and every other tensor as float32. Its `quantization` section
+has the method `trained-ternary`, the scales, the tensors packed and the tensors kept, and
+`bytes`: the size of the packed part and of the float32 part. The command prints both with the
+file's size and SHA-256. The export's `model_args` build ordinary linear layers, because its
+weights already are ternary values times their scales; loaded, it gives the logits of the trained
+model. `quantize` refuses a ternary run's checkpoint.
+
+```sh
+python -m training.mt export-ternary --checkpoint training/mt/.work/ternary-en-es/best.pt
+python -m training.mt evaluate --checkpoint training/mt/.work/ternary-en-es/best.ternary.pt
+python -m training.mt results --run-dir training/mt/.work/baseline-en-es \
+    --run-dir training/mt/.work/ternary-en-es
+```
+
+Report the scores of the export, not of `best.pt`. `evaluate` scores the export like any quantized
+checkpoint and takes its gap to the record of `best.pt`, which `all` writes; that gap should be
+zero, as it is in the tests on a CPU. `best.pt` ternarizes its latent weights again at every
+decoding step, so its CPU latency overstates the model's. The gap to the float32 baseline is the
+difference between the export's row and the baseline's row of `results`. `run.json` records GPU
+hours but not cost.
 
 ## Data
 

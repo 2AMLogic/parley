@@ -7,13 +7,18 @@ enough for real-time use, which ``evaluate`` measures.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
 from training.mt.common import BOS, EOS, PAD
+from training.mt.ternary import TernaryLinear
+
+Linear = Callable[[int, int], nn.Module]
 
 
 @dataclass
@@ -27,16 +32,16 @@ class Cache:
 
 
 class Attention(nn.Module):
-    def __init__(self, d_model: int, heads: int, dropout: float):
+    def __init__(self, d_model: int, heads: int, dropout: float, linear: Linear = nn.Linear):
         super().__init__()
         if d_model % heads:
             raise ValueError("d_model must be divisible by heads")
         self.heads = heads
         self.d_head = d_model // heads
-        self.query = nn.Linear(d_model, d_model)
-        self.key = nn.Linear(d_model, d_model)
-        self.value = nn.Linear(d_model, d_model)
-        self.output = nn.Linear(d_model, d_model)
+        self.query = linear(d_model, d_model)
+        self.key = linear(d_model, d_model)
+        self.value = linear(d_model, d_model)
+        self.output = linear(d_model, d_model)
         self.dropout = nn.Dropout(dropout)
 
     def _split(self, tensor: torch.Tensor) -> torch.Tensor:
@@ -74,10 +79,10 @@ class Attention(nn.Module):
 
 
 class FeedForward(nn.Module):
-    def __init__(self, d_model: int, d_ff: int, dropout: float):
+    def __init__(self, d_model: int, d_ff: int, dropout: float, linear: Linear = nn.Linear):
         super().__init__()
         self.layers = nn.Sequential(
-            nn.Linear(d_model, d_ff), nn.GELU(), nn.Dropout(dropout), nn.Linear(d_ff, d_model)
+            linear(d_model, d_ff), nn.GELU(), nn.Dropout(dropout), linear(d_ff, d_model)
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -85,10 +90,12 @@ class FeedForward(nn.Module):
 
 
 class EncoderLayer(nn.Module):
-    def __init__(self, d_model: int, heads: int, d_ff: int, dropout: float):
+    def __init__(
+        self, d_model: int, heads: int, d_ff: int, dropout: float, linear: Linear = nn.Linear
+    ):
         super().__init__()
-        self.self_attention = Attention(d_model, heads, dropout)
-        self.feed_forward = FeedForward(d_model, d_ff, dropout)
+        self.self_attention = Attention(d_model, heads, dropout, linear)
+        self.feed_forward = FeedForward(d_model, d_ff, dropout, linear)
         self.norm1 = nn.LayerNorm(d_model)
         self.norm2 = nn.LayerNorm(d_model)
 
@@ -99,11 +106,13 @@ class EncoderLayer(nn.Module):
 
 
 class DecoderLayer(nn.Module):
-    def __init__(self, d_model: int, heads: int, d_ff: int, dropout: float):
+    def __init__(
+        self, d_model: int, heads: int, d_ff: int, dropout: float, linear: Linear = nn.Linear
+    ):
         super().__init__()
-        self.self_attention = Attention(d_model, heads, dropout)
-        self.cross_attention = Attention(d_model, heads, dropout)
-        self.feed_forward = FeedForward(d_model, d_ff, dropout)
+        self.self_attention = Attention(d_model, heads, dropout, linear)
+        self.cross_attention = Attention(d_model, heads, dropout, linear)
+        self.feed_forward = FeedForward(d_model, d_ff, dropout, linear)
         self.norm1 = nn.LayerNorm(d_model)
         self.norm2 = nn.LayerNorm(d_model)
         self.norm3 = nn.LayerNorm(d_model)
@@ -124,7 +133,13 @@ class DecoderLayer(nn.Module):
 
 
 class TinyTransformer(nn.Module):
-    """Pre-norm encoder and decoder sharing one embedding, also used as the output layer."""
+    """Pre-norm encoder and decoder sharing one embedding, also used as the output layer.
+
+    With ``ternary``, every attention and feed-forward matrix is a ``TernaryLinear``, with one
+    scale per matrix or, given ``ternary_group_size``, one per group of that many consecutive
+    weights in a row. The embeddings, which include the output layer, the norms and the biases
+    stay full precision.
+    """
 
     def __init__(
         self,
@@ -135,8 +150,15 @@ class TinyTransformer(nn.Module):
         d_ff: int,
         dropout: float = 0.1,
         max_length: int = 512,
+        ternary: bool = False,
+        ternary_group_size: int | None = None,
     ):
         super().__init__()
+        if ternary_group_size is not None and not ternary:
+            raise ValueError("ternary_group_size needs ternary weights")
+        linear: Linear = (
+            partial(TernaryLinear, group_size=ternary_group_size) if ternary else nn.Linear
+        )
         self.pad_id = PAD
         self.max_length = max_length
         self.d_model = d_model
@@ -144,10 +166,10 @@ class TinyTransformer(nn.Module):
         self.position = nn.Embedding(max_length, d_model)
         self.dropout = nn.Dropout(dropout)
         self.encoder = nn.ModuleList(
-            [EncoderLayer(d_model, heads, d_ff, dropout) for _ in range(layers)]
+            [EncoderLayer(d_model, heads, d_ff, dropout, linear) for _ in range(layers)]
         )
         self.decoder = nn.ModuleList(
-            [DecoderLayer(d_model, heads, d_ff, dropout) for _ in range(layers)]
+            [DecoderLayer(d_model, heads, d_ff, dropout, linear) for _ in range(layers)]
         )
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size, bias=False)
