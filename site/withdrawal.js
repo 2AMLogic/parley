@@ -1,4 +1,7 @@
+import { Buffer } from "node:buffer";
+import { timingSafeEqual } from "node:crypto";
 import { page } from "./pages.js";
+import { pidFormat } from "./prolific.js";
 import { discardUpload } from "./upload.js";
 
 async function cleanUp(env, code) {
@@ -10,11 +13,14 @@ async function cleanUp(env, code) {
 
   // The code is reserved for life. Keep the private acceptance history under its opaque account ID.
   const number = Number(code.slice(1));
-  const owner = "SELECT email FROM accounts WHERE speaker_number=?";
   await env.IDENTITY.batch([
-    env.IDENTITY.prepare("DELETE FROM logins WHERE email=(" + owner + ")").bind(number),
-    env.IDENTITY.prepare("DELETE FROM magic_links WHERE email=(" + owner + ")").bind(number),
-    env.IDENTITY.prepare("UPDATE accounts SET email=NULL WHERE speaker_number=?").bind(number),
+    env.IDENTITY.prepare(
+      "DELETE FROM logins WHERE session_hash IN (SELECT session_hash FROM login_accounts WHERE speaker_number=?)",
+    ).bind(number),
+    env.IDENTITY.prepare(
+      "DELETE FROM magic_links WHERE email=(SELECT email FROM accounts WHERE speaker_number=?)",
+    ).bind(number),
+    env.IDENTITY.prepare("UPDATE accounts SET email=NULL, prolific_pid=NULL WHERE speaker_number=?").bind(number),
   ]);
 
   // Each pass drains one bounded page. Restarting at the prefix also covers a partial delete.
@@ -49,11 +55,15 @@ async function attempt(env, code) {
   }
 }
 
-export async function withdraw(env, code) {
+async function requestWithdrawal(env, code) {
   await env.DATASET.prepare("INSERT INTO withdrawals(code) VALUES (?) ON CONFLICT DO NOTHING")
     .bind(code)
     .run();
-  if (await attempt(env, code)) {
+  return attempt(env, code);
+}
+
+export async function withdraw(env, code) {
+  if (await requestWithdrawal(env, code)) {
     return page(
       "Withdrawal complete",
       "<p>Your stored tracks have been deleted and your speaker code is excluded from future releases.</p>",
@@ -63,6 +73,33 @@ export async function withdraw(env, code) {
     "Withdrawal received",
     "<p>Your speaker code is excluded from future releases. Audio deletion is pending.</p>",
     202,
+  );
+}
+
+export async function withdrawOnBehalf(request, env) {
+  const headers = { "Cache-Control": "no-store" };
+  const supplied = Buffer.from(request.headers.get("Authorization") || "");
+  const expected = Buffer.from("Bearer " + env.OPERATOR_TOKEN);
+  if (!env.OPERATOR_TOKEN || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return Response.json({ error: "forbidden" }, { status: 403, headers });
+  }
+  if (request.headers.get("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded") {
+    return Response.json({ error: "Form submission required" }, { status: 415, headers });
+  }
+  const form = await request.formData();
+  const pid = String(form.get("prolific_pid") || "");
+  const account = pidFormat.test(pid)
+    ? await env.IDENTITY.prepare(
+        "SELECT printf('S%04d',speaker_number) AS code FROM accounts WHERE prolific_pid=?",
+      )
+        .bind(pid)
+        .first()
+    : null;
+  if (!account) return Response.json({ error: "unknown_participant" }, { status: 404, headers });
+  const complete = await requestWithdrawal(env, account.code);
+  return Response.json(
+    { status: complete ? "complete" : "pending" },
+    { status: complete ? 200 : 202, headers },
   );
 }
 
