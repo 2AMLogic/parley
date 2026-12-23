@@ -66,9 +66,10 @@ The input is a JSON file that describes one session's upload, kept beside the tw
 The language is stated for each track and never guessed. A speaker's first language does not say what they spoke
 in this session.
 
-`offset` is the alignment the recording step measures (#6). Leave it out when the two files start at the same
-moment. It is used to order the segments of the session and to compare the two tracks; it never changes a
-segment's times, which stay relative to the segment's own track.
+`offset` is the alignment the [recorder](../site/README.md#record-a-microphone) measures. The recorder also writes
+the sample rate it measured in each file, such as 48003 Hz, so that one offset holds for the whole track. Leave
+`offset` out when the two files start at the same moment. It is used to order the segments of the session and to
+compare the two tracks; it never changes a segment's times, which stay relative to the segment's own track.
 
 Any other field is refused, so a name or an email cannot ride along (`CLAUDE.md` rule 4).
 

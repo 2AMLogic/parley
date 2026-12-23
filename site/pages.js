@@ -32,6 +32,8 @@ export function page(title, body, status = 200, headers = {}) {
   input,select{display:block;max-width:100%;padding:.4rem .6rem;border:1px solid #718c80;border-radius:.25rem}
   button{border:0;border-radius:.25rem;background:#185748;color:white;padding:.55rem 1rem;cursor:pointer}
   .terms{white-space:pre-wrap;overflow-wrap:anywhere} section{margin-top:2.5rem}
+  .recorder{position:sticky;top:0;margin:1rem 0;padding:.6rem 1rem;border:1px solid #718c80;border-radius:.25rem;background:#f9faf6}
+  .recorder p{margin:.2rem 0} .recorder .trouble{color:#8f2d12;font-weight:700}
 </style></head><body><header><a href="/">Parley</a></header>
 <main><h1>${title}</h1>${body}</main></body></html>`,
     {
@@ -101,6 +103,56 @@ export function termsPage(terms) {
     <input type="hidden" name="version" value="${escapeHtml(terms.version)}">
     <button>Accept this version</button></form>`,
   );
+}
+
+const recorderText = {
+  en: {
+    label: "Recording status",
+    time: "Recorded on this device:",
+    state: {
+      idle: "Not recording yet.",
+      recording: "Recording your microphone.",
+      interrupted: "Your microphone has stopped. Keep this page open and check your microphone.",
+      stopped: "Recording finished. Keep this page open until your recording is stored.",
+      saved: "Your recording is stored. You can close this page.",
+    },
+    connection: {
+      connecting: "Connecting to your partner.",
+      connected: "Connected to your partner.",
+      reconnecting: "Connection lost. Keep this page open while it reconnects.",
+    },
+  },
+  es: {
+    label: "Estado de la grabación",
+    time: "Grabado en este dispositivo:",
+    state: {
+      idle: "Todavía no se está grabando.",
+      recording: "Grabando tu micrófono.",
+      interrupted: "Tu micrófono se ha detenido. Deja esta página abierta y revisa el micrófono.",
+      stopped: "Grabación terminada. Deja esta página abierta hasta que tu grabación esté guardada.",
+      saved: "Tu grabación está guardada. Ya puedes cerrar esta página.",
+    },
+    connection: {
+      connecting: "Conectando con tu pareja.",
+      connected: "Conectado con tu pareja.",
+      reconnecting: "Se perdió la conexión. Deja esta página abierta mientras se recupera.",
+    },
+  },
+};
+
+// The recorder's place on the session screen. It stays in view while the cue card scrolls, and
+// showStatus() in recorder-client.js fills it in. The time is outside the announced lines.
+export function recorderPanel(language) {
+  const text = recorderText[language] ?? recorderText.en;
+  const line = (name, first, trouble) =>
+    `<p role="status">${Object.entries(text[name])
+      .map(
+        ([value, words]) =>
+          `<span data-${name}="${value}"${value === trouble ? ' class="trouble"' : ""}${value === first ? "" : " hidden"}>${words}</span>`,
+      )
+      .join("")}</p>`;
+  return `<section class="recorder" aria-label="${text.label}">${line("state", "idle", "interrupted")}
+    ${line("connection", "connecting", "reconnecting")}<p>${text.time} <time>00:00</time></p></section>`;
 }
 
 // A participant reads the room in the language of their role, like the card itself.

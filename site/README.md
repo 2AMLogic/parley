@@ -32,7 +32,7 @@ npx wrangler dev --local --config wrangler.contributors.jsonc --var CONTRIBUTOR_
 
 Visit `http://localhost:8788` and enter a synthetic email. Wrangler prints the path to the simulated email text. Open its link in the browser that requested it, within 15 minutes. The private session expires after seven days.
 
-To run the site's checks, install the Python package (`python -m pip install ..`), the `flac` command and Chromium (`npx playwright install --with-deps chromium`), then run `npm test`. The tests generate audio in a temporary directory and use local databases, a private test bucket and a simulated email binding. The room test uses full Chromium to set microphone permissions independently for each participant.
+To run the site's checks, install ingest (`python -m pip install --group ../pyproject.toml:ingest ..`, with pip 25.1 or later), the `flac` command and Chromium (`npx playwright install --with-deps chromium`), then run `npm test`. The tests generate audio in a temporary directory and use local databases, a private test bucket and a simulated email binding. The room test uses full Chromium to set microphone permissions independently for each participant.
 
 ## Pair contributors in a room
 
@@ -56,6 +56,44 @@ Pairing refuses what could never be released, or should not be recorded:
 Each contributor opens `/room/<session>` signed in. Entry calls `authorizeRecording`, so a signed-out, ineligible or withdrawn contributor, or one without current consent, cannot enter, and a speaker who is not assigned to the room cannot either. The page and `GET /room/<session>/card` hold that speaker's role and half of the card and nothing of the other role. The browser reads its ICE servers from the same JSON.
 
 The call is WebRTC between the two browsers ([stack decision](../docs/decisions/0001-stack.md)). `GET /room/<session>/signal` is a WebSocket to the `Room` Durable Object, which relays the signalling between the two browsers; it refuses a request without the site's own `Origin`. `ROOM_ICE_SERVERS` is a JSON list of `RTCIceServer` values, empty by default: local tests need none. Malformed JSON or an invalid server list prevents joining the call. Set the list as a secret when it holds credentials. With a TURN server in the list, the call uses the relay only, so neither contributor's browser learns the other's address and a strict NAT or firewall does not block the call. The list reaches the browsers as it is, so its credentials must stay valid for the session; issuing short-lived TURN credentials on the server is left for #95.
+
+## Record a microphone
+
+`/recorder.js` is an ES module that records the contributor's own microphone on their device and works out where the track falls on the session clock. `recorderPanel(language)` in `pages.js` is its place on the session screen, in English or Spanish. No page uses them yet: #95 connects them to the room (#92) and the upload (#94).
+
+```js
+const { Recorder, SessionClock, microphone, showStatus } = await import("/recorder.js");
+
+const recorder = new Recorder(new SessionClock(zero));
+showStatus(document.querySelector(".recorder"), recorder);
+const stream = await navigator.mediaDevices.getUserMedia({ audio: microphone });
+await recorder.start(stream);      // from a tap or click
+recorder.watch(peerConnection);    // again for each new RTCPeerConnection
+const { audio, duration, offset, sampleRate } = await recorder.stop();
+// Send recorder.recording as often as it takes. Then, once storage has the whole track:
+recorder.acknowledge();
+```
+
+- **`zero` is the start of the session clock**, in server milliseconds (`Date.now()` in the Worker). The server must give both participants the same value, from before either starts recording. Offsets count from it.
+- **Only the stream passed to `start` is recorded.** Give the same stream to the call, so the page opens the microphone once. The call compresses its own copy.
+- **`microphone` turns the browser's voice processing off**, echo cancellation included. A contributor without headphones would record their partner from the loudspeaker.
+- **`audio` is a mono 16-bit PCM WAV `Blob`** at the rate the device captured, about 5.8 MB a minute at 48 kHz. `offset` and `duration` are in seconds, as in [ingest's upload metadata](../docs/ingest.md#the-upload-metadata).
+- **The audio stays in the page until `acknowledge()`**, and the browser warns before the page is closed. Closing or reloading the page loses it. After `acknowledge()` the recorder holds no audio and `stop()` resolves to `null`, so drop your own reference to `audio` too.
+- **The page needs `connect-src 'self'`** in its Content-Security-Policy, to read `GET /clock`.
+
+The network plays no part in capturing, so a lost connection leaves no gap. If the device itself stops the microphone, as a phone call does, the panel says so and silence takes the place of what was missed, which keeps the rest in time.
+
+### Alignment
+
+Every 30 seconds the recorder asks `/clock` for the server's time, and it stamps the audio as it is captured. From the two it measures how fast the device's audio clock really runs, and writes that rate in the WAV header, for example 48003 Hz. The samples are not changed. Without this, two ordinary devices can drift apart by more than 50 ms in 15 minutes. A moment in a track is at `offset + frame / sample rate` on the session clock.
+
+What it cannot see is the delay inside a device between the microphone and the browser, which differs between devices. The device run in #95 measures that.
+
+`test/recorder.test.js` is a fixture with two inputs. One test simulates 15 minutes on two devices with different clocks. The other records two browsers in a real call for 24 seconds, through an outage and an interruption. Both read the files back with ingest and report the difference between the tracks at two cues. To record a full session in real time:
+
+```sh
+RECORDING_SECONDS=900 node --test --test-name-pattern="own microphone" test/recorder.test.js
+```
 
 ## Reviewer access and session import
 

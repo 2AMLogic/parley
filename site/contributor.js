@@ -9,6 +9,7 @@ import {
   verifyPage,
   verifyScript,
 } from "./pages.js";
+import { recorderScript, recorderWorklet } from "./recorder-client.js";
 import { roomClient } from "./room-client.js";
 import { Room, room } from "./room.js";
 import { scheduled, withdraw } from "./withdrawal.js";
@@ -140,6 +141,10 @@ async function get(request, env, path) {
     });
   if (path === "/verify") return verifyPage();
   if (path === "/verify.js") return script(verifyScript);
+  if (path === "/recorder.js") return script(recorderScript);
+  if (path === "/recorder-worklet.js") return script(recorderWorklet);
+  // The time that both recorders of a session measure themselves against.
+  if (path === "/clock") return Response.json({ now: Date.now() }, { headers: { "Cache-Control": "no-store" } });
   if (path === "/room.js") return script(roomClient);
   if (path === "/room" || path.startsWith("/room/")) {
     const [id, ...routes] = path.slice(6).split("/");
