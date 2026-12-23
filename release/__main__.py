@@ -1,4 +1,7 @@
-"""Command line: assemble the private originals of a release from the site's export."""
+"""Command line: assemble the private originals of a release, and build a release from them.
+
+``assemble`` reads the site's export; ``build`` keeps a release only when every gate passes.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from release import assemble
+from release.build import build_release
 from release.export import Export, ExportError, Transport
 
 
@@ -27,6 +31,10 @@ def day(value: str) -> str:
     return value
 
 
+def _count(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -35,17 +43,19 @@ def main(
 ) -> int:
     """Run the command with ``argv``.
 
-    ``token`` and ``transport`` stand in for what the command reads otherwise: the credential from
+    ``token`` and ``transport`` stand in for what ``assemble`` reads otherwise: the credential from
     the environment or a file, and the export Worker over the network.
     """
     parser = argparse.ArgumentParser(
         prog="python -m release",
         description=(
-            "Assemble the private originals of a release from the site's export, for screening. "
-            "Nothing here publishes."
+            "Assemble the private originals of a release from the site's export, for screening; "
+            "build a Parley dataset release from screened originals, and keep it only when every "
+            "gate passes. Nothing is published."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
     assemble_ = commands.add_parser(
         "assemble", help="write the originals of a release from what the export Worker serves"
     )
@@ -74,7 +84,58 @@ def main(
         type=Path,
         help="a file holding EXPORT_TOKEN, when the variable of that name is not set",
     )
+
+    build = commands.add_parser(
+        "build", help="write a release with its card, licence and attribution, and gate it"
+    )
+    build.add_argument("originals", type=Path, help="the private release directory")
+    build.add_argument("--state", type=Path, required=True, help="the directory of review records")
+    build.add_argument(
+        "--fills",
+        type=Path,
+        help="the directory of saved fills, to see that none changed since screening",
+    )
+    build.add_argument(
+        "--excluded",
+        type=Path,
+        required=True,
+        help=(
+            "the list of the speaker codes who withdrew, one speaker code per line; it may be empty"
+        ),
+    )
+    build.add_argument(
+        "--out", type=Path, required=True, help="where the release goes; it must not exist yet"
+    )
+    build.add_argument(
+        "--source",
+        dest="sources",
+        action="append",
+        metavar="ID",
+        help="a source in sources.yml that applies to this release; repeatable",
+    )
+    build.add_argument(
+        "--earlier",
+        action="append",
+        type=Path,
+        metavar="RELEASE",
+        help=(
+            "a published release this one is checked against, by its directory or its manifest; "
+            "repeatable"
+        ),
+    )
+    build.add_argument(
+        "--root",
+        type=Path,
+        default=Path.cwd(),
+        help=(
+            "the repository, which holds sources.yml and the licence texts (default: the current "
+            "directory)"
+        ),
+    )
+
     args = parser.parse_args(argv)
+    if args.command == "build":
+        return _build(args)
 
     credential = (token or os.environ.get("EXPORT_TOKEN") or "").strip()
     if not credential and args.token_file:
@@ -86,7 +147,10 @@ def main(
         parser.error(
             "set EXPORT_TOKEN to the export Worker's credential, or name a file with --token-file"
         )
+    return _assemble(args, credential, transport)
 
+
+def _assemble(args: argparse.Namespace, credential: str, transport: Transport | None) -> int:
     try:
         assemble.check_directories(args.out, args.fills)
         report = assemble.collect(Export(args.endpoint, credential, transport))
@@ -113,8 +177,27 @@ def main(
     return 0
 
 
-def _count(count: int, noun: str) -> str:
-    return f"{count} {noun}{'' if count == 1 else 's'}"
+def _build(args: argparse.Namespace) -> int:
+    problems = build_release(
+        args.originals,
+        args.state,
+        args.out,
+        fills_dir=args.fills,
+        excluded=args.excluded,
+        sources=args.sources or (),
+        earlier=args.earlier or (),
+        root=args.root,
+    )
+    if problems:
+        for problem in problems:
+            print(f"{problem.step}: {problem.message}", file=sys.stderr)
+        print(
+            f"{_count(len(problems), 'problem')} found; nothing is left at {args.out}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"OK: release built at {args.out}; it is not published")
+    return 0
 
 
 if __name__ == "__main__":

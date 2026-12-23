@@ -1,0 +1,125 @@
+"""Build a release from screened originals, add its card, licence and attribution, and gate it."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from release import gates
+from release.gates import SCREENING
+from release.notices import write_notices
+from screening.apply import apply_release
+from sources.check import source_problem
+from sources.register import REGISTER_FILE, Register, RegisterError, Source, load_register
+
+BUILD = "build"
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One problem a build found, with the step that found it.
+
+    ``step`` is ``build`` for one that stopped the release before the gates ran, and otherwise
+    the gate that found it, as ``release.gates.GATES`` names it.
+    """
+
+    step: str
+    message: str
+
+
+def build_release(
+    originals: Path,
+    state_dir: Path,
+    out: Path,
+    *,
+    excluded: Path,
+    root: Path,
+    fills_dir: Path | None = None,
+    sources: Sequence[str] = (),
+    earlier: Sequence[Path] = (),
+) -> list[Problem]:
+    """Write to ``out`` the release built from ``originals``, unless a problem is found anywhere.
+
+    ``originals``, ``state_dir`` and ``fills_dir`` are what ``screening apply`` and ``check``
+    take: the private release, its review records and its saved fills. The release copy is made
+    first, as ``apply`` makes it. Its dataset card, licence file and attribution file are added,
+    and then every gate in ``release.gates`` runs on the result.
+
+    ``excluded`` is the list of the speaker codes who withdrew, ``root`` the repository that
+    holds ``sources.yml`` and the licence texts, ``sources`` the ids in the register that apply
+    to this release, and ``earlier`` the published releases whose splits and test set it is
+    checked against.
+
+    The release is built beside ``out`` and moved there only when no gate finds a problem, so a
+    build that fails leaves nothing at ``out``. Nothing is published. The problems come back in
+    the order they were found.
+    """
+    shown = Path(out)
+    originals, state_dir, out, root = (
+        Path(one).resolve() for one in (originals, state_dir, out, root)
+    )
+    if os.path.lexists(out):
+        return [Problem(BUILD, f"{shown}: already exists; choose a fresh directory")]
+    if any(out.is_relative_to(private) for private in (originals, state_dir)):
+        return [Problem(BUILD, f"{shown}: must be outside the originals and the review records")]
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        holding = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+    except OSError as error:
+        return [Problem(BUILD, f"{shown.parent}: {error.strerror or error}")]
+    staging = holding / out.name
+    try:
+        found = apply_release(originals, state_dir, staging)
+        if found:
+            return [Problem(SCREENING, problem) for problem in found]
+        register = _register(root)
+        refs = list(dict.fromkeys(sources))
+        problems = [
+            Problem(BUILD, problem)
+            for problem in write_notices(staging, root, _accepted(register, refs))
+        ]
+        if problems:
+            return problems
+        found = gates.run(
+            staging,
+            originals=originals,
+            state_dir=state_dir,
+            fills_dir=fills_dir,
+            root=root,
+            register=register,
+            sources=refs,
+            earlier=earlier,
+            excluded=excluded,
+        )
+        if found:
+            return [Problem(gate, problem) for gate, problem in found]
+        if os.path.lexists(out):
+            return [Problem(BUILD, f"{shown}: appeared during the build; choose a fresh directory")]
+        os.rename(staging, out)
+        return []
+    finally:
+        shutil.rmtree(holding, ignore_errors=True)
+
+
+def _register(root: Path) -> Register | None:
+    """The register at ``root``, or ``None`` when it cannot be read; the sources gate says why."""
+    try:
+        return load_register(root / REGISTER_FILE)
+    except RegisterError:
+        return None
+
+
+def _accepted(register: Register | None, refs: Sequence[str]) -> list[Source]:
+    """The sources among ``refs`` that the register accepts; the sources gate reports the others."""
+    if register is None:
+        return []
+    return [
+        source
+        for ref in refs
+        if source_problem(register, ref) is None
+        and (source := register.get(ref.strip())) is not None
+    ]

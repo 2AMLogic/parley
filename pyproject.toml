@@ -28,11 +28,21 @@ screening = ["soundfile>=0.13", "numpy>=2,<3"]
 asr = { requires-python = ">=3.11" }
 
 [tool.setuptools.packages.find]
-include = ["ingest*", "integrations*", "release*", "scenarios*", "screening*", "sources*", "training*"]
+include = [
+    "ingest*",
+    "integrations*",
+    "release*",
+    "scenarios*",
+    "schema*",
+    "screening*",
+    "sources*",
+    "training*",
+]
 
 [tool.setuptools.package-data]
 "training.asr" = ["configs/*.yml"]
 "scenarios" = ["card.schema.json", "cards/*.yml", "lists.yml"]
+"schema" = ["*.schema.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
