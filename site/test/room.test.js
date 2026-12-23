@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { chromium } from "playwright";
 import { getPlatformProxy, unstable_startWorker } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
+import { handoff } from "../handoff.js";
 import { pair } from "../pair.js";
 import { migrate } from "./migrations.js";
 
@@ -87,7 +88,7 @@ const signal = (id, cookie, headers) =>
 
 async function stored(session) {
   const row = await env.DATASET.prepare(
-    "SELECT s.speaker_a, s.speaker_b, r.card, r.card_version, r.card_fill, r.half_a, r.half_b FROM sessions s JOIN rooms r ON r.session=s.id WHERE s.id=?",
+    "SELECT s.speaker_a, s.speaker_b, r.card, r.card_version, r.card_fill, r.half_a, r.half_b, r.clock_zero FROM sessions s JOIN rooms r ON r.session=s.id WHERE s.id=?",
   )
     .bind(session)
     .first();
@@ -114,6 +115,12 @@ beforeEach(async () => {
     CONTRIBUTOR_SIGNUP: "true",
     TERMS_VERSION: terms,
     TERMS_TEXT: "Synthetic test fixture",
+    REPORT_LIMITER: {
+      async limit() {
+        return { success: true };
+      },
+    },
+    REPORT_TO: "operator@example.invalid",
   };
   await migrate(env);
 });
@@ -279,7 +286,18 @@ test("a room admits only its assigned speakers and shows each one role's half", 
   const card = async (cookie) => contributor.fetch(request(`/room/${session}/card`, cookie), env);
   const script = await contributor.fetch(request("/room.js"), env);
   assert.equal(script.status, 200);
-  assert.match(await script.text(), /getUserMedia/);
+  const client = await script.text();
+  assert.match(client, /getUserMedia/);
+  assert.match(client, /from "\/recorder\.js"/, "the room uses the recorder, not a copy of it");
+  // The session clock starts when a participant first opens the room, once, and both read it.
+  assert.equal((await stored(session)).clock_zero, null);
+  const before = Date.now();
+  const zero = /data-zero="(\d+)"/.exec(await (await page(a.cookie)).text())?.[1];
+  assert.ok(/^\d+$/.test(zero ?? ""), "the page names the zero of the session clock");
+  assert.ok(Number(zero) >= before - 1000 && Number(zero) <= Date.now() + 1000);
+  await new Promise((done) => setTimeout(done, 5));
+  assert.equal(/data-zero="(\d+)"/.exec(await (await page(b.cookie)).text())?.[1], zero);
+  assert.equal((await stored(session)).clock_zero, Number(zero));
 
   for (const [who, role, language, title, own, other] of [
     [a, "A", "en", "Your recording room", privateA, privateB],
@@ -287,8 +305,16 @@ test("a room admits only its assigned speakers and shows each one role's half", 
   ]) {
     assert.equal(await authorizeRecording(request("/", who.cookie), env), who.code);
     const html = await (await page(who.cookie)).text();
-    assert.ok(html.includes(`<section id="room" data-session="${session}" data-role="${role}">`));
+    assert.ok(html.includes(`<section id="room" data-session="${session}" data-role="${role}" data-language="${language}" data-zero="${zero}">`), "the page carries the session clock's zero");
     assert.ok(html.includes(`<h1>${title}</h1>`));
+    assert.match(html, /<script type="module" src="\/room\.js"><\/script>/);
+    assert.match(html, /class="recorder" aria-label="Recording status"|class="recorder" aria-label="Estado de la grabación"/);
+    // Each participant can report a problem from the room, in the language of their role.
+    assert.ok(html.includes('<form id="report-form" method="post" action="/report">'));
+    assert.ok(html.includes(`<input type="hidden" name="session" value="${session}">`));
+    assert.match(html, /<textarea name="text" maxlength="2000" rows="4" required>/);
+    assert.ok(html.includes(role === "A" ? "Report a problem privately" : "Informar de un problema en privado"));
+    assert.ok(html.includes(role === "A" ? "Finish and send your recording" : "Terminar y enviar mi grabación"));
     assert.ok(
       html.includes(
         role === "A"
@@ -360,6 +386,10 @@ test("a room admits only its assigned speakers and shows each one role's half", 
   ]) {
     assert.equal((await contributor.fetch(request(path, a.cookie), env)).status, 404, path);
   }
+  delete env.REPORT_TO;
+  assert.ok(!(await (await page(a.cookie)).text()).includes("report-form"), "no report form without an operator address");
+  env.REPORT_TO = "operator@example.invalid";
+
   await env.IDENTITY.prepare("UPDATE acceptances SET version='old'").run();
   assert.equal((await page(a.cookie)).status, 403);
   assert.equal((await signal(session, a.cookie)).status, 403);
@@ -391,7 +421,25 @@ async function enter(browser, url, session, who, microphone) {
   return page;
 }
 
-test("failed joins and a closed signalling socket release the microphone", async () => {
+// Keep a handle on the one microphone stream, as the room client holds it.
+async function enterWithMicrophone(browser, url, session, who) {
+  const page = await enter(browser, url, session, who, true);
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices;
+    const capture = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
+      const stream = await capture(constraints);
+      window.mic = stream.getAudioTracks()[0];
+      window.constraints = constraints;
+      return stream;
+    };
+  });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  return { page, errors };
+}
+
+test("a recording that cannot start releases the microphone and says to reload", async () => {
   const a = await speaker("first@example.invalid", "en");
   const b = await speaker("second@example.invalid", "es");
   const { session } = await pair(env, { a: a.code, b: b.code, ...pharmacy, allowUnchecked: true });
@@ -400,35 +448,54 @@ test("failed joins and a closed signalling socket release the microphone", async
     channel: "chromium",
     args: ["--use-fake-device-for-media-stream"],
   });
+  const { page, errors } = await enterWithMicrophone(browser, url, session, a);
+  // The session clock does not answer, so the recorder cannot place the track.
+  await page.route("**/clock", (route) => route.abort());
+  await page.locator("#check").click();
+  await page.locator("#join").click();
+  const closed = page.locator('[data-status="closed"]');
+  await closed.waitFor();
+  assert.match(await closed.innerText(), /Reload this page/);
+  assert.equal(await page.evaluate(() => window.mic.readyState), "ended");
+  assert.equal(await page.locator("#finish").isVisible(), false);
+  // The microphone is the recorder's, with the browser's voice processing off.
+  assert.deepEqual(await page.evaluate(() => window.constraints.audio), {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    channelCount: 1,
+  });
+  assert.deepEqual(errors, []);
+});
 
-  for (const failure of ["http", "network", "socket"]) {
-    const page = await enter(browser, url, session, a, true);
-    const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page.evaluate(() => {
-      const devices = navigator.mediaDevices;
-      const capture = devices.getUserMedia.bind(devices);
-      devices.getUserMedia = async (constraints) => {
-        const stream = await capture(constraints);
-        window.mic = stream.getAudioTracks()[0];
-        return stream;
-      };
-    });
-    if (failure === "http") await page.route("**/card", (r) => r.fulfill({ status: 503 }));
-    if (failure === "network") await page.route("**/card", (r) => r.abort());
-    if (failure === "socket") await page.routeWebSocket("**/signal", (ws) => ws.close());
-
-    await page.locator("#check").click();
-    await page.locator("#join").waitFor();
-    assert.equal(await page.evaluate(() => window.mic.readyState), "live", failure);
-    await page.locator("#join").click();
-    const closed = page.locator('[data-status="closed"]');
-    await closed.waitFor();
-    assert.match(await closed.innerText(), /Reload this page/);
-    assert.equal(await page.evaluate(() => window.mic.readyState), "ended", failure);
-    assert.deepEqual(errors, [], failure);
-    await page.context().close();
-  }
+test("a closed signalling socket while recording keeps the microphone and rejoins by itself", async () => {
+  const a = await speaker("first@example.invalid", "en");
+  const b = await speaker("second@example.invalid", "es");
+  const { session } = await pair(env, { a: a.code, b: b.code, ...pharmacy, allowUnchecked: true });
+  const url = await serve();
+  await using browser = await chromium.launch({
+    channel: "chromium",
+    args: ["--use-fake-device-for-media-stream"],
+  });
+  const { page, errors } = await enterWithMicrophone(browser, url, session, a);
+  const line = (pattern) => page.locator(".recorder").getByText(pattern).first();
+  let sockets = 0;
+  await page.routeWebSocket("**/signal", (ws) => (sockets++ === 0 ? ws.close() : ws.connectToServer()));
+  await page.locator("#check").click();
+  await page.locator("#join").click();
+  await line(/Recording your microphone\./).waitFor({ state: "visible" });
+  await page.locator('[data-status="reconnecting"]').waitFor({ state: "visible" });
+  assert.equal(await page.evaluate(() => window.mic.readyState), "live");
+  // Nothing is lost by leaving while the recording is not in storage.
+  assert.equal(
+    await page.evaluate(() => dispatchEvent(new Event("beforeunload", { cancelable: true }))),
+    false,
+  );
+  assert.equal(await page.locator("#finish").isVisible(), true);
+  await page.locator('[data-status="waiting"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.ok(sockets >= 2, "the room was joined again");
+  assert.equal(await page.evaluate(() => window.mic.readyState), "live");
+  assert.deepEqual(errors, []);
 });
 
 test(
@@ -521,3 +588,188 @@ function energy(page) {
     return peak;
   });
 }
+
+test("the account page leads an eligible contributor to their room", async () => {
+  const a = await speaker("first@example.invalid", "en");
+  const b = await speaker("second@example.invalid", "es");
+  const outsider = await speaker("third@example.invalid", "en");
+  const { session } = await pair(env, { a: a.code, b: b.code, ...pharmacy, allowUnchecked: true });
+  const account = async (cookie) =>
+    (await contributor.fetch(request("/account", cookie), env)).text();
+  for (const who of [a, b]) {
+    const html = await account(who.cookie);
+    assert.ok(html.includes(`<a href="/room/${session}">`), "the room is one link away");
+    assert.ok(html.includes(`Session ${session}`));
+  }
+  assert.ok(!(await account(outsider.cookie)).includes("/room/"));
+  const signedOut = await contributor.fetch(request("/account", ""), env);
+  assert.equal(signedOut.status, 200);
+  assert.ok(!(await signedOut.text()).includes("/room/"));
+  // Recording is unavailable while sign-up is paused, so the room is not offered.
+  env.CONTRIBUTOR_SIGNUP = "false";
+  assert.ok(!(await account(a.cookie)).includes("/room/"));
+  assert.equal(
+    (await contributor.fetch(request(`/room/${session}`, a.cookie), env)).status,
+    403,
+  );
+});
+
+test(
+  "two browsers record a call through an outage and store exactly one original each",
+  { timeout: 180_000 },
+  async (t) => {
+    const a = await speaker("first@example.invalid", "en");
+    const b = await speaker("second@example.invalid", "es");
+    const { session } = await pair(env, {
+      a: a.code,
+      b: b.code,
+      ...pharmacy,
+      allowUnchecked: true,
+    });
+    const url = await serve();
+    await using browser = await chromium.launch({
+      channel: "chromium",
+      args: ["--use-fake-device-for-media-stream"],
+    });
+    const [first, second] = await Promise.all(
+      [a, b].map((who) => enter(browser, url, session, who, true)),
+    );
+    const pages = [first, second];
+    const line = (page, pattern, timeout = 20_000) =>
+      page
+        .locator(".recorder")
+        .getByText(pattern)
+        .first()
+        .waitFor({ state: "visible", timeout });
+    const visible = (page, key, timeout = 20_000) =>
+      page.locator(`#room [data-status="${key}"]`).waitFor({ state: "visible", timeout });
+    const errors = [];
+    for (const page of pages) page.on("pageerror", (error) => errors.push(error.message));
+
+    for (const [page, check, join] of [
+      [first, "Check my microphone", "Join the call"],
+      [second, "Comprobar mi micrófono", "Entrar en la llamada"],
+    ]) {
+      await page.getByRole("button", { name: check }).click();
+      await page.getByRole("button", { name: join }).click();
+    }
+    for (const page of pages) {
+      await visible(page, "connected");
+      await line(page, /^Recording your microphone\.|^Grabando tu micrófono\./);
+      await line(page, /^Connected to your partner\.|^Conectado con tu pareja\./);
+    }
+    const recorded = Date.now();
+
+    // One device loses the network while its page stays open. Its recording goes on.
+    const outageAt = Date.now();
+    await first.context().setOffline(true);
+    await line(first, /^Connection lost\./);
+    await visible(first, "reconnecting");
+    assert.equal(
+      await first.locator('[data-state="recording"]').isVisible(),
+      true,
+      "still recording",
+    );
+    await new Promise((done) => setTimeout(done, 5000));
+    await first.context().setOffline(false);
+    for (const page of pages) {
+      await visible(page, "connected", 30_000);
+      await line(page, /^Connected to your partner\.|^Conectado con tu pareja\./, 30_000);
+    }
+    const returned = Date.now();
+    await new Promise((done) => setTimeout(done, 2000));
+
+    // The first speaker's upload is cut twice on the way. The page sends it again by itself.
+    let parts = 0;
+    const cut = Promise.withResolvers();
+    first.on("requestfailed", (request) => {
+      if (request.url().includes("/track/")) cut.resolve();
+    });
+    await first.route("**/track/*/part*", (route) => (parts++ < 2 ? route.abort() : route.continue()));
+    // A tab in the background may not redraw, so each page comes forward to be watched.
+    await first.bringToFront();
+    const finished = Date.now();
+    await first.getByRole("button", { name: "Finish and send your recording" }).click();
+    await cut.promise;
+    await line(first, /^The upload was interrupted\./);
+    await second.bringToFront();
+    await second.getByRole("button", { name: "Terminar y enviar mi grabación" }).click();
+    for (const page of pages)
+      await line(page, /You can close this page\.|Ya puedes cerrar esta página\./, 60_000);
+    assert.equal(parts, 3);
+    for (const page of pages) {
+      assert.equal(await page.locator("#finish").isVisible(), false);
+      // Stored: the page no longer holds the audio, so leaving is not warned against.
+      assert.equal(
+        await page.evaluate(() =>
+          dispatchEvent(new Event("beforeunload", { cancelable: true })),
+        ),
+        true,
+      );
+    }
+    assert.deepEqual(errors, []);
+
+    // The dev server's databases and bucket, read back through the proxy.
+    await worker.dispose();
+    worker = null;
+    platform = await getPlatformProxy({
+      configPath: "wrangler.contributors.jsonc",
+      persist: { path: join(state, "v3") },
+    });
+    env = { ...platform.env };
+    const { results: tracks } = await env.DATASET.prepare(
+      "SELECT id, speaker, language, duration, offset, object_key, completed_at FROM tracks WHERE session=? ORDER BY id",
+    )
+      .bind(session)
+      .all();
+    assert.deepEqual(
+      tracks.map((row) => [row.id, row.speaker, row.language]),
+      [["T0001", a.code, "en"], ["T0002", b.code, "es"]],
+    );
+    const zero = Number(await first.locator("#room").getAttribute("data-zero"));
+    for (const row of tracks) {
+      assert.ok(row.completed_at !== null, "the upload finished");
+      const stored = (
+        await env.AUDIO.list({ prefix: `tracks/${row.speaker}/${session}/` })
+      ).objects.map((object) => object.key);
+      assert.deepEqual(stored, [row.object_key], "exactly one original");
+      const bytes = new Uint8Array(await (await env.AUDIO.get(row.object_key)).arrayBuffer());
+      const header = new DataView(bytes.buffer);
+      const [rate, data] = [header.getUint32(24, true), header.getUint32(40, true)];
+      assert.equal(header.getUint16(22, true), 1, "mono");
+      const seconds = data / 2 / rate;
+      assert.ok(Math.abs(row.duration - seconds) < 0.01, `${row.duration} s`);
+      // Recording began before `recorded` and ended after `finished`, outage included.
+      assert.ok(seconds >= (finished - recorded) / 1000 - 0.5, `${seconds} s spans the outage`);
+      // Where a moment in the call falls in this track, on the session clock.
+      const at = (moment) => (moment - zero) / 1000 - row.offset;
+      const samples = new Int16Array(bytes.buffer, 44);
+      const loudness = (from, to) => {
+        let sum = 0;
+        let count = 0;
+        for (let i = Math.max(0, Math.floor(from * rate)); i < Math.min(samples.length, to * rate); i++) {
+          sum += samples[i] ** 2;
+          count++;
+        }
+        return count ? Math.sqrt(sum / count) : 0;
+      };
+      const overall = loudness(0, seconds);
+      const during = loudness(at(outageAt) + 0.5, at(returned) - 0.5);
+      t.diagnostic(
+        `${row.id}: ${seconds.toFixed(2)} s at ${rate} Hz, offset ${row.offset} s, ` +
+          `mean level ${overall.toFixed(1)} over all and ${during.toFixed(1)} during the outage`,
+      );
+      assert.ok(overall > 0, "the microphone was recorded");
+      assert.ok(during > 0.5 * overall, "the outage is covered by recorded audio");
+    }
+    // Both tracks together hand off to ingest.
+    const out = join(await mkdtemp(join(tmpdir(), "parley-room-handoff-")), session);
+    t.after(() => rm(out, { recursive: true, force: true }));
+    const handed = await handoff(env, session, out);
+    assert.deepEqual(handed.files, ["T0001.wav", "T0002.wav"]);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(out, "upload.json"), "utf8")).tracks.map((track) => track.speaker),
+      [a.code, b.code],
+    );
+  },
+);

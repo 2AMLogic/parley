@@ -1,5 +1,6 @@
-// The browser side of recording: it keeps the contributor's own microphone as PCM and works out
-// where the track falls on the session clock. README.md, "Record a microphone", has the contract.
+// The browser side of recording: it keeps the contributor's own microphone as PCM, works out
+// where the track falls on the session clock, and sends the track to storage. README.md,
+// "Record a microphone", has the contract.
 // The scripts are strings because a Worker serves them. They hold nothing private to a session.
 
 // Served as /recorder-worklet.js. It runs on the audio thread, so a busy page neither drops audio
@@ -41,6 +42,7 @@ const STALL_SECONDS = 2; // without audio for this long, the recording is interr
 const MIN_GAP_SECONDS = 0.03;
 const MAX_DRIFT = 5e-4; // more than the clocks of two working devices ever differ
 const USUAL_DRIFT = 5e-5;
+const REQUEST_MS = 600000; // a part of 8 MiB on a slow connection is minutes on the way
 
 // Constraints for the one microphone stream that the recorder and the call share. The browser's
 // voice processing would change the recording; the call's codec never touches it.
@@ -363,5 +365,73 @@ export function showStatus(panel, recorder) {
   };
   recorder.addEventListener("change", show);
   show();
+}
+
+// An interruption that trying again can mend: no answer, a request cut off, storage busy, or an
+// upload to ask for its state again. Any other refusal is final.
+const transient = (error) =>
+  !error.fatal && !(error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status));
+
+// Sends a finished recording to storage through the three track routes (README.md, "Recorder and
+// storage contract") and says how it goes: progress("sending", share) as storage takes the audio,
+// progress("retrying") after an interruption. Every try asks for the track's state first, so an
+// upload resumes where storage stopped. It goes on by itself after any interruption and stops
+// only at a refusal that trying again cannot change, with the recording still held. Once storage
+// has the whole track it calls acknowledge() and resolves to the receipt.
+export async function send(
+  recorder,
+  { session, language, attempt, container = "wav" },
+  { fetch, progress = () => {}, pause = (ms) => new Promise((done) => setTimeout(done, ms)) } = {},
+) {
+  const route = "/track/" + session + "/";
+  const request = async (method, path, body, type) => {
+    const response = await (fetch ?? globalThis.fetch)(route + path, {
+      method,
+      body,
+      headers: { "Content-Type": type },
+      cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_MS),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok)
+      throw Object.assign(new Error(data.error || "Storage did not answer"), { status: response.status });
+    return data;
+  };
+  const { audio, duration, offset } = await recorder.stop();
+  for (let tries = 0; ; tries++) {
+    try {
+      const state = await request(
+        "POST",
+        "start",
+        JSON.stringify({ language, container, attempt }),
+        "application/json",
+      );
+      if (state.received > audio.size)
+        throw Object.assign(new Error("Storage holds other audio under this attempt."), { fatal: true });
+      progress("sending", state.received / audio.size);
+      while (!state.completed && state.received < audio.size) {
+        const from = state.received;
+        const part = await request(
+          "PUT",
+          "part?attempt=" + encodeURIComponent(attempt) + "&position=" + from,
+          audio.slice(from, Math.min(from + state.part_bytes, audio.size)),
+          "application/octet-stream",
+        );
+        if (!(part.received > from))
+          throw Object.assign(new Error("Storage did not take the part."), { fatal: true });
+        state.received = part.received;
+        progress("sending", part.received / audio.size);
+      }
+      const receipt = state.completed
+        ? state.receipt
+        : await request("POST", "complete", JSON.stringify({ attempt, duration, offset }), "application/json");
+      recorder.acknowledge();
+      return receipt;
+    } catch (error) {
+      if (!transient(error)) throw error;
+      progress("retrying");
+      await pause(Math.min(1000 * 2 ** tries, 30000));
+    }
+  }
 }
 `;

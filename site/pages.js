@@ -29,8 +29,9 @@ export function page(title, body, status = 200, headers = {}) {
   header{border-bottom:1px solid #abc0b5;padding-bottom:1rem;font-weight:700}
   h1{font:2.2rem/1.15 Georgia,serif} h2{font-size:1.25rem} a{color:#185748}
   label{display:block;margin:1rem 0} input,select,button{font:inherit;box-sizing:border-box}
-  input,select{display:block;max-width:100%;padding:.4rem .6rem;border:1px solid #718c80;border-radius:.25rem}
+  input,select,textarea{display:block;max-width:100%;padding:.4rem .6rem;border:1px solid #718c80;border-radius:.25rem}
   button{border:0;border-radius:.25rem;background:#185748;color:white;padding:.55rem 1rem;cursor:pointer}
+  button:disabled{opacity:.6;cursor:default} #room button{margin:.4rem .4rem .4rem 0}
   .terms{white-space:pre-wrap;overflow-wrap:anywhere} section{margin-top:2.5rem}
   .recorder{position:sticky;top:0;margin:1rem 0;padding:.6rem 1rem;border:1px solid #718c80;border-radius:.25rem;background:#f9faf6}
   .recorder p{margin:.2rem 0} .recorder .trouble{color:#8f2d12;font-weight:700}
@@ -78,12 +79,23 @@ export function profilePage() {
   );
 }
 
-export function accountPage(code, open, eligible) {
+// `rooms` are the paired sessions this speaker belongs to. They are offered only to a speaker
+// who may record: the room itself refuses everyone else.
+export function accountPage(code, open, eligible, rooms = []) {
   const status = eligible ? "You are eligible to record." : "Recording is unavailable.";
+  const yourRooms = eligible
+    ? rooms
+        .map(
+          ({ session }) =>
+            `<p>Session ${escapeHtml(session)}. <a href="/room/${escapeHtml(session)}">Enter your recording room</a>.</p>`,
+        )
+        .join("")
+    : "";
   return page(
     "Contributor account",
     `<p>Speaker <strong>${escapeHtml(code)}</strong>. ${status}</p>
     ${open ? '<p><a href="/terms">Review contributor terms</a></p>' : ""}
+    ${yourRooms ? `<section><h2>Your recording room</h2>${yourRooms}</section>` : ""}
     <section><h2>Withdraw recordings</h2>
     <p>Withdrawal deletes your stored tracks and excludes your speaker code and sessions from future releases.</p>
     <form method="post" action="/withdraw"><button>Withdraw and delete my recordings</button></form></section>`,
@@ -121,6 +133,11 @@ const recorderText = {
       connected: "Connected to your partner.",
       reconnecting: "Connection lost. Keep this page open while it reconnects.",
     },
+    upload: {
+      sending: "Sending your recording: {percent}%.",
+      retrying: "The upload was interrupted. Keep this page open: it starts again by itself.",
+      failed: "Storage refused the recording. Report the problem below and keep this page open.",
+    },
   },
   es: {
     label: "Estado de la grabación",
@@ -137,22 +154,31 @@ const recorderText = {
       connected: "Conectado con tu pareja.",
       reconnecting: "Se perdió la conexión. Deja esta página abierta mientras se recupera.",
     },
+    upload: {
+      sending: "Enviando tu grabación: {percent}%.",
+      retrying: "El envío se interrumpió. Deja esta página abierta: vuelve a empezar solo.",
+      failed: "El almacén rechazó la grabación. Informa del problema abajo y deja esta página abierta.",
+    },
   },
 };
 
 // The recorder's place on the session screen. It stays in view while the cue card scrolls, and
-// showStatus() in recorder-client.js fills it in. The time is outside the announced lines.
+// showStatus() in recorder-client.js fills it in. The time is outside the announced lines. The
+// upload line stays hidden until the page sends the recording.
 export function recorderPanel(language) {
   const text = recorderText[language] ?? recorderText.en;
+  const words = (name, value) =>
+    text[name][value].replace("{percent}", '<span data-percent>0</span>');
   const line = (name, first, trouble) =>
-    `<p role="status">${Object.entries(text[name])
+    `<p role="status">${Object.keys(text[name])
       .map(
-        ([value, words]) =>
-          `<span data-${name}="${value}"${value === trouble ? ' class="trouble"' : ""}${value === first ? "" : " hidden"}>${words}</span>`,
+        (value) =>
+          `<span data-${name}="${value}"${value === trouble ? ' class="trouble"' : ""}${value === first ? "" : " hidden"}>${words(name, value)}</span>`,
       )
       .join("")}</p>`;
   return `<section class="recorder" aria-label="${text.label}">${line("state", "idle", "interrupted")}
-    ${line("connection", "connecting", "reconnecting")}<p>${text.time} <time>00:00</time></p></section>`;
+    ${line("connection", "connecting", "reconnecting")}${line("upload", null, "failed")}
+    <p>${text.time} <time>00:00</time></p></section>`;
 }
 
 // A participant reads the room in the language of their role, like the card itself.
@@ -165,6 +191,7 @@ const roomText = {
       "Find a quiet place and wear headphones if you can, so that only your voice is recorded.",
       "Check your microphone. Your browser asks whether it may use it.",
       "When the check passes, join the call and wait for your partner. Then follow your cue card.",
+      "When the conversation is over, finish the recording. Wait until it is stored before you close this page.",
     ],
     check: "Check my microphone",
     checking:
@@ -179,7 +206,18 @@ const roomText = {
     connecting: "Connecting to your partner.",
     connected: "Connected. You can talk to your partner now.",
     left: "Your partner has left the room.",
-    closed: "The connection to the room closed. Reload this page to join again.",
+    reconnecting:
+      "The connection to the room was lost. Your recording is safe on this device, and the room joins again by itself.",
+    closed: "The recording could not start. Reload this page to join again.",
+    finish: "Finish and send your recording",
+    again: "Try the upload again",
+    report: "Report a problem privately",
+    reportIntro:
+      "If something went wrong, tell the Parley team here. Your report goes only to the team, with your session reference {session}.",
+    reportLabel: "What went wrong?",
+    reportSend: "Send report",
+    reportSent: "Your report was sent to the team.",
+    reportFailed: "Your report was not sent. Check your connection and try again in a minute.",
     card: "Your cue card",
     meta: "Card {card}, version {version}, role {role}.",
     goal: "Your goal",
@@ -200,6 +238,7 @@ const roomText = {
       "Busca un lugar silencioso y usa auriculares si puedes, para que solo se grabe tu voz.",
       "Comprueba tu micrófono. El navegador te pedirá permiso para usarlo.",
       "Cuando la comprobación pase, entra en la llamada y espera a tu pareja. Después sigue tu tarjeta de rol.",
+      "Cuando termine la conversación, termina la grabación. Espera a que esté guardada antes de cerrar esta página.",
     ],
     check: "Comprobar mi micrófono",
     checking: "Habla con normalidad. Estamos comprobando que tu micrófono capta tu voz.",
@@ -214,7 +253,18 @@ const roomText = {
     connecting: "Conectando con tu pareja.",
     connected: "Conectado. Ya puedes hablar con tu pareja.",
     left: "Tu pareja ha salido de la sala.",
-    closed: "Se cerró la conexión con la sala. Vuelve a cargar esta página para entrar de nuevo.",
+    reconnecting:
+      "Se perdió la conexión con la sala. Tu grabación está a salvo en este dispositivo y la sala vuelve a entrar sola.",
+    closed: "No se pudo iniciar la grabación. Vuelve a cargar esta página para entrar de nuevo.",
+    finish: "Terminar y enviar mi grabación",
+    again: "Reintentar el envío",
+    report: "Informar de un problema en privado",
+    reportIntro:
+      "Si algo salió mal, cuéntaselo al equipo de Parley aquí. Tu informe llega solo al equipo, con tu referencia de sesión {session}.",
+    reportLabel: "¿Qué ha pasado?",
+    reportSend: "Enviar el informe",
+    reportSent: "Tu informe se ha enviado al equipo.",
+    reportFailed: "Tu informe no se ha enviado. Comprueba tu conexión y vuelve a intentarlo en un minuto.",
     card: "Tu tarjeta de rol",
     meta: "Tarjeta {card}, versión {version}, rol {role}.",
     goal: "Tu objetivo",
@@ -230,9 +280,10 @@ const roomText = {
 };
 
 // `card` is the stored half of the cue card that this participant's role may see, and nothing
-// of the other role. The #room element names the session and the role for the client script
-// and the recorder.
-export function roomPage({ session, role, code, card }) {
+// of the other role. The #room element names the session, the role, the language the speaker
+// records in and the zero of the session clock for the client script and the recorder.
+// `report` says whether the operator has an address for problem reports.
+export function roomPage({ session, role, code, card, zero, report }) {
   const text = roomText[card.language] ?? roomText.en;
   const names = {
     code,
@@ -245,10 +296,22 @@ export function roomPage({ session, role, code, card }) {
   const line = (key) => escapeHtml(text[key].replace(/\{(\w+)\}/g, (_, name) => names[name]));
   const paragraph = (status) =>
     `<p data-status="${status}"${status === "waiting" ? "" : " hidden"}>${escapeHtml(text[status])}</p>`;
+  const button = (id, words) => `<button id="${id}" type="button" hidden>${escapeHtml(words)}</button>`;
+  const reportForm = report
+    ? `<section id="report"><h2>${escapeHtml(text.report)}</h2>
+    <p>${line("reportIntro")}</p>
+    <form id="report-form" method="post" action="/report">
+    <input type="hidden" name="session" value="${escapeHtml(session)}"><input type="hidden" name="status" value="">
+    <label>${escapeHtml(text.reportLabel)}<textarea name="text" maxlength="2000" rows="4" required></textarea></label>
+    <button>${escapeHtml(text.reportSend)}</button>
+    <p role="status"><span data-report="sent" hidden>${escapeHtml(text.reportSent)}</span>
+    <span data-report="failed" class="trouble" hidden>${escapeHtml(text.reportFailed)}</span></p></form></section>`
+    : "";
   const body = `<div lang="${escapeHtml(card.language)}">
   <p>${line("role")}</p>
   <ol>${text.join.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ol>
-  <section id="room" data-session="${escapeHtml(session)}" data-role="${role}">
+  ${recorderPanel(card.language)}
+  <section id="room" data-session="${escapeHtml(session)}" data-role="${role}" data-language="${escapeHtml(card.language)}" data-zero="${zero}">
     <div data-step="idle"><button id="check" type="button">${escapeHtml(text.check)}</button></div>
     <div data-step="checking" hidden><p>${escapeHtml(text.checking)}</p>
     <meter id="level" min="0" max="1" value="0"></meter></div>
@@ -256,8 +319,8 @@ export function roomPage({ session, role, code, card }) {
     <button id="retry" type="button">${escapeHtml(text.retry)}</button></div>
     <div data-step="passed" hidden><p>${escapeHtml(text.passed)}</p>
     <button id="join" type="button">${escapeHtml(text.start)}</button></div>
-    <div data-step="call" hidden>${["waiting", "connecting", "connected", "left", "closed"].map(paragraph).join("")}
-    <audio id="peer" autoplay></audio></div>
+    <div data-step="call" hidden>${["waiting", "connecting", "connected", "reconnecting", "left", "closed"].map(paragraph).join("")}
+    <audio id="peer" autoplay></audio>${button("finish", text.finish)}${button("again", text.again)}</div>
     <noscript><p>${escapeHtml(text.javascript)}</p></noscript>
   </section>
   <h2>${escapeHtml(text.card)}</h2>
@@ -266,8 +329,8 @@ export function roomPage({ session, role, code, card }) {
   <h3>${escapeHtml(text.rules)}</h3><ul>${card.constraints.map((rule) => `<li>${escapeHtml(rule)}</li>`).join("")}</ul>
   <h3>${escapeHtml(text.details)}</h3><dl>${card.details.map((detail) => `<dt>${escapeHtml(detail.label)}</dt><dd>${escapeHtml(detail.text)}</dd>`).join("")}</dl>
   <p>${card.status === "production" ? "" : escapeHtml(text.placeholder)}${escapeHtml(text.invented)}</p>
-  </div>
-  <script src="/room.js"></script>`;
+  ${reportForm}</div>
+  <script type="module" src="/room.js"></script>`;
   return page(text.title, body, 200, { "Content-Security-Policy": policy(" connect-src 'self';") });
 }
 

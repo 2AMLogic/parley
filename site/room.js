@@ -79,6 +79,18 @@ async function assignment(env, id, code) {
   return row && { session: row.session, role: row.role, card: JSON.parse(row.half) };
 }
 
+// The zero of the session clock, in server milliseconds: set when a participant first opens the
+// room, and the same for both from then on. A recorder can start only after its page is open,
+// so the zero always precedes both recordings.
+async function clockZero(env, session) {
+  const db = env.DATASET;
+  await db.prepare("UPDATE rooms SET clock_zero=? WHERE session=? AND clock_zero IS NULL")
+    .bind(Date.now(), session)
+    .run();
+  return (await db.prepare("SELECT clock_zero FROM rooms WHERE session=?").bind(session).first())
+    ?.clock_zero;
+}
+
 // ROOM_ICE_SERVERS is a JSON list of RTCIceServer values. With a TURN server among them the
 // call goes only through the relay, so neither browser learns the other's address.
 export function iceConfig(env) {
@@ -150,5 +162,10 @@ export async function room(request, env, id, routes, code) {
     );
   }
   if (route) return refuse(404, "Page unavailable", "");
-  return roomPage({ ...assigned, code });
+  return roomPage({
+    ...assigned,
+    code,
+    zero: await clockZero(env, assigned.session),
+    report: Boolean(env.REPORT_TO),
+  });
 }
