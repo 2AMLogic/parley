@@ -12,6 +12,13 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #151**: fix: back-translate with a model that translates out of the text's language
+- **PR #142**: feat: assemble release originals from the site export
+- **PR #132**: docs: give the right reason for writing the second-pass rate as text
+- **Issue #150** (closed): Back-translation feeds target-language text to a model that translates the other way
+- **Issue #135** (closed): Release: assemble the private originals directory from site data
+- **Issue #12** (closed): Bootstrap English-Spanish translation model
+- **Issue #125** (closed): Correct the SECOND_PASS_RATE rationale in docs/review-quality.md after the deploy-check rewrite
 - **PR #147**: chore(loom): resync installed Loom to v0.20.176
 
 ### 2026-12-23
