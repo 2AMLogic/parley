@@ -95,7 +95,10 @@ try {
     if (completion.status !== 200)
       throw Error(`${track.id}: ${completion.status} ${JSON.stringify(completion.body)}`);
   }
-  // The session clock starts when a participant first opens the room.
+  // The session clock starts when a participant first opens the room, at the wall clock of that
+  // moment. The plan's zero is set first, as if the session were recorded then: the room keeps a
+  // zero that is already set, so the session keeps its own day whenever this fixture runs.
+  await run("UPDATE rooms SET clock_zero=? WHERE session=?", plan.clock_zero, session);
   const page = await contributor.fetch(request(`/room/${session}`, speakers.get("S0001")), env);
   if (page.status !== 200) throw Error(`the room page answered ${page.status}`);
   const { clock_zero: clockZero } = await env.DATASET.prepare(
