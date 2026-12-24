@@ -162,7 +162,7 @@ With `--yes`, in this order:
 
 1. **The release is checked**, as the dry run checks it: the pass record, every file against it, the withdrawal list, and that the tag is free in the repository.
 2. **The token and the remote are checked.** Nothing is uploaded without a write token, and a tag is never reused, on the remote or locally: a version is published once.
-3. **The release is uploaded** as a public dataset repository, `<org>/<name>`, on the Hugging Face Hub. Every file in the release goes up, and nothing else.
+3. **The release is uploaded** as a public dataset repository, `<org>/<name>`, on the Hugging Face Hub. Every file in the release goes up, and every file already there that the release does not hold is removed, so the latest revision holds the release alone. The one exception is the `.gitattributes` file the Hub keeps for itself. A file added to that repository by hand is removed too. See [What a later release does not take back](#what-a-later-release-does-not-take-back).
 4. **The commit is tagged** `dataset-v<version>` with the release's digest and where it was uploaded, and the tag is pushed to the remote.
 
 The upload goes first on purpose. A run that stops after it is run again with `--yes`: the host takes the same
@@ -172,6 +172,13 @@ tagged. Tests and CI never publish.
 
 A dataset tag is `dataset-v<version>`, with the version the release manifest names. A model release is tagged
 `model-<name>-v<version>` by the same rule (`release.versioning.tag_for`), so the two never collide.
+
+### What a later release does not take back
+
+Publishing a release that no longer holds a file, such as the recordings of a speaker who has since withdrawn,
+removes the file from the latest revision of the dataset repository only. The repository keeps its history:
+**older revisions still hold the file**, and anyone can still download it from them. Copies already downloaded
+stay where they are. The publish command does not rewrite or delete the host's history.
 
 ### Model releases
 

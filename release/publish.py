@@ -68,13 +68,22 @@ class HuggingFace:
         return f"{self.site}/{'datasets/' if kind == DATASET else ''}{repo_id}"
 
     def upload(self, repo_id: str, kind: str, folder: Path, message: str) -> None:
-        """Open the public repository if it is not there, and upload every file in ``folder``."""
+        """Open the public repository if it is not there, and make its files those in ``folder``.
+
+        A file there that ``folder`` does not hold is removed, or a recording dropped from a later
+        release would stay public. The Hub keeps its own ``.gitattributes``, and its older
+        revisions still hold what was removed.
+        """
         from huggingface_hub import HfApi
 
         api = HfApi(token=self.token)
         api.create_repo(repo_id, repo_type=kind, private=False, exist_ok=True)
         api.upload_folder(
-            repo_id=repo_id, folder_path=folder, repo_type=kind, commit_message=message
+            repo_id=repo_id,
+            folder_path=folder,
+            repo_type=kind,
+            commit_message=message,
+            delete_patterns="*",
         )
 
 

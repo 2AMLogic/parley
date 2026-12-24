@@ -6,6 +6,7 @@ import os
 import socket
 import sys
 import types
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -590,6 +591,7 @@ class TestHuggingFace:
         def __init__(self):
             self.calls = []
             self.token = None
+            self.remote = set()
 
         def __call__(self, token):
             self.token = token
@@ -599,7 +601,20 @@ class TestHuggingFace:
             self.calls.append(("create_repo", repo_id, options))
 
         def upload_folder(self, **options):
+            """Keep ``remote`` as the Hub would: it drops a file only if a delete pattern matches
+            it, and never ``.gitattributes``."""
             self.calls.append(("upload_folder", options))
+            folder = Path(options["folder_path"])
+            pattern = options.get("delete_patterns")
+            if pattern:
+                self.remote = {
+                    name
+                    for name in self.remote
+                    if name == ".gitattributes" or not fnmatchcase(name, pattern)
+                }
+            self.remote |= {
+                path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+            }
 
     @pytest.fixture
     def api(self, monkeypatch):
@@ -628,9 +643,32 @@ class TestHuggingFace:
                     "folder_path": tmp_path,
                     "repo_type": "dataset",
                     "commit_message": "a message",
+                    "delete_patterns": "*",
                 },
             ),
         ]
+
+    def test_a_file_dropped_from_a_later_release_is_removed_from_the_host(self, tmp_path, api):
+        first, later = tmp_path / "first", tmp_path / "later"
+        dropped = "audio/S0001/session/S0001.flac"
+        for folder, names in ((first, ["README.md", dropped]), (later, ["README.md"])):
+            for name in names:
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_text("x", encoding="utf-8")
+        api.remote = {".gitattributes"}
+        host = publish.HuggingFace("hf_test")
+
+        host.upload(REPO_ID, "dataset", first, "a message")
+        assert dropped in api.remote
+        host.upload(REPO_ID, "dataset", later, "a message")
+
+        assert api.remote == {".gitattributes", "README.md"}
+
+    def test_the_hub_s_delete_pattern_reaches_every_depth(self):
+        utils = pytest.importorskip("huggingface_hub.utils")
+        names = ["README.md", ".hidden", "audio/S0001/session/S0001.flac"]
+
+        assert list(utils.filter_repo_objects(names, allow_patterns="*")) == names
 
     def test_the_hub_s_api_takes_what_the_host_passes_it(self, tmp_path, monkeypatch):
         hub = pytest.importorskip("huggingface_hub")
