@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-23
 
+- **PR #139**: feat: build a gated dataset release with card, licence, attribution
+- **Issue #136** (closed): Release: build a dataset release, run every gate, dry run
 - **PR #141**: feat: ask speakers for device and room noise and store them per track
 - **Issue #134** (closed): Collect device class and room noise for each recorded track
 - **PR #133**: feat: reserve test speakers and keep model drafts out of their texts
