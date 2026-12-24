@@ -940,6 +940,7 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
     plan = {
         "token": TOKEN,
         "card": "pharmacy-pickup",
+        "clock_zero": ZERO,
         "tracks": [
             {
                 "id": "T0001",
@@ -983,6 +984,7 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
     line = next((line for line in fixture.stdout if line.startswith('{"port"')), None)
     assert line, "the site fixture did not start:\n" + (tmp_path / "fixture.log").read_text()
     served = json.loads(line)
+    assert served["clock_zero"] == ZERO, served
     endpoint = f"http://127.0.0.1:{served['port']}"
     try:
         with pytest.raises(export.Refused):
