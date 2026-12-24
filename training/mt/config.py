@@ -3,7 +3,8 @@
 A config names each external input it uses under ``sources``. The licence gate (``sources.check``)
 reads that key in CI; ``load`` runs the same gate before any stage of the pipeline runs. It says
 under ``dataset`` which Parley release its training pairs came from, or ``none``, so that a model
-card can name it and a model trained on Parley data cannot pass as one that was not.
+card can name it and a model trained on Parley data cannot pass as one that was not. A config
+stored by a run made before that key existed is still read (``Config.from_record``).
 """
 
 from __future__ import annotations
@@ -123,6 +124,18 @@ class Config:
     def from_dict(cls, raw: Any, *, path: Path | None = None) -> Config:
         """Validate an already-loaded configuration; ``MtError`` lists what is wrong with it."""
         return _from_dict(raw, path=path)
+
+    @classmethod
+    def from_record(cls, raw: Any) -> Config:
+        """The configuration stored in a run record or a checkpoint, validated as ``from_dict``
+        validates it, except that ``dataset`` may be absent and then reads as ``none``.
+
+        A record written without the key predates every Parley release, so none was used. A
+        config file must still say so itself.
+        """
+        if isinstance(raw, dict) and "dataset" not in raw:
+            raw = {**raw, "dataset": NONE}
+        return _from_dict(raw)
 
     def __getattr__(self, section: str) -> dict[str, Any]:
         rules = object.__getattribute__(self, "raw")

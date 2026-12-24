@@ -1,3 +1,11 @@
+---
+license: cc-by-4.0
+parley-dataset: none
+parley-sources:
+  - un-parallel-corpus
+  - europarl
+---
+
 # Model card: baseline-en-es
 
 ## Summary

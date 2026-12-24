@@ -10,7 +10,10 @@ from release import versioning
 from release.__main__ import main
 
 REPO = Path(__file__).resolve().parents[2]
-CARDS = sorted((REPO / "training" / "asr" / "model_cards").glob("*.md"))
+SPEECH_CARDS = sorted((REPO / "training" / "asr" / "model_cards").glob("*.md"))
+TRANSLATION_CARDS = sorted(
+    path for path in (REPO / "models" / "mt").glob("*.md") if path.name != "README.md"
+)
 NAMED = {"name": "parley", "version": "0.1.0"}
 
 
@@ -185,10 +188,11 @@ def test_the_release_patterns_are_the_dataset_schemas_own():
     assert versioning.VERSION.pattern == definitions["version"]["pattern"]
 
 
-def test_every_committed_speech_model_card_names_its_dataset_version():
-    assert len(CARDS) >= 2
+def test_every_committed_model_card_names_its_dataset_version():
+    assert len(SPEECH_CARDS) >= 2
+    assert len(TRANSLATION_CARDS) >= 2
 
-    for path in CARDS:
+    for path in [*SPEECH_CARDS, *TRANSLATION_CARDS]:
         assert versioning.card_problems(path.read_text(encoding="utf-8")) == [], path
 
 
@@ -213,6 +217,18 @@ class TestTag:
 
 
 class TestCheckCard:
+    def test_a_card_that_cannot_be_read_is_a_problem_like_any_other(self, tmp_path, capsys):
+        missing = tmp_path / "missing.md"
+        binary = tmp_path / "binary.md"
+        binary.write_bytes(b"\xff\xfe")
+
+        assert main(["check-card", str(missing), str(binary)]) == 1
+
+        lines = capsys.readouterr().err.splitlines()
+        assert lines[0].startswith(f"card: {missing}: cannot be read: ")
+        assert lines[1].startswith(f"card: {binary}: cannot be read: ")
+        assert lines[2] == "2 problems found"
+
     def test_every_card_that_names_its_dataset_version_passes(self, tmp_path, capsys):
         good = tmp_path / "good.md"
         good.write_text(versioning.front_matter(None, ["europarl"]) + "\n# Model card\n", "utf-8")

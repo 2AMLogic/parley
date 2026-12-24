@@ -38,7 +38,7 @@ def _build(args: argparse.Namespace) -> int:
     )
     if problems:
         return _report(problems, f"; nothing is left at {args.out}")
-    passed = args.out.with_name(args.out.name + record.PASSED)
+    passed = record.record_path(args.out)
     print(f"OK: release built at {args.out}; its pass record is at {passed}; it is not published")
     return 0
 
@@ -68,11 +68,19 @@ def _publish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _card_file_problems(path: Path) -> list[str]:
+    try:
+        card = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return [f"cannot be read: {error}"]
+    return versioning.card_problems(card)
+
+
 def _check_cards(args: argparse.Namespace) -> int:
     problems = [
         Problem("card", f"{path}: {problem}")
         for path in args.card
-        for problem in versioning.card_problems(path.read_text(encoding="utf-8"))
+        for problem in _card_file_problems(path)
     ]
     if problems:
         return _report(problems)

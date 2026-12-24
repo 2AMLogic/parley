@@ -82,6 +82,27 @@ def test_a_config_says_whether_its_pairs_came_from_a_parley_release(tmp_path: Pa
     assert config.raw["dataset"] == release
 
 
+def test_a_record_made_before_the_dataset_key_reads_as_no_parley_release():
+    record = merged(CONFIG, dataset=None)
+
+    config = Config.from_record(record)
+
+    assert config.dataset is None and config.raw["dataset"] == "none"
+    assert "dataset" not in record
+    with pytest.raises(MtError, match="'dataset' is missing"):
+        Config.from_dict(record)
+
+
+def test_a_record_that_has_a_dataset_is_held_to_it():
+    release = {"name": "parley", "version": "0.1.0"}
+
+    assert Config.from_record(merged(CONFIG, dataset=release)).dataset == release
+    with pytest.raises(MtError, match="'dataset' must be `none`"):
+        Config.from_record(merged(CONFIG, dataset="no Parley data"))
+    with pytest.raises(MtError, match="must be a mapping"):
+        Config.from_record(None)
+
+
 def test_every_committed_config_says_whether_its_pairs_came_from_a_parley_release():
     for path in sorted(CONFIGS.glob("*.yml")):
         config = load(path, root=REPO)

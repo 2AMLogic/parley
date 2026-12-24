@@ -94,7 +94,7 @@ def _reproduce_lines(run: dict[str, Any], config: Config, checkpoint: str) -> li
 def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None = None) -> str:
     """The model card of the run in ``run_dir``, as Markdown."""
     run = read_json(run_dir / "run.json")
-    config = Config.from_dict(run["config"])
+    config = Config.from_record(run["config"])
     register = load_register_at(root if root is not None else register_root(run_dir))
     settings = config.model
     saved = run.get(checkpoint) or run.get("last") or {}
@@ -207,7 +207,7 @@ def baseline(run_dirs: list[Path], *, checkpoint: str = CHECKPOINT) -> str:
     rows = []
     for run_dir in run_dirs:
         run = read_json(run_dir / "run.json")
-        config = Config.from_dict(run["config"])
+        config = Config.from_record(run["config"])
         metrics = _metrics(run_dir, checkpoint) or {}
         latency = metrics.get("cpu_latency") or {}
         scores = metrics.get("scores") or {}

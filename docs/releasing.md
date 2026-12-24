@@ -130,7 +130,7 @@ From the root of the repository, at the commit the release was built from, with 
 (`python -m pip install --group publish .`; the dry run needs neither the group nor a token):
 
 ```sh
-python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--org ORGANIZATION] [--yes]
+python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--org ORGANIZATION] [--remote REMOTE] [--yes]
 ```
 
 | Argument | What it holds |

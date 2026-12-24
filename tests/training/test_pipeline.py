@@ -151,6 +151,22 @@ def test_a_model_card_names_the_parley_release_its_pairs_came_from(tmp_path: Pat
     assert versioning.card_problems(text) == []
 
 
+def test_a_run_made_before_the_dataset_key_still_loads(tmp_path: Path):
+    install_register(tmp_path)
+    _, work = run_pipeline(tmp_path, train={"max_steps": 1})
+    run = read_json(work / "run.json")
+    del run["config"]["dataset"]
+    write_json(work / "run.json", run)
+    state = torch.load(work / "best.pt", weights_only=True)
+    del state["config"]["dataset"]
+    torch.save(state, work / "best.pt")
+
+    assert "parley-dataset: none\n" in card.model_card(work)
+    assert "| tiny-en-es | en → es |" in card.baseline([work])
+    translator = Translator.from_checkpoint(work / "best.pt", torch.device("cpu"))
+    assert translator.config.dataset is None
+
+
 def test_a_training_step_runs_under_bf16_autocast_on_the_cpu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
