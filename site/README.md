@@ -6,7 +6,7 @@ This directory contains three Cloudflare Workers. See the [site stack decision](
 | --- | --- | --- |
 | Cue-card preview | `wrangler.jsonc` (default) | Serves the generated static files in `dist/`. |
 | Contributor and reviewer accounts | `wrangler.contributors.jsonc` | Handles email and Prolific sign-in, adult enrollment, consent, withdrawal, paired recording rooms and private segment review. |
-| Dataset export | `wrangler.export.jsonc` | Serves the release job through a dataset-only D1 binding. |
+| Dataset export | `wrangler.export.jsonc` | Serves the release job what a release needs, through a dataset-only D1 binding and the audio bucket. |
 
 ## Cue-card preview
 
@@ -180,6 +180,36 @@ node report.js /path/to/private/wrangler.jsonc
 
 Without an argument it reads the local databases. The command takes the same private config as the importer and reads only the dataset database, so it names reviewers by code and prints no address.
 
+## Assemble the originals of a release
+
+Screening starts from a private **originals** directory ([`docs/screening.md`](../docs/screening.md)), and `python -m release assemble` writes it from what the export Worker serves. From the repository root, with the package and its screening group installed:
+
+```sh
+python -m pip install --group screening .
+EXPORT_TOKEN=<the export Worker's credential> python -m release assemble https://export.parleyproject.org \
+  --name parley --version 0.1.0 --date 2026-12-23 --out data/release/originals --fills data/release/fills
+```
+
+The credential is read from `EXPORT_TOKEN`, or from the file named with `--token-file`. It is sent to that one address, over HTTPS (over plain HTTP only to this machine), and a redirect is not followed. `--out` and `--fills` must be new or empty, and neither inside the other: originals are never changed once screened, and a fill is input to screening, not a release file.
+
+The command reads three routes of the export Worker. Each is served only to a `GET` that carries `Authorization: Bearer <token>` and answers 403 otherwise, and each request sees one database snapshot, so run it afresh for each release.
+
+| Route | Serves |
+| --- | --- |
+| `GET /export` | The exportable `speakers`, as speaker records, and the eligible `sessions` (`id`, `speaker_a`, `speaker_b`): both speakers exportable and in one split. |
+| `GET /export/SE0001` | What a release needs of one session: its split and speakers; the room's card, card fill and clock zero; the stored tracks (id, speaker, language, offset, device class, room noise); and the latest version of every segment with its texts. What the site lacks is `null`. |
+| `GET /export/SE0001/T0001.flac` | The normalised track the segments were reviewed against. The key is built from the database, so no request can name an object of its own, and eligibility is read on every request: a withdrawn speaker's audio is not served even before the deletion job has removed it. |
+
+A session that is not eligible, because a speaker withdrew or is not exportable or the two are in different splits, is served by none of the three.
+
+The originals hold only what a release may publish, because the release check fails on a session of the originals that is missing from the candidate or differs from it:
+
+- A segment is kept only when it is complete, not marked as having no usable speech, its translation is not stale, and both its texts are `reviewed`. Every other segment is left out, and its speech is silenced on its own track and where it may have reached the other track: moved by the difference between the two offsets and widened by half a second, the longest lag ingest searches for a partner's voice. A kept segment that such a window touches is left out too, and its own window is added, until nothing changes. Nothing is cut, so every time and offset stays what it was. The report says how many segments each rule removed.
+- A session is left out, and the report says why, when it has no room, no clock zero, no stored track with an offset and recording conditions for each speaker, no normalised audio in storage, or no segment left to keep. The command exits 1 when no session is left, and writes nothing.
+- Speaker records are written only for the speakers of a session that is included. Each session's card fill goes to `--fills` as `<session id>.json`, which is what `python -m screening screen --fills` reads.
+
+The command leaves the result to `python -m schema.check` and to screening. It publishes nothing.
+
 ## Operator configuration
 
 - The top level of each Worker config is the local configuration. The deployed settings are the `staging` and `production` environments under `env`. Pass `--config` and `--env staging` or `--env production` with every remote Wrangler command, including `secret put`. Without `--env`, Wrangler uses the local bindings.
@@ -192,7 +222,7 @@ Without an argument it reads the local databases. The command takes the same pri
 - `ENTRY_LIMITER` allows 30 entry checks a minute from one address. Each check spends one request of the Prolific account's API allowance.
 - Supply the operator's plain-text terms in `TERMS_TEXT` and an immutable identifier in `TERMS_VERSION`. Change both together whenever the wording changes. Until both are set, the page shows a placeholder and cannot accept consent. Acceptance records are keyed by private account ID and version and timestamped by D1.
 - Supply the operator's mailbox in `REPORT_TO`, as a secret. A participant's problem report from a room goes there and nowhere else; without it the room page shows no report form.
-- Set `EXPORT_TOKEN` as a secret on the **export Worker**. Give the release job that endpoint credential. Its only data binding is `DATASET`. `GET /export` with `Authorization: Bearer <token>` returns schema-version-1 `speakers` and eligible `sessions` references (`id`, `speaker_a`, `speaker_b`) in one database snapshot. Release assembly must use a fresh export for each release. Sign-up gives a new speaker the `test` split with probability `TEST_SHARE` and `train` otherwise, once; the split never changes. Sessions require both speakers to be eligible and in the same split.
+- Set `EXPORT_TOKEN` as a secret on the **export Worker**. Give the release job that endpoint credential; [assembly](#assemble-the-originals-of-a-release) reads it. The Worker's only database binding is `DATASET`, and it binds the same `AUDIO` bucket as the contributor Worker to serve a track. Sign-up gives a new speaker the `test` split with probability `TEST_SHARE` and `train` otherwise, once; the split never changes. Sessions require both speakers to be eligible and in the same split.
 
 ## Deploy
 
@@ -214,7 +244,7 @@ Staging and production each have their own identity database, dataset database, 
 
    To let [Prolific participants](#prolific-participants) in, also set `PROLIFIC_API_TOKEN` and `OPERATOR_TOKEN` on the contributor Worker in the same way.
 
-`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable that the same config declares at its top level, or if staging and production share a D1 database, an R2 bucket or a rate limiter namespace under any binding name. Wrangler does not carry most binding types from the top level into a named environment, so each binding of those types has to be written into both environments. Every D1 binding needs a `database_id`, every R2 binding a `bucket_name` and every rate limiter a `namespace_id`, because Wrangler looks up a database by name when its ID is missing. Every variable needs a non-empty string. The check has rules for variables, D1, R2, rate limiter, email and Durable Object bindings. Any other field fails the check by name. The exceptions are the settings on the list `inheritedFields` in `deploy-config.js`, which holds what the committed configs use besides bindings, such as `assets` and `migrations`. A config that needs a new setting passes once its name is on that list. The check also fails when the two Workers do not bind the same dataset database in an environment, when identity and dataset are the same database, when a custom domain is missing or is not a lowercase hostname, or when `SITE_ORIGIN` is not exactly the HTTPS origin of the contributor Worker's custom domain. CI runs it on every change.
+`npm run check:deploy` reads both configs and needs no credential. It fails if a config lacks an environment, if an environment lacks a binding or variable that the same config declares at its top level, or if staging and production share a D1 database, an R2 bucket or a rate limiter namespace under any binding name. Wrangler does not carry most binding types from the top level into a named environment, so each binding of those types has to be written into both environments. Every D1 binding needs a `database_id`, every R2 binding a `bucket_name` and every rate limiter a `namespace_id`, because Wrangler looks up a database by name when its ID is missing. Every variable needs a non-empty string. The check has rules for variables, D1, R2, rate limiter, email and Durable Object bindings. Any other field fails the check by name. The exceptions are the settings on the list `inheritedFields` in `deploy-config.js`, which holds what the committed configs use besides bindings, such as `assets` and `migrations`. A config that needs a new setting passes once its name is on that list. The check also fails when the two Workers do not bind the same dataset database, or the same audio bucket, in an environment, when identity and dataset are the same database, when a custom domain is missing or is not a lowercase hostname, or when `SITE_ORIGIN` is not exactly the HTTPS origin of the contributor Worker's custom domain. CI runs it on every change.
 
 ### Deploy an environment
 
@@ -247,7 +277,7 @@ Variables and secrets are set in different places, because a deploy deletes vari
 npm run verify -- staging
 ```
 
-The `deploy` command runs the same four checks. Only the bucket check needs the credential.
+The `deploy` command runs the same five checks. Only the bucket check needs the credential.
 
 | Check | Request | Passes when |
 | --- | --- | --- |
@@ -255,6 +285,7 @@ The `deploy` command runs the same four checks. Only the bucket check needs the 
 | Sign-up is off | `GET /terms`, signed out | 404 |
 | Bucket is private | `wrangler r2 bucket dev-url get` and `wrangler r2 bucket domain list` | The r2.dev address is disabled and no custom domain is connected |
 | Export refuses | `GET /export`, no token | 403 |
+| Audio route refuses | `GET /export/SE0001/T0001.flac`, no token | 403 |
 
 A 403 also comes back when `EXPORT_TOKEN` was never set. After the first deploy, confirm the secret exists with `npx wrangler secret list --env staging --config wrangler.export.jsonc`.
 
