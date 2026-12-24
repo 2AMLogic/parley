@@ -1,17 +1,87 @@
-"""Command line: build a dataset release and keep it only when every gate passes."""
+"""Command line: build a dataset release, keep it only when every gate passes, and publish it
+only when asked."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from release.build import build_release
+from release import publish, record, versioning
+from release.build import Problem, build_release
 
 
 def _count(count: int, noun: str) -> str:
     return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _report(problems: Sequence[Problem], tail: str = "") -> int:
+    """Print each problem with the step that found it; ``tail`` says what was left undone."""
+    for problem in problems:
+        print(f"{problem.step}: {problem.message}", file=sys.stderr)
+    print(f"{_count(len(problems), 'problem')} found{tail}", file=sys.stderr)
+    return 1
+
+
+def _build(args: argparse.Namespace) -> int:
+    problems = build_release(
+        args.originals,
+        args.state,
+        args.out,
+        fills_dir=args.fills,
+        excluded=args.excluded,
+        sources=args.sources or (),
+        earlier=args.earlier or (),
+        root=args.root,
+    )
+    if problems:
+        return _report(problems, f"; nothing is left at {args.out}")
+    passed = args.out.with_name(args.out.name + record.PASSED)
+    print(f"OK: release built at {args.out}; its pass record is at {passed}; it is not published")
+    return 0
+
+
+def _publish(args: argparse.Namespace) -> int:
+    host = publish.HuggingFace(os.environ.get(publish.TOKEN))
+    problems, plan = publish.check(
+        args.release, excluded=args.excluded, root=args.root, org=args.org
+    )
+    if problems:
+        return _report(problems, "; nothing is uploaded or tagged")
+    url = host.url(plan.repo_id, plan.kind)
+    print(
+        f"would upload {_count(len(plan.files), 'file')} "
+        f"({sum(plan.sizes.values()):,} bytes) from {plan.release} to {url}"
+    )
+    for path in sorted(plan.files):
+        print(f"  {path}  {plan.sizes[path]:,} bytes  sha256 {plan.files[path]}")
+    print(f"would tag commit {plan.commit} as {plan.tag} and push it to {args.remote}")
+    if not args.yes:
+        print("DRY RUN: nothing is uploaded or tagged; run again with --yes to publish")
+        return 0
+    problems = publish.publish(plan, root=args.root, host=host, remote=args.remote)
+    if problems:
+        return _report(problems)
+    print(f"OK: published at {url}; tagged {plan.tag}")
+    return 0
+
+
+def _check_cards(args: argparse.Namespace) -> int:
+    problems = [
+        Problem("card", f"{path}: {problem}")
+        for path in args.card
+        for problem in versioning.card_problems(path.read_text(encoding="utf-8"))
+    ]
+    if problems:
+        return _report(problems)
+    count = len(args.card)
+    print(
+        f"OK: {_count(count, 'model card')} name{'s' if count == 1 else ''} the dataset version "
+        f"{'its' if count == 1 else 'their'} model was trained on"
+    )
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -19,7 +89,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m release",
         description=(
             "Build a Parley dataset release from screened originals, and keep it only when every "
-            "gate passes. Nothing is published."
+            "gate passes. `publish` uploads a built release and tags the repository, and only "
+            "when it is asked to; `check-card` sees that model cards name the dataset version "
+            "their model was trained on."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -71,28 +143,59 @@ def main(argv: Sequence[str] | None = None) -> int:
             "directory)"
         ),
     )
+    build.set_defaults(run=_build)
+
+    send = commands.add_parser(
+        "publish",
+        help="upload a release that passed every gate, and tag the repository with its version",
+    )
+    send.add_argument(
+        "release", type=Path, help="the built release, with its pass record beside it"
+    )
+    send.add_argument(
+        "--excluded",
+        type=Path,
+        required=True,
+        help=(
+            "the withdrawal list as it is now, one speaker code per line; a speaker who withdrew "
+            "since the build stops the publish"
+        ),
+    )
+    send.add_argument(
+        "--root",
+        type=Path,
+        default=Path.cwd(),
+        help="the repository to tag, at a commit the release was built from (default: the current "
+        "directory)",
+    )
+    send.add_argument(
+        "--org",
+        default=publish.ORG,
+        help=f"the organization on the host that holds the release (default: {publish.ORG})",
+    )
+    send.add_argument(
+        "--remote",
+        default="origin",
+        help="the git remote the release tag is pushed to (default: origin)",
+    )
+    send.add_argument(
+        "--yes",
+        action="store_true",
+        help="upload and tag; without it, the command only shows what it would do",
+    )
+    send.set_defaults(run=_publish)
+
+    check = commands.add_parser(
+        "check-card",
+        help="see that model cards name the dataset version their model was trained on",
+    )
+    check.add_argument(
+        "card", type=Path, nargs="+", help="a model card, with its front matter at the top"
+    )
+    check.set_defaults(run=_check_cards)
 
     args = parser.parse_args(argv)
-    problems = build_release(
-        args.originals,
-        args.state,
-        args.out,
-        fills_dir=args.fills,
-        excluded=args.excluded,
-        sources=args.sources or (),
-        earlier=args.earlier or (),
-        root=args.root,
-    )
-    if problems:
-        for problem in problems:
-            print(f"{problem.step}: {problem.message}", file=sys.stderr)
-        print(
-            f"{_count(len(problems), 'problem')} found; nothing is left at {args.out}",
-            file=sys.stderr,
-        )
-        return 1
-    print(f"OK: release built at {args.out}; it is not published")
-    return 0
+    return args.run(args)
 
 
 if __name__ == "__main__":

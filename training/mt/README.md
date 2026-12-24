@@ -25,7 +25,7 @@ python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu --g
 | `encode` | Tokenizes the three splits | `data/<split>.pt`, `data/encode.json` |
 | `train` | Trains in both directions separately, keeping the best checkpoint by dev loss | `best.pt`, `last.pt`, `run.json` |
 | `evaluate` | chrF and BLEU on the test set, CPU latency one sentence at a time | `best.metrics.json`, `best.hypotheses.txt` |
-| `card` | Writes the model card from the run record | `card.md` |
+| `card` | Writes the model card from the run record, its front matter naming the dataset version | `card.md` |
 | `backtranslate` | Turns accepted monolingual text into synthetic pairs with our own model | `pairs.tsv`, `provenance.json`, `manifest.yml` |
 | `quantize` | Writes a checkpoint with 8-bit or 4-bit integer weights beside a float32 one | `best.int8.pt`, `best.int4-g128.pt` |
 | `export-ternary` | Packs the weights of a run trained with ternary weights as 2-bit values and their scales | `best.ternary.pt` |
@@ -47,6 +47,15 @@ run in CI) refuses a config that names a source the register has not accepted, a
 
 A config is strict: an unknown key, a wrong type or an out-of-range value stops the run with the
 reason. `docs/sources.md` says how to get a new source accepted.
+
+Every config also states its `dataset`: `none` when no Parley release went into its training pairs,
+or the `name` and `version` of the release they came from, as its manifest has them. The key is
+required, so that a model trained on Parley data cannot be released with a card that says it was
+not: the model card starts with a front matter that repeats it, `parley-dataset: none` with the
+sources under `parley-sources`, or the release's name and version. A card with neither fails
+`release.versioning.card_problems`, the rule every model card follows before it is published
+([`docs/releasing.md`](../../docs/releasing.md#model-releases)). The declaration is the author's:
+the pipeline cannot yet see where a run's pairs came from.
 
 ## Running
 
@@ -211,8 +220,9 @@ until the operator rules on one.
 
 A fine-tune is a new run whose config sets `train.init_from` to the name of an earlier run and
 whose `data/` holds the Parley pairs as `train.tsv`, `dev.tsv` and `test.tsv` (a source sentence, a
-tab, a target sentence). The vocabulary must be the one the earlier run used. The model card then
-says which run it started from.
+tab, a target sentence). The vocabulary must be the one the earlier run used. Its `dataset` names
+the Parley release the pairs came from, by `name` and `version`, and the model card then says which
+run it started from and which release it was trained on.
 
 ## Tests
 

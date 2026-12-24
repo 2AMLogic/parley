@@ -1,3 +1,12 @@
+---
+license: cc-by-4.0
+parley-dataset: none
+parley-sources:
+  - wav2vec2-base
+  - multilingual-librispeech
+  - voxpopuli
+---
+
 # Parley Spanish speech recognition, wav2vec 2.0 base (`asr-es-base`)
 
 | | |

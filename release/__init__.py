@@ -1,1 +1,1 @@
-"""Build a dataset release from screened originals and gate it. Nothing here publishes."""
+"""Build a dataset release from screened originals and gate it; publish only the one that passed."""

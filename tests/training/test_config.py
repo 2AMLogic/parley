@@ -53,6 +53,15 @@ def test_load_gates_the_config_and_fills_defaults(tmp_path: Path):
             {"model": {"ternary": True, "ternary_group_size": 32, "d_ff": 48}},
             "must divide model.d_ff",
         ),
+        ({"dataset": None}, "'dataset' is missing"),
+        ({"dataset": "no Parley data"}, "'dataset' must be `none`"),
+        ({"dataset": {"name": "parley"}}, "'dataset' must be `none`"),
+        ({"dataset": {"name": "Parley", "version": "0.1.0"}}, "'dataset' must be `none`"),
+        ({"dataset": {"name": "parley", "version": "0.1"}}, "'dataset' must be `none`"),
+        (
+            {"dataset": {"name": "parley", "version": "0.1.0", "split": "train"}},
+            "'dataset' must be `none`",
+        ),
     ],
 )
 def test_bad_configs_are_refused_with_the_reason(tmp_path: Path, overrides, message):
@@ -60,6 +69,23 @@ def test_bad_configs_are_refused_with_the_reason(tmp_path: Path, overrides, mess
     path = write_config(tmp_path, merged(CONFIG, **overrides))
     with pytest.raises(MtError, match=message):
         load(path)
+
+
+def test_a_config_says_whether_its_pairs_came_from_a_parley_release(tmp_path: Path):
+    install_register(tmp_path)
+    assert load(write_config(tmp_path)).dataset is None
+    release = {"name": "parley", "version": "0.1.0"}
+
+    config = load(write_config(tmp_path, merged(CONFIG, dataset=release)))
+
+    assert config.dataset == release
+    assert config.raw["dataset"] == release
+
+
+def test_every_committed_config_says_whether_its_pairs_came_from_a_parley_release():
+    for path in sorted(CONFIGS.glob("*.yml")):
+        config = load(path, root=REPO)
+        assert config.dataset is None, path
 
 
 def test_a_config_without_a_register_is_refused(tmp_path: Path):

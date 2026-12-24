@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from release import gates
+from release import gates, record
 from release.gates import SCREENING
 from release.notices import write_notices
 from screening.apply import apply_release
@@ -55,8 +55,9 @@ def build_release(
     checked against.
 
     The release is built beside ``out`` and moved there only when no gate finds a problem, so a
-    build that fails leaves nothing at ``out``. Nothing is published. The problems come back in
-    the order they were found.
+    build that fails leaves nothing at ``out``. Its pass record, the proof that every gate passed
+    and what the release held then, is written beside it: ``<out>.passed.json``. Nothing is
+    published. The problems come back in the order they were found.
     """
     shown = Path(out)
     originals, state_dir, out, root = (
@@ -99,10 +100,29 @@ def build_release(
             return [Problem(gate, problem) for gate, problem in found]
         if os.path.lexists(out):
             return [Problem(BUILD, f"{shown}: appeared during the build; choose a fresh directory")]
-        os.rename(staging, out)
-        return []
+        return _keep(staging, out, shown, record.commit_of(root))
     finally:
         shutil.rmtree(holding, ignore_errors=True)
+
+
+def _keep(staging: Path, out: Path, shown: Path, commit: str | None) -> list[Problem]:
+    """Move the release that passed to ``out``, with its pass record beside it.
+
+    The record is written first, from the release while it is still out of the way: a build that
+    cannot write it leaves nothing at ``out``, and a record on its own publishes nothing. It is
+    kept outside the release because the screening gate refuses an unlisted file inside one.
+    """
+    passed = record.record_path(out)
+    try:
+        record.write(record.passed(staging, commit), passed)
+    except (OSError, ValueError) as error:
+        return [Problem(BUILD, f"the pass record could not be written beside {shown}: {error}")]
+    try:
+        os.rename(staging, out)
+    except OSError as error:
+        passed.unlink(missing_ok=True)
+        return [Problem(BUILD, f"{shown}: {error.strerror or error}")]
+    return []
 
 
 def _register(root: Path) -> Register | None:

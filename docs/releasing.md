@@ -1,8 +1,9 @@
 # Releasing a dataset
 
 `python -m release build` turns a screened originals directory into a release that may be published, and keeps it
-only when every gate passes. It publishes nothing: uploading and tagging are a separate, deliberate step (#137),
-because a published release cannot reliably be taken back.
+only when every gate passes. It publishes nothing. `python -m release publish` is the separate, deliberate step
+that uploads a built release and tags the repository (#137), because a published release cannot reliably be taken
+back: it shows what it would do unless it is asked to do it, and it refuses anything the build did not keep.
 
 ## What a release holds
 
@@ -31,7 +32,8 @@ refuses an unlisted `.json`, `.wav` or `.flac` anywhere in a release, and anythi
 `sessions/`, so none of the three can be JSON, and none sits beside the records.
 
 A release is what the build wrote. The gates ran on exactly those files, so change the build rather than a built
-release; the command is cheap to run again into a fresh directory.
+release; the command is cheap to run again into a fresh directory. The publish step refuses a release that is not
+exactly what the build wrote (see [The pass record](#the-pass-record)).
 
 ## Before the build
 
@@ -97,6 +99,116 @@ because that is where each file was when it was checked; read the path after tha
 
 To rebuild, give a new `--out` or remove the old release first.
 
+## The pass record
+
+A build that passed every gate writes one more file, beside the release and named after it:
+
+```
+data/release/               the release
+data/release.passed.json    its pass record
+```
+
+The record is the proof that the build passed. It names the release (its `name`, `version`, `date` and `licence`,
+as its manifest has them), the commit of the repository the build ran from, the gates that passed and in what
+order, and the SHA-256 of every file in the release, with one digest over that whole list. The publish step
+refuses a release whose record is missing, and one whose files do not match it: added, removed or altered since
+the build passed. It also refuses a record of other gates than the ones a build runs now, because that build did
+not pass every gate there is, and a record that names no commit, because there is then nothing to tag.
+
+The record sits outside the release because the screening gate refuses an unlisted `.json` file inside one, and
+because it is not part of the dataset. Move it with the release: a release on its own cannot be published. It is
+not a signature. It shows that a release is the one the build kept and that nothing in it changed since; it says
+nothing about who built it or who published it.
+
+## Publishing
+
+Publishing is deliberate, in three ways. The command is a dry run unless `--yes` is given. It refuses a release
+that is not exactly the one the build kept. And the withdrawal list is read again as it is now, because a release
+that has not changed can still hold a speaker who withdrew since it was built.
+
+From the root of the repository, at the commit the release was built from, with the `publish` group installed
+(`python -m pip install --group publish .`; the dry run needs neither the group nor a token):
+
+```sh
+python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--org ORGANIZATION] [--yes]
+```
+
+| Argument | What it holds |
+|---|---|
+| `RELEASE` | The release the build wrote, with its pass record beside it. |
+| `--excluded` | The withdrawal list as it is now. Required: when it is missing, cannot be read, or holds a line that is not a speaker code, nothing is published. |
+| `--root` | The repository to tag, which must hold the commit the release was built from. The current directory by default. |
+| `--org` | The organization on the host that holds the release. `2AMLogic` by default: the operator named it for the translation models on #77, and is to confirm it holds datasets too before the first publish. |
+| `--remote` | The git remote the tag is pushed to. `origin` by default. |
+| `--yes` | Upload and tag. Without it the command only shows what it would do. |
+
+The write token is read from the `HF_TOKEN` environment variable and is never printed. Without it nothing is
+uploaded. The operator supplies it; it is not kept in the repository.
+
+What the dry run shows, here for the example built under "Trying it locally", and nothing else happens:
+
+```
+would upload 9 files (674,068 bytes) from data/release-tryout/release to https://huggingface.co/datasets/2AMLogic/parley-validation-fixture
+  ATTRIBUTION.md  332 bytes  sha256 2d0f758c0134264c2a652525baaece9084bf70442c193123779e2cdee70e688f
+  ...
+would tag commit 7beef8adf96a8d4d46144ed5f0e30f8fec7e560f as dataset-v0.0.0 and push it to origin
+DRY RUN: nothing is uploaded or tagged; run again with --yes to publish
+```
+
+It opens no network connection and needs no token. It cannot see whether the tag is already taken on the
+remote: only a publish asks that, before anything is uploaded.
+
+With `--yes`, in this order:
+
+1. **The release is checked**, as the dry run checks it: the pass record, every file against it, the withdrawal list, and that the tag is free in the repository.
+2. **The token and the remote are checked.** Nothing is uploaded without a write token, and a tag is never reused, on the remote or locally: a version is published once.
+3. **The release is uploaded** as a public dataset repository, `<org>/<name>`, on the Hugging Face Hub. Every file in the release goes up, and nothing else.
+4. **The commit is tagged** `dataset-v<version>` with the release's digest and where it was uploaded, and the tag is pushed to the remote.
+
+The upload goes first on purpose. A run that stops after it is run again with `--yes`: the host takes the same
+files once more, and the tag is made then. A tag made first would name a release that is not on the host. If the
+tag cannot be pushed, the local tag is removed again and the problem says the release is on the host but not
+tagged. Tests and CI never publish.
+
+A dataset tag is `dataset-v<version>`, with the version the release manifest names. A model release is tagged
+`model-<name>-v<version>` by the same rule (`release.versioning.tag_for`), so the two never collide.
+
+### Model releases
+
+A model release carries a card that names the exact dataset version the model was trained on. The field is the
+card's YAML front matter, where a model host reads a card's metadata:
+
+```yaml
+---
+license: cc-by-4.0
+parley-dataset:
+  name: parley
+  version: 0.1.0
+parley-sources:
+  - un-parallel-corpus
+---
+```
+
+A model trained on no Parley release says so and lists its sources instead:
+
+```yaml
+---
+license: cc-by-4.0
+parley-dataset: none
+parley-sources:
+  - un-parallel-corpus
+  - europarl
+---
+```
+
+The rule (`release.versioning.card_problems`) fails a card with neither: no front matter, no `parley-dataset`
+field, a field that is not a release's `name` and `version` as the manifest schema has them, or `none` without a
+list of sources. `python -m release check-card CARD...` runs it over card files. The translation model cards
+are written with the field by `python -m training.mt card`, from the `dataset` key of the run's config, which
+every config states; the speech recognition cards in `training/asr/model_cards/` carry it by hand. #77 uploads
+the translation model family with its own cards and data manifest, and calls the same rule and tag function
+rather than a second one.
+
 ## Trying it locally
 
 The tests build the committed example, [`schema/examples/release/`](../schema/examples/release/), with generated
@@ -126,10 +238,24 @@ python -m release build data/release-tryout/originals --state data/release-tryou
     --out data/release-tryout/second
 ```
 
+To see what a publish would do, and that it changes a file at its peril:
+
+```sh
+python -m release publish data/release-tryout/release --excluded data/release-tryout/withdrawn.txt
+echo "# edited" >> data/release-tryout/release/README.md
+python -m release publish data/release-tryout/release --excluded data/release-tryout/withdrawn.txt
+```
+
+The first lists every file and the tag; the second refuses, naming the file that changed. Neither uploads
+anything: the example is a validation fixture, not a release.
+
 ## Tests
 
 `tests/release/` builds the example session end to end, checks that the build opens no network socket, and fails
-each gate on a fixture of its own:
+each gate on a fixture of its own. It also publishes the built example into a host that records instead of
+uploading and a throwaway git repository with a local remote: the pass record, every way a release can differ from
+the one the build kept, the dry run, the upload-then-tag order, a tag that is never reused, and the model card
+rule:
 
 ```sh
 python -m pytest tests/release

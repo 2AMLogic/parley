@@ -140,7 +140,7 @@ jobs:
       - run: python -m pytest tests/screening
 
   release:
-    name: Dataset release build
+    name: Dataset release build and publish step
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -152,10 +152,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
-      - name: Install the package with the screening group, as a consumer does
-        run: python -m pip install --group screening . "pytest>=8,<9"
+      - name: Install the package with the screening and publish groups, as a consumer does
+        run: python -m pip install --group screening --group publish . "pytest>=8,<9"
       - name: Run the installed release command from outside the checkout
         working-directory: ${{ runner.temp }}
         run: python -m release --help
-      - name: Build the example session into a release, and fail each gate on its own fixture
+      - name: >
+          Build the example session into a release, fail each gate on its own fixture, and run the
+          publish step against a host and a repository that only record
         run: python -m pytest tests/release

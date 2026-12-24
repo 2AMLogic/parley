@@ -6,6 +6,8 @@ sources:
   - un-parallel-corpus
   - europarl
 
+dataset: none
+
 data:
   max_train_pairs: 2000000
 

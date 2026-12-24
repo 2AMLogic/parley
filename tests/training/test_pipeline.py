@@ -10,6 +10,7 @@ import pytest
 import torch
 import yaml
 
+from release import versioning
 from tests.training.support import (
     CHECKPOINT_KEYS,
     CONFIG,
@@ -87,7 +88,17 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
         == metrics["test_set"]["pairs"]
     )
     text = card.model_card(work)
-    assert text.startswith("# Model card: tiny-en-es\n")
+    assert text.startswith(
+        "---\n"
+        "license: cc-by-4.0\n"
+        "parley-dataset: none\n"
+        "parley-sources:\n"
+        "  - europarl\n"
+        "---\n"
+        "\n"
+        "# Model card: tiny-en-es\n"
+    )
+    assert versioning.card_problems(text) == []
     assert "Europarl" in text and "**chrF:**" in text and "## Known limits" in text
     assert "`python -m pip install --group mt .`" in text
     assert "| tiny-en-es | en → es |" in card.baseline([work])
@@ -113,6 +124,31 @@ def test_a_model_card_cites_only_the_sources_that_have_a_citation(tmp_path: Path
         f"  - Citation: {united_nations['citation']}",
         f"- Europarl: {europarl['licence_statement']}",
     ]
+
+
+def test_a_model_card_names_the_parley_release_its_pairs_came_from(tmp_path: Path):
+    install_register(tmp_path)
+    release = {"name": "parley", "version": "0.1.0"}
+    work = tmp_path / "parley-en-es"
+    work.mkdir()
+    config = load(write_config(tmp_path, merged(CONFIG, name=work.name, dataset=release)))
+    write_json(work / "run.json", {"config": config.raw, "vocabulary_size": 300, "parameters": 1})
+
+    text = card.model_card(work)
+
+    assert text.startswith(
+        "---\n"
+        "license: cc-by-4.0\n"
+        "parley-dataset:\n"
+        "  name: parley\n"
+        "  version: 0.1.0\n"
+        "parley-sources:\n"
+        "  - europarl\n"
+        "---\n"
+        "\n"
+        "# Model card: parley-en-es\n"
+    )
+    assert versioning.card_problems(text) == []
 
 
 def test_a_training_step_runs_under_bf16_autocast_on_the_cpu(

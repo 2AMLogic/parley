@@ -1,10 +1,15 @@
-"""Model cards and the baseline table, written from run records so the numbers cannot drift."""
+"""Model cards and the baseline table, written from run records so the numbers cannot drift.
+
+A card starts with its YAML front matter, which names the Parley release the model was trained
+on, or says that none was used and lists its sources: the rule ``release.versioning`` checks.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
+from release import versioning
 from training.mt import quantize, ternary
 from training.mt.common import MtError, read_json, register_root
 from training.mt.config import Config, load_register_at
@@ -102,6 +107,8 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
     )
     versions = run.get("environment") or {}
     lines = [
+        *versioning.front_matter(config.dataset, config.sources).splitlines(),
+        "",
         f"# Model card: {config.name}",
         "",
         "## Summary",
