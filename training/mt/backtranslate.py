@@ -60,16 +60,21 @@ def backtranslate(
     device_name: str | None = None,
     batch_sentences: int = 32,
 ) -> dict[str, Any]:
-    """Write ``pairs.tsv`` (synthetic, then original), its provenance and manifest."""
+    """Write ``pairs.tsv`` (synthetic, then original), its provenance and manifest.
+
+    The checkpoint has to translate out of the text's language: the model reads the text as its
+    source and writes the synthetic side, so the pairs train the reverse of the checkpoint's
+    direction.
+    """
     manifest = read_manifest(manifest_path)
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
     translator = Translator.from_checkpoint(checkpoint, device)
     config = translator.config
     language = manifest["language"]
-    if language != config.tgt:
+    if language != config.src:
         raise MtError(
             f"{checkpoint.name} translates {config.src} into {config.tgt}; back-translating "
-            f"{language} text needs a model whose target language is {language}"
+            f"{language} text needs a model whose source language is {language}"
         )
     lines: list[str] = []
     inputs = []
@@ -94,7 +99,7 @@ def backtranslate(
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "source": manifest["source"],
         "language": language,
-        "synthetic_side": config.src,
+        "synthetic_side": config.tgt,
         "inputs": inputs,
         "pairs": len(lines),
         "model": {
@@ -109,7 +114,7 @@ def backtranslate(
     write_json(out_dir / "provenance.json", provenance)
     described = {
         "name": out_dir.name,
-        "direction": config.raw["direction"],
+        "direction": f"{config.tgt}-{config.src}",
         "sources": [manifest["source"]],
         "model": {
             "run": config.name,
