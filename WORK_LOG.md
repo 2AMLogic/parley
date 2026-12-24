@@ -10,8 +10,14 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #147**: chore(loom): resync installed Loom to v0.20.176
+
 ### 2026-12-23
 
+- **PR #145**: fix: report a record lacking codec or channels in the audio gate
+- **Issue #140** (closed): Release audio gate raises KeyError on a track record missing codec or channels
 - **PR #139**: feat: build a gated dataset release with card, licence, attribution
 - **Issue #136** (closed): Release: build a dataset release, run every gate, dry run
 - **PR #141**: feat: ask speakers for device and room noise and store them per track
