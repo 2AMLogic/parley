@@ -29,6 +29,7 @@ function environment(identity, dataset, bucket, origin, limiter) {
       EMAIL_FROM: "signin@example.test",
       SECOND_PASS_RATE: "0.1",
       TEST_SHARE: "0.1",
+      DEV_SHARE: "0",
     },
     routes: [{ pattern: new URL(origin).hostname, custom_domain: true }],
     d1_databases: [
@@ -175,6 +176,7 @@ test("an environment needs every binding and variable the top level declares", (
     [contributor, (env) => delete env.vars.SITE_ORIGIN, "is missing SITE_ORIGIN in vars"],
     [contributor, (env) => delete env.vars.SECOND_PASS_RATE, "is missing SECOND_PASS_RATE in vars"],
     [contributor, (env) => delete env.vars.TEST_SHARE, "is missing TEST_SHARE in vars"],
+    [contributor, (env) => delete env.vars.DEV_SHARE, "is missing DEV_SHARE in vars"],
     [contributor, (env) => env.routes.splice(0, 1), "has no custom domain route"],
     [exporter, (env) => env.d1_databases.splice(0, 1), "is missing DATASET in d1_databases"],
     [exporter, (env) => env.r2_buckets.splice(0, 1), "is missing AUDIO in r2_buckets"],
@@ -186,11 +188,12 @@ test("an environment needs every binding and variable the top level declares", (
   }
 });
 
-test("the second-pass rate and the test share are text from 0 to 1", () => {
-  for (const name of ["SECOND_PASS_RATE", "TEST_SHARE"]) {
+test("the second-pass rate and the split shares are text from 0 to 1", () => {
+  for (const name of ["SECOND_PASS_RATE", "TEST_SHARE", "DEV_SHARE"]) {
     for (const share of ["0", "1", "0.1", "0.25"]) {
       const configs = valid();
-      configs[contributor].production.vars[name] = share;
+      // The other split share is 0, so that the sum of the two stays in range.
+      Object.assign(configs[contributor].production.vars, { TEST_SHARE: "0", [name]: share });
       assert.equal(problems(configs), "", `${name} ${share}`);
     }
     for (const share of ["1.5", "-0.1", "", " ", "abc", "10%", 0, 0.5, null])
@@ -201,6 +204,24 @@ test("the second-pass rate and the test share are text from 0 to 1", () => {
           `${contributor} ${environment}: ${name} is ${JSON.stringify(share)} but must be text from "0" to "1"`,
         ));
       }
+  }
+});
+
+test("the test and dev shares add up to no more than 1", () => {
+  for (const environment of ["staging", "production"]) {
+    for (const [TEST_SHARE, DEV_SHARE] of [["0.7", "0.3"], ["1", "0"], ["0", "1"]]) {
+      const configs = valid();
+      Object.assign(configs[contributor][environment].vars, { TEST_SHARE, DEV_SHARE });
+      assert.equal(problems(configs), "", `${TEST_SHARE} ${DEV_SHARE}`);
+    }
+    for (const [TEST_SHARE, DEV_SHARE] of [["0.75", "0.5"], ["1", "0.1"], ["0.1", "1"]]) {
+      const configs = valid();
+      Object.assign(configs[contributor][environment].vars, { TEST_SHARE, DEV_SHARE });
+      assert.equal(
+        problems(configs),
+        `${contributor} ${environment}: TEST_SHARE ${TEST_SHARE} and DEV_SHARE ${DEV_SHARE} add up to more than 1`,
+      );
+    }
   }
 });
 

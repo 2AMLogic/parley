@@ -76,6 +76,7 @@ beforeEach(async () => {
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
     TEST_SHARE: "0",
+    DEV_SHARE: "0",
     TERMS_VERSION: "test-p1",
     TERMS_TEXT: "Synthetic test fixture",
     PROLIFIC_API_TOKEN: prolificToken,

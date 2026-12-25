@@ -22,7 +22,7 @@ python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu --g
 |---|---|---|
 | `prepare` | Fetches each corpus in `sources`, checks it against a pinned SHA-256, normalises, filters, de-duplicates and splits it | `data/train.tsv`, `data/dev.tsv`, `data/test.tsv`, `data/prepare.json` |
 | `vocab` | Learns one byte-level BPE vocabulary from the training pairs | `tokenizer.json` |
-| `encode` | Tokenizes the three splits | `data/<split>.pt`, `data/encode.json` |
+| `encode` | Tokenizes the three splits, adding any synthetic pairs to the training split | `data/<split>.pt`, `data/encode.json` |
 | `train` | Trains in both directions separately, keeping the best checkpoint by dev loss | `best.pt`, `last.pt`, `run.json` |
 | `evaluate` | chrF and BLEU on the test set, CPU latency one sentence at a time | `best.metrics.json`, `best.hypotheses.txt` |
 | `card` | Writes the model card from the run record, its front matter naming the dataset version | `card.md` |
@@ -217,6 +217,44 @@ enter the data (CLAUDE.md rule 3), and the pipeline enforces it rather than trus
 the input digests, the checkpoint digest and the decoding settings in `provenance.json`, whose
 `synthetic_side` is the language the model wrote, and its `manifest.yml` names the source and the
 `direction` the pairs train, so the gate reads it too.
+
+A sentence longer than the model's token limit (`vocab.max_tokens` of its run) is left out of
+`pairs.tsv`, since the model would translate only its start. `provenance.json` records the limit
+as `max_tokens` and the number left out as `dropped_truncated`.
+
+### Training on the synthetic pairs
+
+Name the output directory under `data.synthetic` in a config whose `direction` is the one the
+pairs train, then run the pipeline as usual. The path is relative to the directory you run from:
+
+```yaml
+direction: en-es
+sources:          # the fetched corpora; the monolingual source is not listed here
+  - europarl
+data:
+  synthetic: training/mt/.work/backtranslated-es
+```
+
+```sh
+python -m training.mt all --config my-config.yml
+```
+
+`encode` adds the pairs to `data/train.pt` and to no other split. They are filtered and
+de-duplicated by the same `data` limits as the corpora, and a pair longer than `vocab.max_tokens`
+is dropped; `data.max_train_pairs` does not sample them. The vocabulary is still learned from
+`data/train.tsv` alone, and `data/*.tsv` are the same as without them, so a run with synthetic
+pairs compares like with like and can also continue one with `train.init_from`: run `encode` and
+`train` on the copied `data/` and `tokenizer.json`.
+
+`prepare`, `encode` and `train` each refuse the pairs when their source, or any source the
+generating model was trained on, is not accepted in `sources.yml`; when the `direction` in their
+`manifest.yml` is not the config's; when `pairs.tsv` differs from the digest in
+`provenance.json`; or when that record has no token limit. `train` also refuses a `data/train.pt`
+whose synthetic pairs are not the config's.
+
+`run.json` records, under `synthetic`, how many pairs training used and dropped, their source and
+the generating checkpoint's digest, and the model card states them. The source joins the
+checkpoint's `sources` and the card's data and attribution lines.
 
 No monolingual English or Spanish source is accepted yet, so there is nothing to back-translate
 until the operator rules on one.

@@ -14,13 +14,13 @@ from typing import Any
 import torch
 import yaml
 
-from training.mt import data
+from training.mt import data, vocabulary
 from training.mt.common import MtError, register_root, sha256_file, write_json
 from training.mt.config import gate, load_documents
+from training.mt.synthetic import MANIFEST_FILE, PAIRS_FILE, PROVENANCE_FILE
 from training.mt.translate import Translator
 
 LANGUAGES = ("en", "es")
-PAIRS_FILE = "pairs.tsv"
 
 
 def read_manifest(path: Path) -> dict[str, Any]:
@@ -64,7 +64,8 @@ def backtranslate(
 
     The checkpoint has to translate out of the text's language: the model reads the text as its
     source and writes the synthetic side, so the pairs train the reverse of the checkpoint's
-    direction.
+    direction. Text longer than the model's token limit is left out: the model would translate
+    only its start, and the pair would be misaligned.
     """
     manifest = read_manifest(manifest_path)
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -85,13 +86,23 @@ def backtranslate(
             {"file": file.name, "sha256": sha256_file(file), "lines": len(text), "used": len(kept)}
         )
         lines.extend(kept)
-    synthetic = translator(lines, batch_sentences)
+    # One token over the limit is enough to tell a sentence that fits from one that is cut.
+    encoded = vocabulary.encode(translator.tokenizer, lines, translator.max_tokens + 1)
+    fitting = [
+        sentence
+        for sentence, ids in zip(lines, encoded, strict=True)
+        if len(ids) <= translator.max_tokens
+    ]
+    # A translation may hold a tab or a newline, which would break the line it is written on.
+    synthetic = [data.normalize(text) for text in translator(fitting, batch_sentences)]
+    # The model's own synthetic pairs carry their generator's sources down the chain.
+    earlier = translator.state["run"].get("synthetic", {}).get("trained_on", [])
     out_dir.mkdir(parents=True, exist_ok=True)
     pairs = out_dir / PAIRS_FILE
     pairs.write_text(
         "".join(
             f"{translation}\t{sentence}\n"
-            for translation, sentence in zip(synthetic, lines, strict=True)
+            for translation, sentence in zip(synthetic, fitting, strict=True)
         ),
         encoding="utf-8",
     )
@@ -101,17 +112,19 @@ def backtranslate(
         "language": language,
         "synthetic_side": config.tgt,
         "inputs": inputs,
-        "pairs": len(lines),
+        "pairs": len(fitting),
+        "dropped_truncated": len(lines) - len(fitting),
         "model": {
             "run": config.name,
             "checkpoint": checkpoint.name,
             "checkpoint_sha256": sha256_file(checkpoint),
-            "trained_on": translator.sources,
+            "trained_on": list(dict.fromkeys([*translator.sources, *earlier])),
         },
         "decoding": "greedy",
+        "max_tokens": translator.max_tokens,
         "sha256": {PAIRS_FILE: sha256_file(pairs)},
     }
-    write_json(out_dir / "provenance.json", provenance)
+    write_json(out_dir / PROVENANCE_FILE, provenance)
     described = {
         "name": out_dir.name,
         "direction": f"{config.tgt}-{config.src}",
@@ -120,9 +133,9 @@ def backtranslate(
             "run": config.name,
             "checkpoint_sha256": provenance["model"]["checkpoint_sha256"],
         },
-        "files": {"pairs": PAIRS_FILE, "provenance": "provenance.json"},
+        "files": {"pairs": PAIRS_FILE, "provenance": PROVENANCE_FILE},
     }
-    (out_dir / "manifest.yml").write_text(
+    (out_dir / MANIFEST_FILE).write_text(
         yaml.safe_dump(described, sort_keys=False), encoding="utf-8"
     )
     return provenance

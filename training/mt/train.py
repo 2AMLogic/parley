@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 
-from training.mt import quantize, ternary, vocabulary
+from training.mt import data, quantize, synthetic, ternary, vocabulary
 from training.mt.common import (
     CHECKPOINT_FORMAT,
     PAD,
@@ -87,7 +87,11 @@ def encode_pairs(
 
 
 def encode(config: Config, work_dir: Path) -> dict[str, Any]:
-    """Tokenize the three splits; training pairs that would be truncated are dropped, not cut."""
+    """Tokenize the three splits; training pairs that would be truncated are dropped, not cut.
+
+    The config's synthetic pairs, if any, are added to the training split and to no other.
+    """
+    extra = synthetic.load(config)
     tokenizer = vocabulary.load(work_dir / vocabulary.VOCABULARY_FILE)
     data_dir = work_dir / "data"
     summary = {}
@@ -98,13 +102,97 @@ def encode(config: Config, work_dir: Path) -> dict[str, Any]:
             config.vocab["max_tokens"],
             drop_truncated=split == "train",
         )
+        summary[split] = {"dropped_truncated": encoded["dropped_truncated"]}
+        if split == "train" and extra is not None:
+            encoded, summary["synthetic"] = _add_synthetic(
+                config, encoded, extra, tokenizer, data_dir
+            )
         torch.save(encoded, data_dir / f"{split}.pt")
-        summary[split] = {
-            "pairs": encoded["pairs"],
-            "dropped_truncated": encoded["dropped_truncated"],
-        }
+        summary[split]["pairs"] = encoded["pairs"]
     write_json(data_dir / "encode.json", summary)
     return summary
+
+
+def _clean_synthetic(config: Config, out: Path) -> dict[str, Any]:
+    """Write the config's synthetic pairs to ``out``, filtered as the fetched corpora are."""
+    limits = data.limits_of(config)
+    text = (Path(config.data["synthetic"]) / synthetic.PAIRS_FILE).read_text(encoding="utf-8")
+    lines = text.removesuffix("\n").split("\n") if text else []
+    dropped = dict.fromkeys(data.DROP_REASONS, 0)
+    kept: dict[str, None] = {}
+    for line in lines:
+        parts = [data.normalize(part) for part in line.split("\t")]
+        if len(parts) != 2 or not all(parts):
+            dropped["misaligned"] += 1
+        elif reason := data.keep(*parts, limits):
+            dropped[reason] += 1
+        elif (pair := "\t".join(parts)) in kept:
+            dropped["duplicate"] += 1
+        else:
+            kept[pair] = None
+    out.write_text("".join(f"{pair}\n" for pair in kept), encoding="utf-8", newline="\n")
+    return {"read": len(lines), "dropped": dropped}
+
+
+def _add_synthetic(
+    config: Config,
+    encoded: dict[str, Any],
+    record: dict[str, Any],
+    tokenizer: Tokenizer,
+    data_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``encoded`` followed by the synthetic pairs, and the record of how many were used."""
+    cleaned = data_dir / "synthetic.tsv"
+    counts = _clean_synthetic(config, cleaned)
+    added = encode_pairs(cleaned, tokenizer, config.vocab["max_tokens"], drop_truncated=True)
+    if not added["pairs"]:
+        raise MtError(
+            f"none of the {counts['read']} synthetic pairs survives filtering and truncation, "
+            "so remove data.synthetic or check the pairs"
+        )
+    record = {
+        **record,
+        **counts,
+        "dropped_truncated": added["dropped_truncated"],
+        "pairs": added["pairs"],
+    }
+    joined: dict[str, Any] = {
+        side: {
+            "ids": torch.cat([encoded[side]["ids"], added[side]["ids"]]),
+            "offsets": torch.cat(
+                [
+                    encoded[side]["offsets"],
+                    added[side]["offsets"][1:] + encoded[side]["offsets"][-1],
+                ]
+            ),
+        }
+        for side in SIDES
+    }
+    joined["pairs"] = encoded["pairs"] + added["pairs"]
+    joined["dropped_truncated"] = encoded["dropped_truncated"]
+    joined["synthetic"] = record
+    return joined, record
+
+
+def _check_synthetic(config: Config, encoded: dict[str, Any], path: Path) -> dict[str, Any] | None:
+    """The record of the synthetic pairs in ``encoded``, refused unless they are the config's.
+
+    ``train`` can run alone on a copied or hand-filled ``data/``, so the refusals are made again.
+    """
+    current = synthetic.load(config)
+    stored = encoded.get("synthetic")
+    if current is None and stored is not None:
+        raise MtError(
+            f"{path} holds synthetic pairs, but the config names none under data.synthetic: "
+            "run encode again"
+        )
+    if current is not None and (
+        stored is None or any(stored.get(key) != value for key, value in current.items())
+    ):
+        raise MtError(
+            f"{path} was not encoded with the synthetic pairs in data.synthetic: run encode again"
+        )
+    return stored
 
 
 def load_encoded(path: Path) -> dict[str, Any]:
@@ -228,7 +316,7 @@ def save_checkpoint(
         "model": detached_weights(weights),
         "vocabulary_sha256": run["vocabulary_sha256"],
         "config": config.raw,
-        "sources": config.sources,
+        "sources": run.get("sources", config.sources),
         "run": run,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -284,18 +372,24 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
             f"the encoded development split in {data_dir / 'dev.pt'} has no pairs, so there is no "
             "dev loss to choose a checkpoint by: raise data.dev_fraction or check data/dev.tsv"
         )
+    used = _check_synthetic(config, encoded["train"], data_dir / "train.pt")
+    sources = config.sources
+    if used is not None:
+        sources = list(dict.fromkeys([*sources, used["source"]]))
     settings_train = config.train
     vocabulary_size = tokenizer.get_vocab_size()
     model_args = model_arguments(config, vocabulary_size)
     model = TinyTransformer(**model_args).to(device)
     run_record: dict[str, Any] = {
         "config": config.raw,
-        "sources": config.sources,
+        "sources": sources,
         "vocabulary_sha256": sha256_file(tokenizer_path),
         "vocabulary_size": vocabulary_size,
         "parameters": model.parameter_count(),
         "init_from": None,
     }
+    if used is not None:
+        run_record["synthetic"] = used
     if config.path is not None:
         try:
             root = register_root(config.path)
