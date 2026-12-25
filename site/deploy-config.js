@@ -42,7 +42,7 @@ const database = (config, binding) => config?.d1_databases?.find((entry) => entr
 const bucket = (config, binding) => config?.r2_buckets?.find((entry) => entry.binding === binding);
 const bindings = (config, field) => bindingTypes[field].entries?.(config) ?? config[field] ?? [];
 const nameOf = (entry) => entry.name ?? entry.binding;
-const shares = ["SECOND_PASS_RATE", "TEST_SHARE"];
+const shares = ["SECOND_PASS_RATE", "TEST_SHARE", "DEV_SHARE"];
 
 export function loadDeployConfigs() {
   return Object.fromEntries(
@@ -90,7 +90,7 @@ export function checkDeployConfigs(configs) {
           problems.push(`${file} ${env}: ${name} in vars is ${JSON.stringify(value)}, not a string`);
         else if (!value) problems.push(`${file} ${env}: ${name} in vars is empty`);
       // The review site and sign-up refuse anything but a number from 0 to 1.
-      if (file === workers.contributor)
+      if (file === workers.contributor) {
         for (const name of shares) {
           const share = config.vars?.[name];
           if (share !== undefined && !isShare(share))
@@ -98,6 +98,13 @@ export function checkDeployConfigs(configs) {
               `${file} ${env}: ${name} is ${JSON.stringify(share)} but must be text from "0" to "1"`,
             );
         }
+        // One draw at sign-up is split between test and dev.
+        const { TEST_SHARE: test, DEV_SHARE: dev } = config.vars ?? {};
+        if (isShare(test) && isShare(dev) && Number(test) + Number(dev) > 1)
+          problems.push(
+            `${file} ${env}: TEST_SHARE ${test} and DEV_SHARE ${dev} add up to more than 1`,
+          );
+      }
       const domain = customDomain(config);
       if (!domain) problems.push(`${file} ${env} has no custom domain route`);
       else if (URL.parse("https://" + domain)?.hostname !== domain)
