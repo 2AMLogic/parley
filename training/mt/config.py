@@ -30,6 +30,7 @@ RULES: dict[str, dict[str, tuple]] = {
         "max_ratio": ("float", 2.5, 1.0, None),
         "dev_fraction": ("float", 0.0015, 0.0, 0.5),
         "test_fraction": ("float", 0.0015, 0.0, 0.5),
+        "synthetic": ("path-or-null", None, None, None),
     },
     "vocab": {
         "size": ("int", 32_000, 260, None),

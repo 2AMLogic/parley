@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from training.mt import synthetic
 from training.mt.common import BUCKET_SCALE, MtError, sha256_file, stable_hash, write_json
 from training.mt.config import Config
 from training.mt.corpora import CORPORA, USER_AGENT, Download, Texts
@@ -243,6 +244,8 @@ def _sample(full: Path, kept: Path, limit: int) -> int:
 
 def prepare(config: Config, work_dir: Path, corpora: dict[str, Texts] = CORPORA) -> dict[str, Any]:
     """Write ``data/<split>.tsv`` under ``work_dir`` and record what was read and kept."""
+    # Refuse unusable synthetic pairs before anything is downloaded; ``encode`` adds them.
+    synthetic.load(config)
     data_dir = work_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     limits = limits_of(config)
