@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T01:45:42Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T06:30:47Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,6 +46,7 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#137**: Release: publish step, repo tag and model-release version rule
+- **#155**: Translation: train on back-translated pairs with recorded provenance (split from #149)
 
 ## PRs Awaiting Review
 
@@ -69,6 +70,7 @@ Issues carrying `loom:curated`.
 - **#95**: Complete the contributor recording flow and verify the two-device play-test *(curated)* *(held)*
 - **#137**: Release: publish step, repo tag and model-release version rule *(curated)*
 - **#149**: Translation: propose monolingual English and Spanish sources for back-translation (split from #12) *(curated)*
+- **#155**: Translation: train on back-translated pairs with recorded provenance (split from #149) *(curated)*
 - **#157**: Let sign-up reserve speakers for the dev split with a DEV_SHARE setting *(curated)*
 
 ## Proposed (Architect / Hermit)
@@ -87,11 +89,11 @@ Issues carrying `loom:curated`.
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 6 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 7 |
+| Curated | 8 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
