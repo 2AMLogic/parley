@@ -7,12 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-24T15:16:02Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T01:45:42Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#146**: feat: add the release publish step, pass record and card dataset rule *(held: champion critical-file hold)*
+_None._
 
 ## Very Important
 
@@ -32,7 +32,8 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#149**: Translation: propose monolingual English and Spanish sources for back-translation (split from #12)
+- **#157**: Let sign-up reserve speakers for the dev split with a DEV_SHARE setting
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -50,13 +51,13 @@ Issues currently being built (`loom:building`).
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#146**: feat: add the release publish step, pass record and card dataset rule
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#146**: feat: add the release publish step, pass record and card dataset rule *(held: champion critical-file hold)*
+_None._
 
 ## Proposed
 
@@ -67,7 +68,8 @@ Issues carrying `loom:curated`.
 - **#79**: Translation: ternary (1.58-bit) quantization-aware training *(curated)* *(held)*
 - **#95**: Complete the contributor recording flow and verify the two-device play-test *(curated)* *(held)*
 - **#137**: Release: publish step, repo tag and model-release version rule *(curated)*
-- **#149**: Translation: back-translation and fine-tuning on Parley pairs (split from #12) *(curated)* *(held)*
+- **#149**: Translation: propose monolingual English and Spanish sources for back-translation (split from #12) *(curated)*
+- **#157**: Let sign-up reserve speakers for the dev split with a DEV_SHARE setting *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -81,15 +83,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
 | In Progress (`loom:building`) | 1 |
-| Held, no other bucket | 5 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 6 |
+| Held, no other bucket | 6 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 7 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
