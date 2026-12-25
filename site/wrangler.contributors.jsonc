@@ -11,6 +11,7 @@
     "EMAIL_FROM": "signin@example.invalid",
     "SECOND_PASS_RATE": "0.1",
     "TEST_SHARE": "0.1",
+    "DEV_SHARE": "0",
   },
   "d1_databases": [
     {
@@ -45,6 +46,7 @@
         "EMAIL_FROM": "signin@mail.parleyproject.org",
         "SECOND_PASS_RATE": "0.1",
         "TEST_SHARE": "0.1",
+        "DEV_SHARE": "0",
       },
       "d1_databases": [
         {
@@ -77,6 +79,7 @@
         "EMAIL_FROM": "signin@mail.parleyproject.org",
         "SECOND_PASS_RATE": "0.1",
         "TEST_SHARE": "0.1",
+        "DEV_SHARE": "0",
       },
       "d1_databases": [
         {

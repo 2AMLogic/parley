@@ -29,6 +29,7 @@ beforeEach(async () => {
     "SITE_ORIGIN",
     "CONTRIBUTOR_SIGNUP",
     "TEST_SHARE",
+    "DEV_SHARE",
   ])
     assert.ok(Object.hasOwn(platform.env, name), name);
   env = {
@@ -52,6 +53,7 @@ beforeEach(async () => {
     SITE_ORIGIN: origin,
     CONTRIBUTOR_SIGNUP: "true",
     TEST_SHARE: "0",
+    DEV_SHARE: "0",
   };
   await migrate(env);
 });
@@ -366,7 +368,7 @@ test("withdrawal fences the dataset before deleting all copies and can resume af
   assert.deepEqual(await exportData(), withdrawn);
 });
 
-test("sign-up draws a speaker's split once from TEST_SHARE and refuses without a configured share", async (t) => {
+test("sign-up draws a speaker's split once from the shares and refuses without valid ones", async (t) => {
   const split = async (address) => {
     const { code } = await env.IDENTITY.prepare(
       "SELECT printf('S%04d', speaker_number) AS code FROM accounts WHERE email=?",
@@ -377,25 +379,31 @@ test("sign-up draws a speaker's split once from TEST_SHARE and refuses without a
       await env.DATASET.prepare("SELECT split FROM speakers WHERE code=?").bind(code).first()
     )?.split;
   };
-  for (const [share, name] of [
+  const invalid = [
     [undefined, "unset"],
     ["", "empty"],
     [" ", "blank"],
     ["abc", "text"],
     ["-0.1", "negative"],
     ["1.5", "too-large"],
+  ];
+  for (const [testShare, devShare, name] of [
+    ...invalid.map(([share, name]) => [share, "0", `test-${name}`]),
+    ...invalid.map(([share, name]) => ["0", share, `dev-${name}`]),
+    ["0.75", "0.5", "sum-too-large"],
+    ["1", "0.1", "all-test-and-some-dev"],
   ]) {
-    env.TEST_SHARE = share;
+    Object.assign(env, { TEST_SHARE: testShare, DEV_SHARE: devShare });
     const refused = await submit("/signup", profile, await signIn(`${name}@example.invalid`));
     assert.equal(refused.status, 500, name);
-    assert.match(await refused.text(), /TEST_SHARE must be a number from 0 to 1/);
+    assert.match(await refused.text(), /TEST_SHARE and DEV_SHARE must each be a number from 0 to 1/);
   }
   assert.equal(await env.DATASET.prepare("SELECT count(*) n FROM speakers").first("n"), 0);
   assert.equal(await env.IDENTITY.prepare("SELECT count(*) n FROM accounts").first("n"), 0);
 
   const draws = [0.09, 0.1];
   t.mock.method(Math, "random", () => draws.shift());
-  env.TEST_SHARE = "0.1";
+  Object.assign(env, { TEST_SHARE: "0.1", DEV_SHARE: "0" });
   const reserved = await signIn("reserved@example.invalid");
   const kept = await signIn("kept@example.invalid");
   assert.equal((await submit("/signup", profile, reserved)).status, 303);
@@ -405,7 +413,7 @@ test("sign-up draws a speaker's split once from TEST_SHARE and refuses without a
 
   env.TEST_SHARE = "1";
   assert.equal((await submit("/signup", profile, kept)).status, 303);
-  env.TEST_SHARE = "0";
+  Object.assign(env, { TEST_SHARE: "0", DEV_SHARE: "1" });
   assert.equal((await submit("/signup", profile, reserved)).status, 303);
   assert.equal(await split("reserved@example.invalid"), "test");
   assert.equal(await split("kept@example.invalid"), "train");
@@ -425,4 +433,49 @@ test("sign-up draws a speaker's split once from TEST_SHARE and refuses without a
     [["S0001", "test"], ["S0002", "train"], ["S0003", "train"]],
   );
   assert.deepEqual(exported.sessions, [{ id: "SE0002", speaker_a: "S0002", speaker_b: "S0003" }]);
+});
+
+test("one draw puts a new speaker in test, dev or train, and the split is kept", async (t) => {
+  let draw;
+  const random = t.mock.method(Math, "random", () => draw);
+  // Binary fractions, so that the boundaries are exact.
+  const cases = [
+    ["0.25", "0.5", 0, "test"],
+    ["0.25", "0.5", 0.2499, "test"],
+    ["0.25", "0.5", 0.25, "dev"],
+    ["0.25", "0.5", 0.7499, "dev"],
+    ["0.25", "0.5", 0.75, "train"],
+    ["0.25", "0.5", 0.9999, "train"],
+    // No dev share: the draws are those of the test share alone.
+    ["0.25", "0", 0.2499, "test"],
+    ["0.25", "0", 0.25, "train"],
+    ["0", "0", 0, "train"],
+    // The two may add up to exactly 1.
+    ["0.7", "0.3", 0.9999, "dev"],
+    ["0", "1", 0, "dev"],
+  ];
+  const speakers = [];
+  for (const [index, [testShare, devShare, value, expected]] of cases.entries()) {
+    Object.assign(env, { TEST_SHARE: testShare, DEV_SHARE: devShare });
+    draw = value;
+    const cookie = await signIn(`draw-${index}@example.invalid`);
+    const before = random.mock.callCount();
+    assert.equal((await submit("/signup", profile, cookie)).status, 303);
+    assert.equal(random.mock.callCount(), before + 1);
+    speakers.push({ cookie, expected });
+  }
+  const splits = async () =>
+    (await env.DATASET.prepare("SELECT split FROM speakers ORDER BY code").all()).results.map(
+      ({ split }) => split,
+    );
+  const expected = speakers.map((speaker) => speaker.expected);
+  assert.deepEqual(await splits(), expected);
+
+  for (const [testShare, devShare] of [["1", "0"], ["0", "1"], ["0", "0"]]) {
+    Object.assign(env, { TEST_SHARE: testShare, DEV_SHARE: devShare });
+    draw = 0;
+    for (const { cookie } of speakers)
+      assert.equal((await submit("/signup", profile, cookie)).status, 303);
+    assert.deepEqual(await splits(), expected);
+  }
 });
