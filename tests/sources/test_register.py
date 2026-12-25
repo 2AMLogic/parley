@@ -27,6 +27,14 @@ QUOTES = {
     "seamlessm4t": ("CC-BY-NC-4.0", "CC-BY-NC 4.0"),
 }
 
+# Proposed by issue #149 and not yet ruled on.
+PROPOSALS = {
+    "ami-manual-transcripts": ("CC-BY-4.0", "Creative Commons Attribution 4.0"),
+    "taskmaster-1": ("CC-BY-4.0", "Attribution 4.0 License"),
+    "massive": ("CC-BY-4.0", "SLURP text is licensed under CC BY 4.0"),
+    "common-voice-sentence-collector": ("CC0-1.0", "released under a CC0"),
+}
+
 ID_RULE = "the source id must be lower-case letters and digits separated by single hyphens"
 DATE_RULE = "'licence_read_on' must be a date written as 2026-12-22"
 NEEDS_RULING = "an accepted source needs 'accepted_by' naming the operator ruling that accepted it"
@@ -243,12 +251,23 @@ class TestCommittedRegister:
     def test_the_sources_already_ruled_on_are_seeded_with_their_quote_and_date(self):
         sources = load_register(COMMITTED).sources
 
-        assert set(sources) == set(QUOTES)
+        assert set(sources) == set(QUOTES) | set(PROPOSALS)
         for source_id, (licence, quote) in QUOTES.items():
             source = sources[source_id]
             assert source.licence == licence, source_id
             assert quote in source.licence_statement, source_id
             assert source.licence_read_on == "2026-12-22", source_id
+            assert source.licence_url.startswith("https://"), source_id
+
+    def test_the_proposed_sources_are_pending_with_their_quote_and_date(self):
+        sources = load_register(COMMITTED).sources
+
+        for source_id, (licence, quote) in PROPOSALS.items():
+            source = sources[source_id]
+            assert source.status == "pending", source_id
+            assert source.licence == licence, source_id
+            assert quote in source.licence_statement, source_id
+            assert source.licence_read_on == "2026-12-25", source_id
             assert source.licence_url.startswith("https://"), source_id
 
     def test_the_accepted_and_rejected_seeds_are_the_ones_ruled_on(self):
@@ -270,7 +289,7 @@ class TestCommittedRegister:
             "nllb",
             "seamlessm4t",
         }
-        assert not any(s.status == "pending" for s in sources.values())
+        assert {s.id for s in sources.values() if s.status == "pending"} == set(PROPOSALS)
 
     def test_the_starting_weights_are_models_with_operator_rulings(self):
         sources = load_register(COMMITTED).sources
@@ -293,7 +312,11 @@ class TestCommittedRegister:
     def test_the_citations_the_sources_ask_for_are_recorded_once(self):
         sources = load_register(COMMITTED).sources
 
-        assert {s.id: s.citation for s in sources.values() if s.citation is not None} == {
+        assert {
+            s.id: s.citation
+            for s in sources.values()
+            if s.citation is not None and s.id not in PROPOSALS
+        } == {
             "un-parallel-corpus": (
                 "Ziemski, Junczys-Dowmunt and Pouliquen (2016), "
                 "The United Nations Parallel Corpus, LREC'16."

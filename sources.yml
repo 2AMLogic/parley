@@ -197,3 +197,94 @@ sources:
     rejected_reason: >-
       An outside model: its output may never enter Parley's data (CLAUDE.md rule 3). Its licence is
       also non-commercial, which rule 2 does not allow.
+
+  ami-manual-transcripts:
+    name: AMI Meeting Corpus, manual transcripts
+    kind: dataset
+    version: "manual annotations v1.6.2"
+    url: https://groups.inf.ed.ac.uk/ami/corpus/
+    licence: CC-BY-4.0
+    licence_statement: >-
+      The AMI corpus and its annotations are released under the Creative Commons Attribution 4.0 license
+      agreement (also called CC BY 4.0).
+    licence_url: https://groups.inf.ed.ac.uk/ami/corpus/license.shtml
+    licence_read_on: 2026-12-25
+    status: pending
+    notes: >-
+      Proposed as monolingual English text for back-translation. Only the words of the manual transcripts
+      would be used, not the separate automatic annotations. Size: 978,214 words (punctuation not counted)
+      from 171 meetings, counted in ami_public_manual_1.6.2.zip. Derived from the AMI consortium's own
+      meeting recordings, transcribed by people in two or three passes. Most speakers are not native
+      English speakers, spelling is British, and some meetings act out a design scenario. Credit the AMI
+      project.
+
+  taskmaster-1:
+    name: Taskmaster-1
+    kind: dataset
+    version: "TM-1-2019, repository commit d92cb6af3005f1dc09c39e75e7daf4a04905e00b"
+    url: https://github.com/google-research-datasets/Taskmaster/tree/master/TM-1-2019
+    licence: CC-BY-4.0
+    licence_statement: >-
+      This is the work of Bill Byrne, Karthik Krishnamoorthi, Chinnadhurai Sankar, Arvind Neelakantan,
+      Amit Dubey, Kyu-Young Kim and Andy Cedilnik from Google LLC, made available under the Creative Commons
+      Attribution 4.0 License.
+    licence_url: https://github.com/google-research-datasets/Taskmaster/blob/master/TM-1-2019/README.md
+    licence_read_on: 2026-12-25
+    status: pending
+    citation: >-
+      Byrne et al. (2019), Taskmaster-1: Toward a Realistic and Diverse Dialog Dataset, EMNLP-IJCNLP 2019.
+    notes: >-
+      Proposed as monolingual English text for back-translation. Size, in words split on spaces: 1,446,082
+      in 7,708 written dialogs (self-dialogs.json) and 1,008,146 in 5,507 spoken dialogs (woz-dialogs.json).
+      Collected for the corpus itself: crowd workers wrote the self-dialogs; in the spoken ones, call-centre
+      operators typed the assistant turns and a second set of workers transcribed the users' speech.
+      Task-oriented role-play (ordering, booking), not open conversation. The source mentions no model that
+      produced or corrected the text.
+
+  massive:
+    name: MASSIVE (en-US and es-ES text)
+    kind: dataset
+    version: "1.0"
+    url: https://github.com/alexa/massive
+    licence: CC-BY-4.0
+    licence_statement: >-
+      The MASSIVE dataset is licensed under CC BY 4.0, Copyright Amazon.com Inc. or its affiliates. [...]
+      The MASSIVE dataset was made by localizing and translating English text data from SLURP into 50
+      languages. SLURP text is licensed under CC BY 4.0
+    licence_url: https://github.com/alexa/massive/blob/main/NOTICE.md
+    licence_read_on: 2026-12-25
+    status: pending
+    citation: >-
+      FitzGerald et al. (2022), MASSIVE: A 1M-Example Multilingual Natural Language Understanding Dataset
+      with 51 Typologically-Diverse Languages; Bastianelli et al. (2020), SLURP: A Spoken Language
+      Understanding Resource Package, EMNLP 2020.
+    notes: >-
+      Proposed as monolingual English and Spanish text for back-translation. Size, in words split on spaces:
+      en-US 113,981 and es-ES 118,783, in 16,521 utterances each. Short commands to a voice assistant.
+      Chain: SLURP's English text (CC BY 4.0; its audio is CC BY-NC 4.0 and is not proposed) was written by
+      crowd workers, and its authors say it was released before as the NLU Evaluation Data benchmark (CC BY
+      4.0). es-ES was translated from it by crowd workers. Risk for rule 3: the MASSIVE paper says workers
+      whose tasks were "primarily machine translated" were removed and their work redone, which does not
+      rule out some machine translation by the workers who stayed. en-US does not carry this risk.
+
+  common-voice-sentence-collector:
+    name: Common Voice sentence text, Sentence Collector files (en and es)
+    kind: dataset
+    version: "repository commit 913cb7a6eedc177d07eeef9b3ea3191072d5baaf"
+    url: https://github.com/common-voice/common-voice/tree/main/server/data
+    licence: CC0-1.0
+    licence_statement: >-
+      The majority of our sentence text in /server/data comes directly from user submissions in our Sentence
+      Collector or they are scraped from Wikipedia using our extractor tool, and are released under a CC0
+      public domain Creative Commons license
+    licence_url: https://github.com/common-voice/common-voice#licensing-and-content-source
+    licence_read_on: 2026-12-25
+    status: pending
+    notes: >-
+      Proposed as monolingual English and Spanish text for back-translation. Only the two files
+      server/data/en/sentence-collector.txt and server/data/es/sentence-collector.txt; no other file there,
+      such as the wiki.*.txt
+      files, which come from Wikipedia (CC BY-SA 4.0). Size, in words split on spaces: en 501,279 in 61,514
+      sentences; es 88,571 in 13,026 sentences. Chain: the Sentence Collector asks contributors for public
+      domain sentences, from public domain books or self-written. The files record no origin per sentence,
+      so this rests on the contributors' word, and many sentences read as book prose rather than speech.
