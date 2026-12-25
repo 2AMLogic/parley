@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #154**: fix: pin the session clock of the release assembly fixture
+- **Issue #153** (closed): Dataset release build is red on main: assemble fixture's clock_zero is wall-clock, pinned against DAY = 2026-12-23
 - **PR #151**: fix: back-translate with a model that translates out of the text's language
 - **PR #142**: feat: assemble release originals from the site export
 - **PR #132**: docs: give the right reason for writing the second-pass rate as text
