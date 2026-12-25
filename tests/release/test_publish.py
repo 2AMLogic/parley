@@ -6,8 +6,10 @@ import os
 import socket
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -29,6 +31,7 @@ from tests.screening.support import write_json
 
 NAME, VERSION = "parley-validation-fixture", "0.0.0"
 TAG = f"dataset-v{VERSION}"
+PENDING = f"parley-pending/{TAG}"
 REPO_ID = f"2AMLogic/{NAME}"
 URL = f"https://huggingface.co/datasets/{REPO_ID}"
 
@@ -71,7 +74,8 @@ class FakeHost:
         return f"https://huggingface.co/{'datasets/' if kind == 'dataset' else ''}{repo_id}"
 
     def upload(self, repo_id, kind, folder, message):
-        self.uploads.append((repo_id, kind, Path(folder), message))
+        contents = {name: (folder / name).read_bytes() for name in files(folder)}
+        self.uploads.append((repo_id, kind, contents, message))
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +102,7 @@ def record_of(release):
     return release.with_name(release.name + record.PASSED)
 
 
-def rewrite(release, **changes):
+def rewrite(release, /, **changes):
     path = record_of(release)
     write_json(path, json.loads(path.read_text(encoding="utf-8")) | changes)
     return path
@@ -115,6 +119,26 @@ def remote_tags(origin):
 
 def said(problem):
     return problem.step, problem.message
+
+
+def competing_build(tmp_path, repo, origin, difference):
+    """A second checkout with the same version and one different part of its identity."""
+    other = tmp_path / "other-repository"
+    git("clone", "-q", str(repo), str(other))
+    git("remote", "set-url", "origin", str(origin), root=other)
+    if difference == "commit":
+        git("commit", "-q", "--allow-empty", "-m", "another commit", root=other)
+    args, other_excluded = arguments(tmp_path / "other-data", register=other)
+    if difference == "digest":
+        args += ["--source", "librispeech"]
+    assert run(*args) == 0
+    other_release = tmp_path / "other-data" / "release"
+    org = "another-org" if difference == "destination" else publish.ORG
+    problems, other_plan = publish.check(
+        other_release, excluded=other_excluded, root=other, org=org
+    )
+    assert not problems
+    return other, other_plan
 
 
 class TestPassRecord:
@@ -142,6 +166,45 @@ class TestPassRecord:
             "files": digests,
         }
         assert all(len(sha) == 64 for sha in digests.values())
+
+    def test_a_preexisting_pass_record_is_preserved(self, tmp_path):
+        args, _ = arguments(tmp_path)
+        out = tmp_path / "release"
+        path = record_of(out)
+        path.write_bytes(b"existing record")
+
+        assert run(*args) == 1
+
+        assert path.read_bytes() == b"existing record"
+        assert not out.exists()
+
+    def test_competing_builds_keep_the_winners_release_and_record(self, tmp_path, monkeypatch):
+        out = tmp_path / "release"
+        builds = []
+        commits = []
+        for index in range(2):
+            directory = tmp_path / str(index)
+            repo = repository(directory / "repository", f"build {index}")
+            args, _ = arguments(directory, register=repo)
+            args[args.index("--out") + 1] = out
+            builds.append(args)
+            commits.append(git("rev-parse", "HEAD", root=repo))
+
+        ready = Barrier(2)
+        write = record.write
+
+        def race(passed, path):
+            write(passed, path)
+            ready.wait(timeout=10)
+
+        monkeypatch.setattr(record, "write", race)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda args: run(*args), builds))
+
+        assert sorted(results) == [0, 1]
+        written = json.loads(record_of(out).read_bytes())
+        assert written == record.passed(out, commits[results.index(0)])
+        assert leftovers(tmp_path) == []
 
     def test_a_build_built_outside_a_repository_records_no_commit(self, tmp_path):
         args, _ = arguments(tmp_path, register=register_root(tmp_path / "repository"))
@@ -277,6 +340,19 @@ class TestRefused:
             ("record", "the pass record is damaged: it names no release by name and version")
         ]
 
+    @pytest.mark.parametrize("changes", [{"name": "another-dataset"}, {"version": "2.0.0"}])
+    def test_the_sidecar_cannot_redirect_the_verified_manifest(self, tmp_path, host, changes):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+        about = json.loads(record_of(release).read_bytes())["release"]
+        rewrite(release, release=about | changes)
+
+        problems, plan = publish.check(release, excluded=excluded, root=repo)
+
+        assert plan is None and "manifest.json" in problems[0].message
+        assert run(*publish_args(release, excluded, repo, "--yes")) == 1
+        assert not host.uploads and not remote_tags(origin)
+
     def test_a_record_naming_no_commit_is_refused(self, tmp_path):
         repo, release, excluded = built(tmp_path)
         rewrite(release, commit=None)
@@ -290,6 +366,14 @@ class TestRefused:
                 "repository, so there is nothing to tag",
             )
         ]
+
+    def test_the_build_commit_cannot_be_a_moving_ref(self, tmp_path):
+        repo, release, excluded = built(tmp_path)
+        rewrite(release, commit="HEAD")
+
+        problems, plan = publish.check(release, excluded=excluded, root=repo)
+
+        assert plan is None and "full object ID" in problems[0].message
 
     def test_a_record_whose_digest_does_not_match_its_files_is_refused(self, tmp_path):
         repo, release, excluded = built(tmp_path)
@@ -344,6 +428,20 @@ class TestRefused:
 
 
 class TestTag:
+    def test_a_schema_version_that_cannot_be_a_git_tag_is_refused(self, tmp_path, host):
+        repo = repository(tmp_path / "repository")
+        origin = remote(repo)
+        args, excluded = arguments(tmp_path, register=repo)
+        manifest = args[1] / "manifest.json"
+        write_json(manifest, json.loads(manifest.read_bytes()) | {"version": "1.0.0-rc.lock"})
+        assert run(*args) == 0
+
+        problems, plan = publish.check(tmp_path / "release", excluded=excluded, root=repo)
+
+        assert plan is None and "invalid Git tag" in problems[0].message
+        assert run(*publish_args(tmp_path / "release", excluded, repo, "--yes")) == 1
+        assert not host.uploads and not remote_tags(origin)
+
     def test_a_tag_already_in_the_repository_is_never_reused(self, tmp_path):
         repo, release, excluded = built(tmp_path)
         git("tag", TAG, root=repo)
@@ -425,6 +523,7 @@ class TestDryRun:
         assert lines(capsys) == [
             f"would upload {len(digests)} files ({total:,} bytes) from {release} to {URL}",
             *shown,
+            f"would reserve refs/tags/{PENDING} on origin before uploading",
             f"would tag commit {commit} as {TAG} and push it to origin",
             "DRY RUN: nothing is uploaded or tagged; run again with --yes to publish",
         ]
@@ -477,7 +576,8 @@ class TestPublish:
 
         assert run(*publish_args(release, excluded, repo, "--yes")) == 0
 
-        assert [(r, k, f) for r, k, f, _ in host.uploads] == [(REPO_ID, "dataset", release)]
+        expected = {name: (release / name).read_bytes() for name in files(release)}
+        assert [entry[:3] for entry in host.uploads] == [(REPO_ID, "dataset", expected)]
         assert lines(capsys)[-1] == f"OK: published at {URL}; tagged {TAG}"
         assert tags(repo) == [TAG]
         assert git("rev-list", "-n", "1", TAG, root=repo) == commit
@@ -495,14 +595,51 @@ class TestPublish:
             ]
         )
 
-    def test_the_tag_is_made_only_once_the_host_has_the_files(self, tmp_path, host):
+    def test_original_files_changed_during_upload_do_not_reach_the_host(self, tmp_path, host):
         repo, release, excluded = built(tmp_path)
         remote(repo)
+        expected = {name: (release / name).read_bytes() for name in files(release)}
+        upload = host.upload
+        snapshots = []
+
+        def during_upload(repo_id, kind, folder, message):
+            snapshots.append(folder)
+            alter(release)
+            add(release)
+            remove(release)
+            upload(repo_id, kind, folder, message)
+
+        host.upload = during_upload
+        assert run(*publish_args(release, excluded, repo, "--yes")) == 0
+
+        assert host.uploads[0][2] == expected
+        assert not snapshots[0].exists()
+
+    @pytest.mark.parametrize("change", ["content", "link", "withdrawal"])
+    def test_snapshot_and_withdrawals_are_verified_against_the_plan(self, tmp_path, host, change):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+        problems, plan = publish.check(release, excluded=excluded, root=repo)
+        assert not problems
+        if change == "withdrawal":
+            excluded.write_text("S0001\n", encoding="utf-8")
+        elif change == "link":
+            link(release)
+        else:
+            alter(release)
+
+        assert publish.publish(plan, root=repo, host=host)
+
+        assert not host.uploads and not remote_tags(origin)
+
+    def test_the_tag_is_made_only_once_the_host_has_the_files(self, tmp_path, host):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
         seen = []
         upload = host.upload
 
         def watching(repo_id, kind, folder, message):
-            seen.append(tags(repo))
+            seen.append((tags(repo), remote_tags(origin)))
             upload(repo_id, kind, folder, message)
 
         host.upload = watching
@@ -510,10 +647,10 @@ class TestPublish:
 
         assert publish.publish(plan, root=repo, host=host, remote="origin") == []
 
-        assert seen == [[]]
+        assert seen == [([], [PENDING, PENDING + "^{}"])]
         assert tags(repo) == [TAG]
 
-    def test_a_failed_upload_leaves_no_tag(self, tmp_path, capsys, host):
+    def test_a_failed_upload_leaves_only_the_remote_reservation(self, tmp_path, capsys, host):
         repo, release, excluded = built(tmp_path)
         origin = remote(repo)
 
@@ -529,13 +666,17 @@ class TestPublish:
             f"host: {URL}: the upload failed: the host said no",
             "1 problem found",
         ]
-        assert tags(repo) == [] and remote_tags(origin) == []
+        assert tags(repo) == [] and remote_tags(origin) == [PENDING, PENDING + "^{}"]
 
-    def test_a_tag_that_cannot_be_pushed_is_reported_and_removed(self, tmp_path, capsys, host):
+    def test_an_interruption_between_local_tag_and_push_can_resume(self, tmp_path, capsys, host):
         repo, release, excluded = built(tmp_path)
         origin = remote(repo)
         hook = origin / "hooks" / "pre-receive"
-        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.write_text(
+            f"#!/bin/sh\nwhile read old new ref; do\n"
+            f'  [ "$ref" != "refs/tags/{TAG}" ] || exit 1\ndone\n',
+            encoding="utf-8",
+        )
         hook.chmod(0o755)
 
         assert run(*publish_args(release, excluded, repo, "--yes")) == 1
@@ -544,10 +685,125 @@ class TestPublish:
         assert len(host.uploads) == 1
         said = captured.err.splitlines()
         assert len(said) == 2 and said[1] == "1 problem found"
-        assert said[0].startswith(f"tag: {TAG}: uploaded to {URL}, but pushing the tag to origin")
         assert "pre-receive hook declined" in said[0]
-        assert said[0].endswith("run the command again with --yes to tag it")
-        assert tags(repo) == []
+        assert "retry with the same release" in said[0]
+        assert tags(repo) == [TAG] and remote_tags(origin) == [PENDING, PENDING + "^{}"]
+
+        hook.unlink()
+        assert run(*publish_args(release, excluded, repo, "--yes")) == 0
+        assert remote_tags(origin) == [TAG, TAG + "^{}"]
+
+    @pytest.mark.parametrize("difference", ["digest", "commit", "destination"])
+    def test_a_competing_publisher_cannot_take_the_version(self, tmp_path, host, difference):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+        other, other_plan = competing_build(tmp_path, repo, origin, difference)
+        # Interleave the second publisher after the first claimed the version, before it tagged.
+        competitor = FakeHost("t")
+        refused = []
+        upload = host.upload
+
+        def competing(repo_id, kind, folder, message):
+            refused.extend(publish.publish(other_plan, root=other, host=competitor))
+            upload(repo_id, kind, folder, message)
+
+        host.upload = competing
+        assert run(*publish_args(release, excluded, repo, "--yes")) == 0
+
+        assert len(refused) == 1 and "reserved" in refused[0].message
+        assert not competitor.uploads and len(host.uploads) == 1
+        assert remote_tags(origin) == [TAG, TAG + "^{}"]
+
+    def test_two_builds_that_observed_a_free_version_cannot_both_upload(
+        self, tmp_path, monkeypatch
+    ):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+        problems, plan = publish.check(release, excluded=excluded, root=repo)
+        assert not problems
+        other, contender = competing_build(tmp_path, repo, origin, "digest")
+        hosts = [FakeHost("t"), FakeHost("t")]
+        ready = Barrier(2)
+        invoke_git = publish._git
+
+        def simultaneous_read(root, *args, **kwargs):
+            result = invoke_git(root, *args, **kwargs)
+            if args[0] == "ls-remote" and plan.reservation_ref in args:
+                assert not result
+                ready.wait(timeout=10)
+            return result
+
+        monkeypatch.setattr(publish, "_git", simultaneous_read)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(publish.publish, build, root=root, host=host)
+                for build, root, host in zip([plan, contender], [repo, other], hosts, strict=True)
+            ]
+            results = [future.result() for future in futures]
+
+        assert sorted(len(host.uploads) for host in hosts) == [0, 1]
+        winner = results.index([])
+        assert results[1 - winner]
+        message = hosts[winner].uploads[0][3]
+        assert message in git("tag", "-l", "--format=%(contents)", TAG, root=origin)
+        assert remote_tags(origin) == [TAG, TAG + "^{}"]
+
+    def test_a_tag_completed_after_the_listing_still_stops_an_upload(self, tmp_path, monkeypatch):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+        other, winner = competing_build(tmp_path, repo, origin, "digest")
+        loser_host, winner_host = FakeHost("t"), FakeHost("t")
+        problems, plan = publish.check(release, excluded=excluded, root=repo)
+        assert not problems
+        invoke_git = publish._git
+
+        def finish_other_publish(root, *args, **kwargs):
+            result = invoke_git(root, *args, **kwargs)
+            if root == repo and args[0] == "ls-remote" and plan.reservation_ref in args:
+                assert not result
+                assert publish.publish(winner, root=other, host=winner_host) == []
+            return result
+
+        monkeypatch.setattr(publish, "_git", finish_other_publish)
+        assert publish.publish(plan, root=repo, host=loser_host)
+
+        assert not loser_host.uploads and len(winner_host.uploads) == 1
+        assert remote_tags(origin) == [TAG, TAG + "^{}"]
+
+    def test_the_reservation_uses_the_remotes_push_destination(self, tmp_path, host):
+        repo, release, excluded = built(tmp_path)
+        fetch = remote(repo)
+        push = remote(repo, "write-target")
+        git("remote", "set-url", "--push", "origin", str(push), root=repo)
+        git("tag", TAG, root=repo)
+        git("push", "-q", "origin", f"refs/tags/{TAG}", root=repo)
+        git("tag", "-d", TAG, root=repo)
+
+        assert run(*publish_args(release, excluded, repo, "--yes")) == 1
+        assert not host.uploads and remote_tags(fetch) == [] and remote_tags(push) == [TAG]
+
+    def test_a_reservation_can_be_resumed_in_a_fresh_checkout(self, tmp_path, host):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+
+        def interrupt(*args):
+            raise KeyboardInterrupt
+
+        host.upload = interrupt
+        with pytest.raises(KeyboardInterrupt):
+            run(*publish_args(release, excluded, repo, "--yes"))
+
+        other = tmp_path / "retry"
+        git("clone", "--no-tags", "-q", str(repo), str(other))
+        git("remote", "set-url", "origin", str(origin), root=other)
+        problems, plan = publish.check(release, excluded=excluded, root=other)
+        assert not problems
+        retry = FakeHost("t")
+        assert publish.publish(plan, root=other, host=retry) == []
+
+        assert len(retry.uploads) == 1 and remote_tags(origin) == [TAG, TAG + "^{}"]
+        assert publish.publish(plan, root=other, host=retry)
+        assert len(retry.uploads) == 1
 
     def test_without_a_write_token_nothing_is_uploaded(self, tmp_path, capsys, monkeypatch):
         repo, release, excluded = built(tmp_path)
@@ -593,7 +849,8 @@ class TestHuggingFace:
             self.token = None
             self.remote = set()
 
-        def __call__(self, token):
+        def __call__(self, token, endpoint):
+            self.endpoint = endpoint
             self.token = token
             return self
 
@@ -633,6 +890,7 @@ class TestHuggingFace:
         )
         host.upload(REPO_ID, "dataset", tmp_path, "a message")
 
+        assert api.endpoint == host.site
         assert api.token == "hf_test"
         assert api.calls == [
             ("create_repo", REPO_ID, {"repo_type": "dataset", "private": False, "exist_ok": True}),
@@ -674,17 +932,21 @@ class TestHuggingFace:
         hub = pytest.importorskip("huggingface_hub")
         real = {name: getattr(hub.HfApi, name) for name in ("create_repo", "upload_folder")}
         asked = []
+        monkeypatch.setattr(hub.constants, "ENDPOINT", "https://mirror.invalid")
         for name in real:
             monkeypatch.setattr(
                 hub.HfApi,
                 name,
-                lambda *args, _name=name, **options: asked.append((_name, args[1:], options)),
+                lambda api, *args, _name=name, **options: asked.append(
+                    (_name, api.endpoint, args, options)
+                ),
             )
 
         publish.HuggingFace("hf_test").upload(REPO_ID, "dataset", tmp_path, "a message")
 
-        assert [name for name, _, _ in asked] == ["create_repo", "upload_folder"]
-        for name, args, options in asked:
+        assert [name for name, *_ in asked] == ["create_repo", "upload_folder"]
+        for name, endpoint, args, options in asked:
+            assert URL == f"{endpoint}/datasets/{REPO_ID}"
             inspect.signature(real[name]).bind(None, *args, **options)
 
     def test_the_host_is_built_and_named_without_the_package(self, tmp_path, monkeypatch):

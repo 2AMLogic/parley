@@ -148,6 +148,10 @@ def record_problems(record: dict[str, Any]) -> list[str]:
             "the pass record names no commit: the release was built outside a git repository, so "
             "there is nothing to tag"
         )
+    elif not isinstance(record["commit"], str) or not re.fullmatch(
+        r"(?:[a-f0-9]{40}|[a-f0-9]{64})", record["commit"]
+    ):
+        problems.append("the pass record must name the build commit by its full object ID")
     files = record.get("files")
     if not isinstance(files, dict) or not all(
         isinstance(path, str) and isinstance(digest, str) for path, digest in files.items()

@@ -46,14 +46,12 @@ def front_matter(dataset: dict[str, str] | None, sources: Sequence[str]) -> str:
     came from, or ``None`` when no Parley release was used; ``sources`` the ids in ``sources.yml``
     of what it was trained on. A card that starts with this passes ``card_problems``.
     """
-    lines = [FRONT, f"license: {LICENCE}"]
-    if dataset is None:
-        lines.append(f"{DATASET}: {NONE}")
-    else:
-        lines += [f"{DATASET}:", f"  name: {dataset['name']}", f"  version: {dataset['version']}"]
-    lines.append(f"{SOURCES}:" if sources else f"{SOURCES}: []")
-    lines += [f"  - {source}" for source in sources]
-    return "\n".join([*lines, FRONT]) + "\n"
+    fields = {
+        "license": LICENCE,
+        DATASET: dataset if dataset is not None else NONE,
+        SOURCES: list(sources),
+    }
+    return f"{FRONT}\n{yaml.safe_dump(fields, sort_keys=False)}{FRONT}\n"
 
 
 def card_problems(card: str) -> list[str]:

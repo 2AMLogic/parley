@@ -97,7 +97,8 @@ passes. A build that fails removes its staging directory, so nothing publishable
 built earlier, at another path, is never touched. The problems of the `schema` gate name the staging directory,
 because that is where each file was when it was checked; read the path after that.
 
-To rebuild, give a new `--out` or remove the old release first.
+Choose a fresh name for each build. Both the output directory and its sibling pass record must be available.
+Concurrent builds targeting the same name can install only one release and its matching record.
 
 ## The pass record
 
@@ -126,8 +127,10 @@ Publishing is deliberate, in three ways. The command is a dry run unless `--yes`
 that is not exactly the one the build kept. And the withdrawal list is read again as it is now, because a release
 that has not changed can still hold a speaker who withdrew since it was built.
 
-From the root of the repository, at the commit the release was built from, with the `publish` group installed
-(`python -m pip install --group publish .`; the dry run needs neither the group nor a token):
+Install the package from the repository root with `python -m pip install --group publish .`. This includes the
+screening dependencies used by the release CLI. A dry run also works with just the `screening` group installed.
+
+Pass the repository containing the build commit as `--root`.
 
 ```sh
 python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--org ORGANIZATION] [--remote REMOTE] [--yes]
@@ -139,7 +142,7 @@ python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--or
 | `--excluded` | The withdrawal list as it is now. Required: when it is missing, cannot be read, or holds a line that is not a speaker code, nothing is published. |
 | `--root` | The repository to tag, which must hold the commit the release was built from. The current directory by default. |
 | `--org` | The organization on the host that holds the release. `2AMLogic` by default: the operator named it for the translation models on #77, and is to confirm it holds datasets too before the first publish. |
-| `--remote` | The git remote the tag is pushed to. `origin` by default. |
+| `--remote` | The Git repository where publishers coordinate version reservations and release tags. Defaults to `origin`. Use the same remote for every publisher of the series. A named remote must have one push destination. |
 | `--yes` | Upload and tag. Without it the command only shows what it would do. |
 
 The write token is read from the `HF_TOKEN` environment variable and is never printed. Without it nothing is
@@ -151,6 +154,7 @@ What the dry run shows, here for the example built under "Trying it locally", an
 would upload 9 files (674,068 bytes) from data/release-tryout/release to https://huggingface.co/datasets/2AMLogic/parley-validation-fixture
   ATTRIBUTION.md  332 bytes  sha256 2d0f758c0134264c2a652525baaece9084bf70442c193123779e2cdee70e688f
   ...
+would reserve refs/tags/parley-pending/dataset-v0.0.0 on origin before uploading
 would tag commit 7beef8adf96a8d4d46144ed5f0e30f8fec7e560f as dataset-v0.0.0 and push it to origin
 DRY RUN: nothing is uploaded or tagged; run again with --yes to publish
 ```
@@ -158,17 +162,26 @@ DRY RUN: nothing is uploaded or tagged; run again with --yes to publish
 It opens no network connection and needs no token. It cannot see whether the tag is already taken on the
 remote: only a publish asks that, before anything is uploaded.
 
-With `--yes`, in this order:
+With `--yes`, the publisher performs these steps.
 
-1. **The release is checked**, as the dry run checks it: the pass record, every file against it, the withdrawal list, and that the tag is free in the repository.
-2. **The token and the remote are checked.** Nothing is uploaded without a write token, and a tag is never reused, on the remote or locally: a version is published once.
-3. **The release is uploaded** as a public dataset repository, `<org>/<name>`, on the Hugging Face Hub. Every file in the release goes up, and every file already there that the release does not hold is removed, so the latest revision holds the release alone. The one exception is the `.gitattributes` file the Hub keeps for itself. A file added to that repository by hand is removed too. See [What a later release does not take back](#what-a-later-release-does-not-take-back).
-4. **The commit is tagged** `dataset-v<version>` with the release's digest and where it was uploaded, and the tag is pushed to the remote.
+1. The publisher copies the release to a private temporary directory. It checks the copy's files against the build
+   record, checks the current withdrawal list, and verifies that the manifest agrees with the recorded name and
+   version. Allow temporary disk space for a full copy. The manifest identifies the Hub dataset and version tag.
+2. Before the upload, the publisher validates the full Git tag name and reserves the version on the Git remote
+   under `refs/tags/parley-pending/dataset-v<version>`. This ref holds the intended annotated tag object, including
+   its build commit, destination URL and release digest. A competing build for the same version stops here.
+3. It uploads the verified copy to the public dataset `https://huggingface.co/datasets/<org>/<name>`. The
+   publisher uses that endpoint explicitly, including when `HF_ENDPOINT` is set. The upload removes files
+   absent from the release, including files added to the repository by hand. The Hub retains its own
+   `.gitattributes`. See [What a later release does not take back](#what-a-later-release-does-not-take-back).
+4. After the upload, Git creates the local annotated release tag. One atomic push installs `dataset-v<version>`
+   on the remote and removes the pending ref. The Git remote must support atomic pushes and allow both tag
+   operations.
 
-The upload goes first on purpose. A run that stops after it is run again with `--yes`: the host takes the same
-files once more, and the tag is made then. A tag made first would name a release that is not on the host. If the
-tag cannot be pushed, the local tag is removed again and the problem says the release is on the host but not
-tagged. Tests and CI never publish.
+After an interruption, rerun the command with the same release, organization and Git remote. The publisher
+recognizes a matching reservation and local tag, checks withdrawals again and can repeat the upload. A
+different digest, destination or build commit cannot take over the reservation. An existing release tag on the remote
+stops another upload. The pending ref alone records a reservation and can exist after a failed upload.
 
 A dataset tag is `dataset-v<version>`, with the version the release manifest names. A model release is tagged
 `model-<name>-v<version>` by the same rule (`release.versioning.tag_for`), so the two never collide.
@@ -239,9 +252,9 @@ python -m release build data/release-tryout/originals --state data/release-tryou
 To watch a gate refuse, withdraw a speaker and build again into a fresh directory:
 
 ```sh
-echo S0001 > data/release-tryout/withdrawn.txt
+echo S0001 > data/release-tryout/test-withdrawn.txt
 python -m release build data/release-tryout/originals --state data/release-tryout/state \
-    --fills data/release-tryout/fills --excluded data/release-tryout/withdrawn.txt \
+    --fills data/release-tryout/fills --excluded data/release-tryout/test-withdrawn.txt \
     --out data/release-tryout/second
 ```
 
@@ -261,8 +274,7 @@ anything: the example is a validation fixture, not a release.
 `tests/release/` builds the example session end to end, checks that the build opens no network socket, and fails
 each gate on a fixture of its own. It also publishes the built example into a host that records instead of
 uploading and a throwaway git repository with a local remote: the pass record, every way a release can differ from
-the one the build kept, the dry run, the upload-then-tag order, a tag that is never reused, and the model card
-rule:
+the one the build kept, the dry run, competing reservations, recovery after interruption, and the model card rule:
 
 ```sh
 python -m pytest tests/release

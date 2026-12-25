@@ -151,12 +151,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install --upgrade pip
-      - name: Install the package with the screening and publish groups, as a consumer does
-        run: python -m pip install --group screening --group publish . "pytest>=8,<9"
+      - name: Install the documented publish group in an empty environment
+        run: |
+          python -m venv "$RUNNER_TEMP/publish"
+          "$RUNNER_TEMP/publish/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/publish/bin/python" -m pip install --group publish .
+          echo "$RUNNER_TEMP/publish/bin" >> "$GITHUB_PATH"
       - name: Run the installed release command from outside the checkout
         working-directory: ${{ runner.temp }}
-        run: python -m release --help
+        run: python -m release publish --help
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
@@ -166,4 +169,6 @@ jobs:
       - name: >
           Assemble from local site data, build the example session, fail each gate, and run the
           publish step against a host and a repository that only record
-        run: python -m pytest tests/release
+        run: |
+          python -m pip install "pytest>=8,<9"
+          python -m pytest tests/release

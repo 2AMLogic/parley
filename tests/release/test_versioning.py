@@ -32,8 +32,8 @@ def test_the_front_matter_of_a_model_trained_on_a_release_names_it_exactly():
         "  name: parley\n"
         "  version: 0.1.0\n"
         "parley-sources:\n"
-        "  - un-parallel-corpus\n"
-        "  - europarl\n"
+        "- un-parallel-corpus\n"
+        "- europarl\n"
         "---\n"
     )
     assert versioning.card_problems(text + "\n# Model card: example\n") == []
@@ -47,8 +47,8 @@ def test_the_front_matter_of_a_model_trained_on_no_release_says_so_and_lists_its
         "license: cc-by-4.0\n"
         "parley-dataset: none\n"
         "parley-sources:\n"
-        "  - librispeech\n"
-        "  - voxpopuli\n"
+        "- librispeech\n"
+        "- voxpopuli\n"
         "---\n"
     )
     assert versioning.card_problems(text) == []

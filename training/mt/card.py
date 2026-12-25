@@ -86,16 +86,12 @@ def _evaluation_lines(metrics: dict[str, Any] | None) -> list[str]:
     return lines
 
 
-def _limit_lines(run: dict[str, Any], config: Config) -> list[str]:
+def _limit_lines(config: Config) -> list[str]:
     limits = [*config.known_limits, "Decoding is greedy, with no beam search."]
-    if config.evaluation["test_set"] in ("heldout", "un-test"):
-        limits.append(
-            "The test set is formal text like the training corpora; conversation is not measured."
-        )
-    if run.get("init_from") is None:
-        limits.append(
-            "No Parley conversation pairs were used: the model has not been fine-tuned on them."
-        )
+    if config.evaluation["test_set"] == "un-test":
+        limits.append("The UN test set measures translation of formal documents.")
+    elif config.evaluation["test_set"] == "heldout":
+        limits.append("The held-out split measures translation on the run's own data sources.")
     return [f"- {limit}" for limit in limits]
 
 
@@ -127,16 +123,21 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         f"`{name}` {value[:12]}" for name, value in (prepare.get("sha256") or {}).items()
     )
     versions = run.get("environment") or {}
+    dataset = config.dataset
+    provenance = (
+        "This run used no Parley dataset release."
+        if dataset is None
+        else f"This run used Parley release `{dataset['name']}` version `{dataset['version']}`."
+    )
     lines = [
-        *versioning.front_matter(config.dataset, config.sources).splitlines(),
+        *versioning.front_matter(dataset, sources).splitlines(),
         "",
         f"# Model card: {config.name}",
         "",
         "## Summary",
         "",
         f"A small text translation model for {config.src} → {config.tgt}, trained only on sources "
-        "the Parley licence rule accepts. It is a bootstrap model: no Parley conversation pairs "
-        "went into it.",
+        f"the Parley licence rule accepts. {provenance}",
         "",
         "## Model details",
         "",
@@ -196,7 +197,7 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         "",
         "## Known limits",
         "",
-        *_limit_lines(run, config),
+        *_limit_lines(config),
         "",
         "## How to reproduce",
         "",

@@ -115,17 +115,17 @@ def _build(args: argparse.Namespace) -> int:
 def _publish(args: argparse.Namespace) -> int:
     host = publish.HuggingFace(os.environ.get(publish.TOKEN))
     problems, plan = publish.check(
-        args.release, excluded=args.excluded, root=args.root, org=args.org
+        args.release, excluded=args.excluded, root=args.root, org=args.org, host=host
     )
     if problems:
         return _report(problems, "; nothing is uploaded or tagged")
-    url = host.url(plan.repo_id, plan.kind)
     print(
         f"would upload {_count(len(plan.files), 'file')} "
-        f"({sum(plan.sizes.values()):,} bytes) from {plan.release} to {url}"
+        f"({sum(plan.sizes.values()):,} bytes) from {plan.release} to {plan.url}"
     )
     for path in sorted(plan.files):
         print(f"  {path}  {plan.sizes[path]:,} bytes  sha256 {plan.files[path]}")
+    print(f"would reserve {plan.reservation_ref} on {args.remote} before uploading")
     print(f"would tag commit {plan.commit} as {plan.tag} and push it to {args.remote}")
     if not args.yes:
         print("DRY RUN: nothing is uploaded or tagged; run again with --yes to publish")
@@ -133,7 +133,7 @@ def _publish(args: argparse.Namespace) -> int:
     problems = publish.publish(plan, root=args.root, host=host, remote=args.remote)
     if problems:
         return _report(problems)
-    print(f"OK: published at {url}; tagged {plan.tag}")
+    print(f"OK: published at {plan.url}; tagged {plan.tag}")
     return 0
 
 

@@ -21,7 +21,7 @@ asr = ["torch==2.16.0", "transformers==5.27.1", "soundfile==0.14.0", "numpy>=2,<
 ingest = ["filelock>=4.1,<5", "numpy>=2,<3", "scipy>=1.13", "soundfile>=0.13"]
 mt = ["torch>=2.4", "tokenizers>=0.20,<1", "sacrebleu>=2.4"]
 screening = ["soundfile>=0.13", "numpy>=2,<3"]
-publish = ["huggingface_hub>=1.0"]
+publish = [{include-group = "screening"}, "huggingface_hub>=1.0"]
 
 # The pinned torch and transformers need Python 3.11, so uv resolves the asr group for 3.11 and
 # later only. Without this a whole-project `uv lock` or `uv run` fails on the 3.10 split.

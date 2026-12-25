@@ -93,7 +93,7 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
         "license: cc-by-4.0\n"
         "parley-dataset: none\n"
         "parley-sources:\n"
-        "  - europarl\n"
+        "- europarl\n"
         "---\n"
         "\n"
         "# Model card: tiny-en-es\n"
@@ -126,9 +126,10 @@ def test_a_model_card_cites_only_the_sources_that_have_a_citation(tmp_path: Path
     ]
 
 
-def test_a_model_card_names_the_parley_release_its_pairs_came_from(tmp_path: Path):
+@pytest.mark.parametrize("name", ["parley", "0123"])
+def test_a_model_card_names_the_parley_release_its_pairs_came_from(tmp_path: Path, name: str):
     install_register(tmp_path)
-    release = {"name": "parley", "version": "0.1.0"}
+    release = {"name": name, "version": "0.1.0"}
     work = tmp_path / "parley-en-es"
     work.mkdir()
     config = load(write_config(tmp_path, merged(CONFIG, name=work.name, dataset=release)))
@@ -136,18 +137,11 @@ def test_a_model_card_names_the_parley_release_its_pairs_came_from(tmp_path: Pat
 
     text = card.model_card(work)
 
-    assert text.startswith(
-        "---\n"
-        "license: cc-by-4.0\n"
-        "parley-dataset:\n"
-        "  name: parley\n"
-        "  version: 0.1.0\n"
-        "parley-sources:\n"
-        "  - europarl\n"
-        "---\n"
-        "\n"
-        "# Model card: parley-en-es\n"
-    )
+    _, header, body = text.split("---\n", 2)
+    assert yaml.safe_load(header)["parley-dataset"] == release
+    assert f"This run used Parley release `{name}` version `0.1.0`." in body
+    assert "no parley" not in body.lower()
+    assert "bootstrap" not in body.lower()
     assert versioning.card_problems(text) == []
 
 

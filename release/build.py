@@ -60,11 +60,11 @@ def build_release(
     published. The problems come back in the order they were found.
     """
     shown = Path(out)
+    if os.path.lexists(shown):
+        return [Problem(BUILD, f"{shown}: already exists; choose a fresh directory")]
     originals, state_dir, out, root = (
         Path(one).resolve() for one in (originals, state_dir, out, root)
     )
-    if os.path.lexists(out):
-        return [Problem(BUILD, f"{shown}: already exists; choose a fresh directory")]
     if any(out.is_relative_to(private) for private in (originals, state_dir)):
         return [Problem(BUILD, f"{shown}: must be outside the originals and the review records")]
     try:
@@ -98,8 +98,6 @@ def build_release(
         )
         if found:
             return [Problem(gate, problem) for gate, problem in found]
-        if os.path.lexists(out):
-            return [Problem(BUILD, f"{shown}: appeared during the build; choose a fresh directory")]
         return _keep(staging, out, shown, record.commit_of(root))
     finally:
         shutil.rmtree(holding, ignore_errors=True)
@@ -113,11 +111,19 @@ def _keep(staging: Path, out: Path, shown: Path, commit: str | None) -> list[Pro
     kept outside the release because the screening gate refuses an unlisted file inside one.
     """
     passed = record.record_path(out)
+    staged_record = record.record_path(staging)
     try:
-        record.write(record.passed(staging, commit), passed)
+        record.write(record.passed(staging, commit), staged_record)
+        # A hard link installs the complete record only if its name is free. Owning that
+        # name gives exactly one build the right to install this output directory.
+        os.link(staged_record, passed)
+    except FileExistsError:
+        return [Problem(BUILD, f"{passed}: already exists; choose a fresh output and pass record")]
     except (OSError, ValueError) as error:
         return [Problem(BUILD, f"the pass record could not be written beside {shown}: {error}")]
     try:
+        if os.path.lexists(out):
+            raise FileExistsError("appeared during the build; choose a fresh directory")
         os.rename(staging, out)
     except OSError as error:
         passed.unlink(missing_ok=True)
