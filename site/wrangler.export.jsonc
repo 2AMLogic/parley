@@ -12,6 +12,9 @@
       "migrations_dir": "migrations/dataset",
     },
   ],
+  // Read-only in practice: the Worker serves a session's normalised track from the bucket the
+  // contributor Worker records into, which must be the same one in each environment.
+  "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "parley-private-tracks" }],
   "env": {
     "staging": {
       "routes": [{ "pattern": "export-staging.parleyproject.org", "custom_domain": true }],
@@ -23,6 +26,7 @@
           "migrations_dir": "migrations/dataset",
         },
       ],
+      "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "parley-private-tracks-staging" }],
     },
     "production": {
       "routes": [{ "pattern": "export.parleyproject.org", "custom_domain": true }],
@@ -34,6 +38,7 @@
           "migrations_dir": "migrations/dataset",
         },
       ],
+      "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "parley-private-tracks-production" }],
     },
   },
 }

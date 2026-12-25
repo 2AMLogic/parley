@@ -203,15 +203,20 @@ pass the licence gate too and lists a file for each language.
 ## Back-translation
 
 ```sh
-python -m training.mt backtranslate --checkpoint training/mt/.work/baseline-en-es/best.pt \
+python -m training.mt backtranslate --checkpoint training/mt/.work/baseline-es-en/best.pt \
     --manifest mono.yml --out training/mt/.work/backtranslated-es
 ```
 
 `mono.yml` names the text's `source` (an accepted id), its `language` and its `files`, one sentence
-per line. Only a checkpoint this pipeline trained is accepted: an outside model's output may never
+per line. The checkpoint has to translate out of the text's language: Spanish text takes the
+`es-en` model, which reads it and writes English, so the pairs train `en-es`. A model that
+translates into the text's language is refused, since it would read that text as the other
+language. Only a checkpoint this pipeline trained is accepted: an outside model's output may never
 enter the data (CLAUDE.md rule 3), and the pipeline enforces it rather than trusting the author.
-The output records the source, the input digests, the checkpoint digest and the decoding settings
-in `provenance.json`, and its `manifest.yml` names the source so the gate reads it too.
+`pairs.tsv` holds each synthetic sentence, a tab, then the original. The output records the source,
+the input digests, the checkpoint digest and the decoding settings in `provenance.json`, whose
+`synthetic_side` is the language the model wrote, and its `manifest.yml` names the source and the
+`direction` the pairs train, so the gate reads it too.
 
 No monolingual English or Spanish source is accepted yet, so there is nothing to back-translate
 until the operator rules on one.
@@ -232,5 +237,6 @@ python -m pytest tests/training
 
 They run the whole pipeline on a small synthetic corpus and check the rules above: the licence
 gate, checksum-pinned downloads, the split, that cached decoding equals uncached decoding, that
-two runs of the same inputs give the same weights, and that back-translation refuses a rejected
-source or a foreign checkpoint.
+two runs of the same inputs give the same weights, and that back-translation hands the text to a
+model that translates out of its language and refuses a rejected source, a foreign checkpoint or a
+model that translates the other way.

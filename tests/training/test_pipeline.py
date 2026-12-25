@@ -330,9 +330,13 @@ def test_quantized_checkpoints_are_scored_exactly_like_the_float32_one(
     translator = Translator.from_checkpoint(work / "best.int8.pt", torch.device("cpu"))
     assert len(translator(["the house is very big"])) == 1
     provenance = backtranslate.backtranslate(
-        work / "best.int8.pt", monolingual(tmp_path), tmp_path / "synthetic", device_name="cpu"
+        work / "best.int8.pt",
+        monolingual(tmp_path, language="en"),
+        tmp_path / "synthetic",
+        device_name="cpu",
     )
     assert provenance["model"]["checkpoint_sha256"] == int8["sha256"]
+    assert provenance["synthetic_side"] == "es"
     table = card.results([work])
     head = "| Run | Direction | Precision | Checkpoint | Size (bytes) | chrF | BLEU |"
     lines = table.splitlines()
@@ -441,31 +445,69 @@ def test_the_gap_is_refused_when_the_records_cannot_be_compared(change: dict, re
     assert "python -m training.mt evaluate --checkpoint runs/best.pt" in str(raised.value)
 
 
+MONOLINGUAL = {
+    "es": ("la casa es muy grande", "gracias"),
+    "en": ("the house is very big", "thank you"),
+}
+
+
 def monolingual(tmp_path: Path, source: str = "europarl", language: str = "es") -> Path:
-    (tmp_path / "mono.txt").write_text("la casa es muy grande\n\ngracias\n", encoding="utf-8")
+    """A manifest of two ``language`` sentences, the second after a blank line."""
+    (tmp_path / "mono.txt").write_text("\n\n".join(MONOLINGUAL[language]) + "\n", encoding="utf-8")
     path = tmp_path / "mono.yml"
     path.write_text(yaml.safe_dump({"source": source, "language": language, "files": ["mono.txt"]}))
     return path
 
 
-def test_backtranslation_records_provenance_and_names_the_source(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("direction", "language", "synthetic_side"), [("es-en", "es", "en"), ("en-es", "en", "es")]
+)
+def test_backtranslation_records_provenance_and_names_the_source(
+    tmp_path: Path, direction: str, language: str, synthetic_side: str
+):
     install_register(tmp_path)
-    _, work = run_pipeline(tmp_path)
+    _, work = run_pipeline(tmp_path, f"tiny-{direction}", direction=direction)
     out = tmp_path / "synthetic"
-    manifest = monolingual(tmp_path)
+    manifest = monolingual(tmp_path, language=language)
     provenance = backtranslate.backtranslate(work / "best.pt", manifest, out, device_name="cpu")
     lines = (out / "pairs.tsv").read_text(encoding="utf-8").splitlines()
     assert len(lines) == provenance["pairs"] == 2
-    assert lines[0].endswith("\tla casa es muy grande") and lines[0].split("\t")[0]
+    assert lines[0].endswith(f"\t{MONOLINGUAL[language][0]}") and lines[0].split("\t")[0]
     assert provenance["model"]["checkpoint_sha256"] == sha256_file(work / "best.pt")
     assert provenance["model"]["trained_on"] == ["europarl"]
     assert provenance["inputs"] == [
         {"file": "mono.txt", "sha256": sha256_file(tmp_path / "mono.txt"), "lines": 3, "used": 2}
     ]
-    assert provenance["synthetic_side"] == "en"
+    assert provenance["language"] == language
+    assert provenance["synthetic_side"] == synthetic_side
     described = yaml.safe_load((out / "manifest.yml").read_text(encoding="utf-8"))
-    assert described["sources"] == ["europarl"] and described["direction"] == "en-es"
+    assert described["sources"] == ["europarl"]
+    assert described["direction"] == f"{synthetic_side}-{language}"
     assert read_json(out / "provenance.json") == provenance
+
+
+@pytest.mark.parametrize(("direction", "language"), [("es-en", "es"), ("en-es", "en")])
+def test_backtranslation_hands_the_text_to_a_model_that_reads_its_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, direction: str, language: str
+):
+    install_register(tmp_path)
+    _, work = run_pipeline(tmp_path, f"tiny-{direction}", direction=direction)
+    translate = Translator.__call__
+    handed: list[tuple[str, list[str]]] = []
+
+    def recording(self: Translator, sentences: list[str], batch_sentences: int = 32) -> list[str]:
+        handed.append((self.config.src, sentences))
+        return translate(self, sentences, batch_sentences)
+
+    monkeypatch.setattr(Translator, "__call__", recording)
+    backtranslate.backtranslate(
+        work / "best.pt",
+        monolingual(tmp_path, language=language),
+        tmp_path / "synthetic",
+        device_name="cpu",
+    )
+
+    assert handed == [(language, list(MONOLINGUAL[language]))]
 
 
 def test_backtranslation_refuses_a_source_the_register_rejects(tmp_path: Path):
@@ -490,16 +532,18 @@ def test_backtranslation_refuses_a_model_this_pipeline_did_not_train(tmp_path: P
         Translator.from_checkpoint(foreign)
 
 
-def test_backtranslation_needs_a_model_that_translates_into_that_language(tmp_path: Path):
+@pytest.mark.parametrize(("direction", "language"), [("en-es", "es"), ("es-en", "en")])
+def test_backtranslation_refuses_a_model_that_translates_into_that_language(
+    tmp_path: Path, direction: str, language: str
+):
     install_register(tmp_path)
-    _, work = run_pipeline(tmp_path)
-    with pytest.raises(MtError, match="target language is en"):
+    _, work = run_pipeline(tmp_path, f"tiny-{direction}", direction=direction)
+    out = tmp_path / "no"
+    with pytest.raises(MtError, match=f"source language is {language}"):
         backtranslate.backtranslate(
-            work / "best.pt",
-            monolingual(tmp_path, language="en"),
-            tmp_path / "no",
-            device_name="cpu",
+            work / "best.pt", monolingual(tmp_path, language=language), out, device_name="cpu"
         )
+    assert not out.exists()
 
 
 def test_a_manifest_without_its_language_or_files_is_refused(tmp_path: Path):

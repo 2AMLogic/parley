@@ -157,7 +157,13 @@ jobs:
       - name: Run the installed release command from outside the checkout
         working-directory: ${{ runner.temp }}
         run: python -m release --help
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+      - name: Install the site's dependencies, which the assembly test drives
+        run: npm ci
+        working-directory: site
       - name: >
-          Build the example session into a release, fail each gate on its own fixture, and run the
+          Assemble from local site data, build the example session, fail each gate, and run the
           publish step against a host and a repository that only record
         run: python -m pytest tests/release

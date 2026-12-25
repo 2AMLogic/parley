@@ -39,6 +39,7 @@ const placeholderHost = (host) => host?.endsWith(".invalid") === true;
 
 const customDomain = (config) => config.routes?.find((route) => route.custom_domain)?.pattern;
 const database = (config, binding) => config?.d1_databases?.find((entry) => entry.binding === binding);
+const bucket = (config, binding) => config?.r2_buckets?.find((entry) => entry.binding === binding);
 const bindings = (config, field) => bindingTypes[field].entries?.(config) ?? config[field] ?? [];
 const nameOf = (entry) => entry.name ?? entry.binding;
 const shares = ["SECOND_PASS_RATE", "TEST_SHARE"];
@@ -126,12 +127,20 @@ export function checkDeployConfigs(configs) {
     const identity = database(site, "IDENTITY");
     const dataset = database(site, "DATASET")?.database_id;
     const exported = database(released, "DATASET")?.database_id;
+    const audio = bucket(site, "AUDIO")?.bucket_name;
+    const exportedAudio = bucket(released, "AUDIO")?.bucket_name;
     if (dataset && identity?.database_id === dataset)
       problems.push(`${workers.contributor} ${env}: IDENTITY and DATASET are the same D1 database (${dataset})`);
     if (site && released && dataset !== exported)
       problems.push(
         `${env}: the contributor and export Workers bind different D1 databases as DATASET ` +
           `(${dataset ?? "none"}, ${exported ?? "none"})`,
+      );
+    // The export Worker serves a track from the bucket the contributor Worker records into.
+    if (site && released && audio !== exportedAudio)
+      problems.push(
+        `${env}: the contributor and export Workers bind different R2 buckets as AUDIO ` +
+          `(${audio ?? "none"}, ${exportedAudio ?? "none"})`,
       );
   }
   return problems;

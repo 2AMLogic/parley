@@ -46,9 +46,10 @@ function environment(identity, dataset, bucket, origin, limiter) {
 }
 
 function valid() {
-  const exportWorker = (dataset, domain) => ({
+  const exportWorker = (dataset, domain, bucket) => ({
     routes: [{ pattern: domain, custom_domain: true }],
     d1_databases: [{ binding: "DATASET", database_id: dataset }],
+    r2_buckets: [{ binding: "AUDIO", bucket_name: bucket }],
   });
   return {
     [contributor]: {
@@ -57,9 +58,9 @@ function valid() {
       production: environment("p1", "p2", "tracks-production", "https://example.test", "p"),
     },
     [exporter]: {
-      local: exportWorker("l2", "localhost"),
-      staging: exportWorker("s2", "export.staging.example.test"),
-      production: exportWorker("p2", "export.example.test"),
+      local: exportWorker("l2", "localhost", "tracks-local"),
+      staging: exportWorker("s2", "export.staging.example.test", "tracks-staging"),
+      production: exportWorker("p2", "export.example.test", "tracks-production"),
     },
   };
 }
@@ -87,6 +88,7 @@ function replies(overrides = {}) {
     "/": [200, "<title>Contributor sign-in · Parley</title><h1>Contributor sign-in</h1>"],
     "/terms": [404, ""],
     "/export": [403, ""],
+    "/export/SE0001/T0001.flac": [403, ""],
     ...overrides,
   };
   return async (url) => {
@@ -175,6 +177,7 @@ test("an environment needs every binding and variable the top level declares", (
     [contributor, (env) => delete env.vars.TEST_SHARE, "is missing TEST_SHARE in vars"],
     [contributor, (env) => env.routes.splice(0, 1), "has no custom domain route"],
     [exporter, (env) => env.d1_databases.splice(0, 1), "is missing DATASET in d1_databases"],
+    [exporter, (env) => env.r2_buckets.splice(0, 1), "is missing AUDIO in r2_buckets"],
   ]) {
     const configs = valid();
     remove(configs[file].staging);
@@ -326,6 +329,22 @@ test("each environment binds one dataset database in both Workers", () => {
   );
 });
 
+test("each environment binds one audio bucket in both Workers", () => {
+  const configs = valid();
+  configs[exporter].staging.r2_buckets[0].bucket_name = "elsewhere";
+  assert.match(
+    problems(configs),
+    /staging: the contributor and export Workers bind different R2 buckets as AUDIO \(tracks-staging, elsewhere\)/,
+  );
+  // The audio route of the export Worker reads the bucket the contributor Worker wrote into.
+  const unbound = valid();
+  for (const block of Object.values(unbound[exporter])) delete block.r2_buckets;
+  assert.match(
+    problems(unbound),
+    /production: the contributor and export Workers bind different R2 buckets as AUDIO \(tracks-production, none\)/,
+  );
+});
+
 test("the site origin is exactly the HTTPS origin of its Worker's custom domain", () => {
   const withOrigin = (origin) => {
     const configs = valid();
@@ -379,7 +398,7 @@ test("placeholder ids and hostnames are reported and real values are not", () =>
 });
 
 test("the post-deploy checks pass on a healthy environment", async () => {
-  assert.deepEqual(await outcomes(), [true, true, true, true]);
+  assert.deepEqual(await outcomes(), [true, true, true, true, true]);
 });
 
 test("each post-deploy check reports the failure it saw", async () => {
@@ -388,6 +407,7 @@ test("each post-deploy check reports the failure it saw", async () => {
     [{ fetch: replies({ "/": [200, "<h1>Contribute to Parley</h1>"] }) }, 0, "Contribute to Parley"],
     [{ fetch: replies({ "/terms": [200, "terms"] }) }, 1, "GET /terms returned 200"],
     [{ fetch: replies({ "/export": [200, "{}"] }) }, 2, "GET /export returned 200"],
+    [{ fetch: replies({ "/export/SE0001/T0001.flac": [200, "audio"] }) }, 3, "GET /export/SE0001/T0001.flac returned 200"],
     [
       {
         wrangler: async (args) => ({
@@ -395,7 +415,7 @@ test("each post-deploy check reports the failure it saw", async () => {
           output: args[2] === "dev-url" ? "Public access is enabled at 'https://pub-x.r2.dev'." : noDomains,
         }),
       },
-      3,
+      4,
       "https://pub-x.r2.dev",
     ],
     [
@@ -405,10 +425,10 @@ test("each post-deploy check reports the failure it saw", async () => {
           output: args[2] === "dev-url" ? disabled : "Domain: tracks.example.test",
         }),
       },
-      3,
+      4,
       "tracks.example.test",
     ],
-    [{ wrangler: async () => ({ status: 1, output: "Unable to authorize" }) }, 3, "Unable to authorize"],
+    [{ wrangler: async () => ({ status: 1, output: "Unable to authorize" }) }, 4, "Unable to authorize"],
   ];
   for (const [options, failed, detail] of cases) {
     const results = await checkDeployment(targets, {
