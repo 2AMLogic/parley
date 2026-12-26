@@ -171,6 +171,15 @@ def test_a_card_whose_front_matter_cannot_be_read_fails(text, problem):
     assert len(problems) == 1 and problems[0].startswith(problem)
 
 
+@pytest.mark.parametrize(("closing", "readable"), [("  ---", False), ("---", True)])
+def test_handwritten_card_closing_delimiters_match_the_hub(closing, readable):
+    hub = pytest.importorskip("huggingface_hub")
+    text = f"---\nparley-dataset: none\nparley-sources: [europarl]\n{closing}\n\n# A model\n"
+
+    assert ("parley-dataset" in hub.ModelCard(text).data.to_dict()) == readable
+    assert (not versioning.card_problems(text)) == readable
+
+
 def test_a_front_matter_later_in_the_card_is_not_read():
     text = "# Model card: example\n\n---\nparley-dataset: none\nparley-sources: [europarl]\n---\n"
 

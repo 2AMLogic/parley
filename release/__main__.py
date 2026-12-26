@@ -125,8 +125,9 @@ def _publish(args: argparse.Namespace) -> int:
     )
     for path in sorted(plan.files):
         print(f"  {path}  {plan.sizes[path]:,} bytes  sha256 {plan.files[path]}")
-    print(f"would reserve {plan.reservation_ref} on {args.remote} before uploading")
-    print(f"would tag commit {plan.commit} as {plan.tag} and push it to {args.remote}")
+    remote = publish.display_remote(args.remote)
+    print(f"would reserve {plan.reservation_ref} on {remote} before uploading")
+    print(f"would tag commit {plan.commit} as {plan.tag} and push it to {remote}")
     if not args.yes:
         print("DRY RUN: nothing is uploaded or tagged; run again with --yes to publish")
         return 0

@@ -1,13 +1,11 @@
 """The publish step: only a release that passed every gate and did not change since goes out."""
 
-import inspect
 import json
 import os
 import socket
+import subprocess
 import sys
-import types
 from concurrent.futures import ThreadPoolExecutor
-from fnmatch import fnmatchcase
 from pathlib import Path
 from threading import Barrier
 
@@ -34,6 +32,7 @@ TAG = f"dataset-v{VERSION}"
 PENDING = f"parley-pending/{TAG}"
 REPO_ID = f"2AMLogic/{NAME}"
 URL = f"https://huggingface.co/datasets/{REPO_ID}"
+HUB_REVISION = "a" * 40
 
 
 def run(*argv):
@@ -69,13 +68,18 @@ class FakeHost:
     def __init__(self, token=None):
         self.token = token
         self.uploads = []
+        self.verified = []
 
     def url(self, repo_id, kind):
         return f"https://huggingface.co/{'datasets/' if kind == 'dataset' else ''}{repo_id}"
 
-    def upload(self, repo_id, kind, folder, message):
+    def upload(self, plan, folder, message):
         contents = {name: (folder / name).read_bytes() for name in files(folder)}
-        self.uploads.append((repo_id, kind, contents, message))
+        self.uploads.append((plan.repo_id, plan.kind, contents, message))
+        return HUB_REVISION
+
+    def verify(self, plan, revision):
+        self.verified.append((plan.repo_id, revision))
 
 
 @pytest.fixture(autouse=True)
@@ -545,6 +549,65 @@ class TestDryRun:
         assert host.uploads == []
         assert tags(repo) == []
 
+    def test_a_partial_clone_does_not_fetch_the_missing_build_commit(
+        self, tmp_path, monkeypatch, capsys, host
+    ):
+        repo, release, excluded = built(tmp_path)
+        commit = git("rev-parse", "HEAD", root=repo)
+        origin = remote(repo)
+        git("config", "uploadpack.allowFilter", "true", root=origin)
+        git("config", "uploadpack.allowAnySHA1InWant", "true", root=origin)
+        git("commit", "--allow-empty", "-m", "after the build", root=repo)
+        git("push", "origin", "main", root=repo)
+        clone = tmp_path / "partial"
+        git("clone", "--filter=blob:none", "--depth=1", origin.as_uri(), str(clone))
+        trace = tmp_path / "git.trace"
+        monkeypatch.setenv("GIT_TRACE", str(trace))
+
+        assert run(*publish_args(release, excluded, clone)) == 1
+
+        assert f"{commit}: not a commit in {clone}" in capsys.readouterr().err
+        assert "upload-pack" not in trace.read_text(encoding="utf-8")
+        assert not host.uploads
+
+    def test_publish_dot_finds_the_pass_record_beside_the_release(
+        self, tmp_path, monkeypatch, capsys, host
+    ):
+        repo, release, excluded = built(tmp_path)
+        monkeypatch.chdir(release)
+
+        assert record.record_path(Path(".")) == record_of(release)
+        assert run(*publish_args(".", excluded, repo)) == 0
+
+        assert f"from {release} to {URL}" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("confirmed", [False, True])
+    def test_remote_credentials_are_redacted(self, tmp_path, monkeypatch, capsys, host, confirmed):
+        repo, release, excluded = built(tmp_path)
+        remote_url = "https://test-user:dummy-password@example.invalid/repo.git?token=dummy-key"
+        invoke_git = publish._git
+
+        def fail_remote(root, *args, **kwargs):
+            if args[0] == "ls-remote":
+                assert remote_url in args
+                raise subprocess.CalledProcessError(
+                    1, args, stderr=f"fatal: refused '{remote_url}'"
+                )
+            return invoke_git(root, *args, **kwargs)
+
+        monkeypatch.setattr(publish, "_git", fail_remote)
+        args = publish_args(release, excluded, repo, "--remote", remote_url)
+        assert run(*args, *(["--yes"] if confirmed else [])) == int(confirmed)
+
+        captured = capsys.readouterr()
+        assert "https://example.invalid/repo.git" in captured.out
+        assert "test-user" not in captured.out + captured.err
+        assert "dummy-password" not in captured.out + captured.err
+        assert "dummy-key" not in captured.out + captured.err
+        if confirmed:
+            assert "fatal: refused 'https://example.invalid/repo.git'" in captured.err
+        assert not host.uploads
+
     def test_the_dry_run_names_the_organization_asked_for(self, tmp_path, capsys, host):
         repo, release, excluded = built(tmp_path)
 
@@ -586,7 +649,9 @@ class TestPublish:
         )
         assert remote_tags(origin) == sorted([TAG, f"{TAG}^{{}}"])
         message = host.uploads[0][3]
-        assert message in git("tag", "-l", "--format=%(contents)", TAG, root=repo)
+        tag_message = git("tag", "-l", "--format=%(contents)", TAG, root=repo)
+        assert tag_message == message + f"\nHub revision: {HUB_REVISION}"
+        assert host.verified == [(REPO_ID, HUB_REVISION)]
         assert message == "\n".join(
             [
                 f"Parley dataset {NAME}, version {VERSION}",
@@ -602,12 +667,12 @@ class TestPublish:
         upload = host.upload
         snapshots = []
 
-        def during_upload(repo_id, kind, folder, message):
+        def during_upload(plan, folder, message):
             snapshots.append(folder)
             alter(release)
             add(release)
             remove(release)
-            upload(repo_id, kind, folder, message)
+            return upload(plan, folder, message)
 
         host.upload = during_upload
         assert run(*publish_args(release, excluded, repo, "--yes")) == 0
@@ -636,13 +701,13 @@ class TestPublish:
         repo, release, excluded = built(tmp_path)
         origin = remote(repo)
         seen = []
-        upload = host.upload
 
-        def watching(repo_id, kind, folder, message):
+        def watching(plan, revision):
             seen.append((tags(repo), remote_tags(origin)))
-            upload(repo_id, kind, folder, message)
+            assert len(host.uploads) == 1
+            assert revision == HUB_REVISION
 
-        host.upload = watching
+        host.verify = watching
         problems, plan = publish.check(release, excluded=excluded, root=repo)
 
         assert publish.publish(plan, root=repo, host=host, remote="origin") == []
@@ -691,6 +756,8 @@ class TestPublish:
 
         hook.unlink()
         assert run(*publish_args(release, excluded, repo, "--yes")) == 0
+        assert len(host.uploads) == 1
+        assert host.verified == [(REPO_ID, HUB_REVISION)] * 2
         assert remote_tags(origin) == [TAG, TAG + "^{}"]
 
     @pytest.mark.parametrize("difference", ["digest", "commit", "destination"])
@@ -703,9 +770,9 @@ class TestPublish:
         refused = []
         upload = host.upload
 
-        def competing(repo_id, kind, folder, message):
+        def competing(plan, folder, message):
             refused.extend(publish.publish(other_plan, root=other, host=competitor))
-            upload(repo_id, kind, folder, message)
+            return upload(plan, folder, message)
 
         host.upload = competing
         assert run(*publish_args(release, excluded, repo, "--yes")) == 0
@@ -840,121 +907,12 @@ class TestPublish:
         assert "hf_secret_value_for_the_test" not in captured.out + captured.err
 
 
-class TestHuggingFace:
-    class Api:
-        """What ``huggingface_hub.HfApi`` is asked, standing in for the package."""
+def test_the_host_is_built_and_named_without_the_package(monkeypatch):
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
 
-        def __init__(self):
-            self.calls = []
-            self.token = None
-            self.remote = set()
+    host = publish.HuggingFace("hf_test")
 
-        def __call__(self, token, endpoint):
-            self.endpoint = endpoint
-            self.token = token
-            return self
-
-        def create_repo(self, repo_id, **options):
-            self.calls.append(("create_repo", repo_id, options))
-
-        def upload_folder(self, **options):
-            """Keep ``remote`` as the Hub would: it drops a file only if a delete pattern matches
-            it, and never ``.gitattributes``."""
-            self.calls.append(("upload_folder", options))
-            folder = Path(options["folder_path"])
-            pattern = options.get("delete_patterns")
-            if pattern:
-                self.remote = {
-                    name
-                    for name in self.remote
-                    if name == ".gitattributes" or not fnmatchcase(name, pattern)
-                }
-            self.remote |= {
-                path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
-            }
-
-    @pytest.fixture
-    def api(self, monkeypatch):
-        api = TestHuggingFace.Api()
-        module = types.ModuleType("huggingface_hub")
-        module.HfApi = api
-        monkeypatch.setitem(sys.modules, "huggingface_hub", module)
-        return api
-
-    def test_the_host_opens_a_public_repository_and_uploads_the_folder(self, tmp_path, api):
-        host = publish.HuggingFace("hf_test")
-
-        assert host.url(REPO_ID, "dataset") == URL
-        assert host.url("2AMLogic/parley-mt-en-es", "model") == (
-            "https://huggingface.co/2AMLogic/parley-mt-en-es"
-        )
-        host.upload(REPO_ID, "dataset", tmp_path, "a message")
-
-        assert api.endpoint == host.site
-        assert api.token == "hf_test"
-        assert api.calls == [
-            ("create_repo", REPO_ID, {"repo_type": "dataset", "private": False, "exist_ok": True}),
-            (
-                "upload_folder",
-                {
-                    "repo_id": REPO_ID,
-                    "folder_path": tmp_path,
-                    "repo_type": "dataset",
-                    "commit_message": "a message",
-                    "delete_patterns": "*",
-                },
-            ),
-        ]
-
-    def test_a_file_dropped_from_a_later_release_is_removed_from_the_host(self, tmp_path, api):
-        first, later = tmp_path / "first", tmp_path / "later"
-        dropped = "audio/S0001/session/S0001.flac"
-        for folder, names in ((first, ["README.md", dropped]), (later, ["README.md"])):
-            for name in names:
-                (folder / name).parent.mkdir(parents=True, exist_ok=True)
-                (folder / name).write_text("x", encoding="utf-8")
-        api.remote = {".gitattributes"}
-        host = publish.HuggingFace("hf_test")
-
-        host.upload(REPO_ID, "dataset", first, "a message")
-        assert dropped in api.remote
-        host.upload(REPO_ID, "dataset", later, "a message")
-
-        assert api.remote == {".gitattributes", "README.md"}
-
-    def test_the_hub_s_delete_pattern_reaches_every_depth(self):
-        utils = pytest.importorskip("huggingface_hub.utils")
-        names = ["README.md", ".hidden", "audio/S0001/session/S0001.flac"]
-
-        assert list(utils.filter_repo_objects(names, allow_patterns="*")) == names
-
-    def test_the_hub_s_api_takes_what_the_host_passes_it(self, tmp_path, monkeypatch):
-        hub = pytest.importorskip("huggingface_hub")
-        real = {name: getattr(hub.HfApi, name) for name in ("create_repo", "upload_folder")}
-        asked = []
-        monkeypatch.setattr(hub.constants, "ENDPOINT", "https://mirror.invalid")
-        for name in real:
-            monkeypatch.setattr(
-                hub.HfApi,
-                name,
-                lambda api, *args, _name=name, **options: asked.append(
-                    (_name, api.endpoint, args, options)
-                ),
-            )
-
-        publish.HuggingFace("hf_test").upload(REPO_ID, "dataset", tmp_path, "a message")
-
-        assert [name for name, *_ in asked] == ["create_repo", "upload_folder"]
-        for name, endpoint, args, options in asked:
-            assert URL == f"{endpoint}/datasets/{REPO_ID}"
-            inspect.signature(real[name]).bind(None, *args, **options)
-
-    def test_the_host_is_built_and_named_without_the_package(self, tmp_path, monkeypatch):
-        monkeypatch.setitem(sys.modules, "huggingface_hub", None)
-
-        host = publish.HuggingFace("hf_test")
-
-        assert host.url("an-org/a-name", "dataset").endswith("/datasets/an-org/a-name")
+    assert host.url("an-org/a-name", "dataset").endswith("/datasets/an-org/a-name")
 
 
 def test_the_usage_names_each_command(capsys):

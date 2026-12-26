@@ -28,8 +28,8 @@ CHUNK = 1 << 20
 
 def record_path(release: Path) -> Path:
     """Where the pass record of the release at ``release`` sits: beside it, named after it."""
-    release = Path(release)
-    return release.with_name(release.name + PASSED)
+    release = Path(release).resolve()
+    return release.parent / (release.name + PASSED)
 
 
 def digests(release: Path) -> tuple[dict[str, str], list[str]]:
@@ -47,7 +47,7 @@ def digests(release: Path) -> tuple[dict[str, str], list[str]]:
             problems.append(f"{where}: is not a file; a release holds files only")
         elif path.is_file():
             try:
-                files[where] = _sha256(path)
+                files[where] = sha256(path)
             except OSError as error:
                 problems.append(f"{where}: cannot be read: {error}")
     return files, problems
@@ -182,7 +182,8 @@ def _matches(value: Any, pattern: re.Pattern[str]) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def _sha256(path: Path) -> str:
+def sha256(path: Path) -> str:
+    """Return the SHA-256 of a file, reading it in chunks."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(CHUNK), b""):

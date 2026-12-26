@@ -9,18 +9,23 @@ snapshot and completes the release tag. By default the command only shows the pl
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from release import record
 from release.build import Problem
 from release.gates import WITHDRAWALS, withdrawals_problems
 from release.versioning import tag_for
 from screening.records import read_manifest
+
+if TYPE_CHECKING:
+    from huggingface_hub import HfApi
+    from huggingface_hub.hf_api import RepoFile
 
 DATASET = "dataset"
 ORG = "2AMLogic"
@@ -30,6 +35,8 @@ RECORD = "record"
 FILES = "files"
 TAG = "tag"
 HOST = "host"
+HUB_COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+HUB_ATTRIBUTES = ".gitattributes"
 
 
 @dataclass(frozen=True)
@@ -65,11 +72,13 @@ class Host(Protocol):
 
     def url(self, repo_id: str, kind: str) -> str: ...
 
-    def upload(self, repo_id: str, kind: str, folder: Path, message: str) -> None: ...
+    def upload(self, plan: Plan, folder: Path, message: str) -> str: ...
+
+    def verify(self, plan: Plan, revision: str) -> None: ...
 
 
 class HuggingFace:
-    """The Hugging Face Hub. The package that talks to it is imported only by an upload."""
+    """The Hugging Face Hub. The client is loaded only when publishing."""
 
     site = "https://huggingface.co"
 
@@ -79,24 +88,104 @@ class HuggingFace:
     def url(self, repo_id: str, kind: str) -> str:
         return f"{self.site}/{'datasets/' if kind == DATASET else ''}{repo_id}"
 
-    def upload(self, repo_id: str, kind: str, folder: Path, message: str) -> None:
-        """Open the public repository if it is not there, and make its files those in ``folder``.
-
-        A file there that ``folder`` does not hold is removed, or a recording dropped from a later
-        release would stay public. The Hub keeps its own ``.gitattributes``, and its older
-        revisions still hold what was removed.
-        """
-        from huggingface_hub import HfApi
+    def upload(self, plan: Plan, folder: Path, message: str) -> str:
+        """Replace the public dataset in a single commit conditional on its current head."""
+        from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
 
         api = HfApi(endpoint=self.site, token=self.token)
-        api.create_repo(repo_id, repo_type=kind, private=False, exist_ok=True)
-        api.upload_folder(
-            repo_id=repo_id,
-            folder_path=folder,
-            repo_type=kind,
-            commit_message=message,
-            delete_patterns="*",
+        api.create_repo(plan.repo_id, repo_type=plan.kind, private=False, exist_ok=True)
+        parent = _public_revision(api, plan, revision="main")
+        previous = _hub_files(api, plan, parent)
+        operations = [
+            CommitOperationDelete(path_in_repo=path, is_folder=False)
+            for path in sorted(previous.keys() - plan.files.keys() - {HUB_ATTRIBUTES})
+        ]
+        operations.extend(
+            CommitOperationAdd(path_in_repo=path, path_or_fileobj=folder / path)
+            for path in sorted(plan.files)
         )
+        # The Hub enforces parent_commit for this single commit, including every deletion.
+        # upload_folder can split an upload into batches whose parent is only checked once.
+        commit = api.create_commit(
+            repo_id=plan.repo_id,
+            repo_type=plan.kind,
+            revision="main",
+            parent_commit=parent,
+            operations=operations,
+            commit_message=message,
+        )
+        return commit.oid
+
+    def verify(self, plan: Plan, revision: str) -> None:
+        """Compare the publicly readable, immutable Hub revision with the pass record."""
+        from huggingface_hub import HfApi
+
+        api = HfApi(endpoint=self.site, token=False)
+        if _public_revision(api, plan, revision) != revision:
+            raise ValueError(f"the Hub did not resolve the requested revision {revision}")
+        entries = _hub_files(api, plan, revision)
+        if HUB_ATTRIBUTES not in plan.files:
+            entries.pop(HUB_ATTRIBUTES, None)
+        missing = sorted(plan.files.keys() - entries.keys())
+        extra = sorted(entries.keys() - plan.files.keys())
+        if missing or extra:
+            differences = [f"{path}: missing" for path in missing] + [
+                f"{path}: unexpected" for path in extra
+            ]
+            raise ValueError(
+                f"Hub revision {revision} differs from the pass record: " + "; ".join(differences)
+            )
+
+        # LFS metadata contains the SHA-256 of the file itself. A regular blob's Git
+        # object ID uses a different format, so read those bytes to check the pass record.
+        with tempfile.TemporaryDirectory(prefix="parley-hub-check-") as cache:
+            for path, expected in plan.files.items():
+                entry = entries[path]
+                if entry.lfs is not None:
+                    digest = entry.lfs.sha256
+                else:
+                    downloaded = api.hf_hub_download(
+                        plan.repo_id, path, repo_type=plan.kind, revision=revision, cache_dir=cache
+                    )
+                    digest = record.sha256(Path(downloaded))
+                if digest != expected:
+                    raise ValueError(
+                        f"Hub revision {revision} differs from the pass record: "
+                        f"{path}: SHA-256 differs"
+                    )
+
+
+def _public_revision(api: HfApi, plan: Plan, revision: str) -> str:
+    info = api.repo_info(plan.repo_id, repo_type=plan.kind, revision=revision)
+    if info.private is not False or info.gated or info.disabled:
+        raise ValueError("the destination must be public and ungated, and uploads must be enabled")
+    if not HUB_COMMIT.fullmatch(info.sha or ""):
+        raise ValueError("the Hub did not identify the dataset revision by its full commit ID")
+    return info.sha
+
+
+def _hub_files(api: HfApi, plan: Plan, revision: str) -> dict[str, RepoFile]:
+    from huggingface_hub.hf_api import RepoFile
+
+    return {
+        entry.path: entry
+        for entry in api.list_repo_tree(
+            plan.repo_id, repo_type=plan.kind, revision=revision, recursive=True
+        )
+        if isinstance(entry, RepoFile)
+    }
+
+
+def display_remote(remote: str) -> str:
+    """Remove URL user information, query and fragment from Git destinations and diagnostics."""
+
+    def redact(match: re.Match[str]) -> str:
+        scheme, _, rest = match[0].partition("://")
+        rest = re.split(r"[?#]", rest, maxsplit=1)[0]
+        authority, slash, path = rest.partition("/")
+        return f"{scheme}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
+
+    return re.sub(r"""[A-Za-z][A-Za-z0-9+.-]*://[^\s'"<>]+""", redact, remote)
 
 
 def check(
@@ -113,6 +202,7 @@ def check(
     release = Path(release)
     if not release.is_dir():
         return [Problem(RELEASE, f"{release}: not a directory")], None
+    release = release.resolve()
     written, problem = record.read(record.record_path(release))
     if problem:
         return [Problem(RECORD, problem)], None
@@ -217,10 +307,13 @@ def _git_problems(root: Path, plan: Plan) -> list[Problem]:
     ref = plan.tag_ref
     if _git(root, "check-ref-format", ref, check=False) is None:
         problems.append(Problem(TAG, f"{plan.tag}: invalid Git tag name"))
-    elif (local := _oid(root, ref)) and not _matches(root, local, plan):
-        problems.append(
-            Problem(TAG, f"{plan.tag}: already a tag in {root}; a release is tagged once")
-        )
+    else:
+        try:
+            _local_revision(root, _oid(root, ref), plan)
+        except ValueError:
+            problems.append(
+                Problem(TAG, f"{plan.tag}: already a tag in {root}; a release is tagged once")
+            )
     return problems
 
 
@@ -228,24 +321,37 @@ def _oid(root: Path, ref: str) -> str:
     return (_git(root, "rev-parse", "--verify", "--quiet", ref, check=False) or "").strip()
 
 
-def _matches(root: Path, oid: str, plan: Plan) -> bool:
+def _tag_message(root: Path, oid: str, plan: Plan) -> str | None:
     # cat-file with an explicit type also rejects lightweight tags.
     tag = _git(root, "cat-file", "tag", oid, check=False)
     if tag is None:
-        return False
+        return None
     header, _, message = tag.partition("\n\n")
-    return (
-        header.splitlines()[:3] == [f"object {plan.commit}", "type commit", f"tag {plan.tag}"]
-        and message == _message(plan) + "\n"
-    )
+    if header.splitlines()[:3] == [f"object {plan.commit}", "type commit", f"tag {plan.tag}"]:
+        return message.removesuffix("\n")
+    return None
 
 
-def _tag_object(root: Path, plan: Plan) -> str:
-    """Write the annotated tag object without creating the visible release ref."""
+def _local_revision(root: Path, oid: str, plan: Plan) -> str | None:
+    if not oid:
+        return None
+    message = _tag_message(root, oid, plan)
+    if message == _message(plan):
+        # An interrupted publish from before tags recorded the Hub revision.
+        return None
+    identity, _, revision = (message or "").rpartition("\nHub revision: ")
+    if identity != _message(plan) or not HUB_COMMIT.fullmatch(revision):
+        raise ValueError(f"{plan.tag}: the local tag belongs to a different release")
+    return revision
+
+
+def _tag_object(root: Path, plan: Plan, revision: str | None = None) -> str:
+    """Write an annotated tag object without creating a visible tag ref."""
     tagger = _git(root, "var", "GIT_COMMITTER_IDENT").strip()
-    content = (
-        f"object {plan.commit}\ntype commit\ntag {plan.tag}\ntagger {tagger}\n\n{_message(plan)}\n"
-    )
+    message = _message(plan)
+    if revision:
+        message += f"\nHub revision: {revision}"
+    content = f"object {plan.commit}\ntype commit\ntag {plan.tag}\ntagger {tagger}\n\n{message}\n"
     return _git(root, "mktag", stdin=content).strip()
 
 
@@ -274,14 +380,11 @@ def _reserve(root: Path, plan: Plan, remote: str, dest: str) -> str:
     if pending in refs:
         oid = refs[pending]
         _git(root, "fetch", "--no-tags", "--no-write-fetch-head", "--", dest, pending)
-        if not _matches(root, oid, plan):
+        if _tag_message(root, oid, plan) != _message(plan):
             raise ValueError(f"{plan.tag}: reserved on {remote} for a different release")
         return oid
 
-    local = _oid(root, final)
-    if local and not _matches(root, local, plan):
-        raise ValueError(f"{plan.tag}: the local tag differs from this release")
-    oid = local or _tag_object(root, plan)
+    oid = _tag_object(root, plan)
     # Non-forced tag creation rejects a competing reservation. Require support for the
     # atomic push that will promote this object to the final release tag.
     _git(root, "push", "--atomic", "--no-follow-tags", "--", dest, f"{oid}:{pending}")
@@ -302,29 +405,39 @@ def _reserve(root: Path, plan: Plan, remote: str, dest: str) -> str:
 
 def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> list[Problem]:
     final, pending = plan.tag_ref, plan.reservation_ref
+    shown = display_remote(remote)
     try:
+        local = _oid(root, final)
+        saved = _local_revision(root, local, plan)
         dest = _push_destination(root, remote)
-        oid = _reserve(root, plan, remote, dest)
+        reservation = _reserve(root, plan, shown, dest)
     except ValueError as error:
-        return [Problem(TAG, str(error))]
+        return [Problem(TAG, display_remote(str(error)))]
     except subprocess.CalledProcessError as error:
-        return [Problem(TAG, f"{plan.tag}: cannot reserve the version on {remote} ({_why(error)})")]
+        return [Problem(TAG, f"{plan.tag}: cannot reserve the version on {shown} ({_why(error)})")]
+
     try:
-        host.upload(plan.repo_id, plan.kind, snapshot, _message(plan))
+        revision = saved or host.upload(plan, snapshot, _message(plan))
     except Exception as error:
         return [Problem(HOST, f"{plan.url}: the upload failed: {error}")]
+
     try:
-        # A retry accepts only a local tag for this very release. Also fence concurrent local edits.
-        local = _oid(root, final)
-        if local and not _matches(root, local, plan):
-            return [Problem(TAG, f"{plan.tag}: the local tag differs from the uploaded release")]
+        if not HUB_COMMIT.fullmatch(revision or ""):
+            raise ValueError("the upload did not return a full Hub revision")
+        host.verify(plan, revision)
+    except Exception as error:
+        return [Problem(HOST, f"{plan.url}: cannot verify the publication: {error}")]
+
+    try:
+        # Reuse the verified revision when retrying a failed Git push, and fence local edits.
+        oid = local if saved else _tag_object(root, plan, revision)
         _git(root, "update-ref", final, oid, local)
         _git(
             root,
             "push",
             "--atomic",
             "--no-follow-tags",
-            f"--force-with-lease={pending}:{oid}",
+            f"--force-with-lease={pending}:{reservation}",
             f"--force-with-lease={final}:",
             "--",
             dest,
@@ -335,8 +448,8 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
         return [
             Problem(
                 TAG,
-                f"{plan.tag}: uploaded to {plan.url}, but completing the tag on "
-                f"{remote} failed ({_why(error)}); retry with the same release",
+                f"{plan.tag}: verified at {plan.url}/tree/{revision}, but completing the tag on "
+                f"{shown} failed ({_why(error)}); retry with the same release",
             )
         ]
     return []
@@ -345,6 +458,10 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
 def _git(root: Path, *args: str, check: bool = True, stdin: str | None = None) -> str | None:
     """What ``git`` printed for ``args`` in ``root``; ``None`` when it failed and ``check`` is
     off."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if args[0] not in {"fetch", "ls-remote", "push"}:
+        # Deny every transport even on older Git versions without GIT_NO_LAZY_FETCH.
+        env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     result = subprocess.run(
         ["git", "-C", str(root), *args],
         check=check,
@@ -352,7 +469,7 @@ def _git(root: Path, *args: str, check: bool = True, stdin: str | None = None) -
         input=stdin,
         encoding="utf-8",
         errors="surrogateescape",
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env=env,
     )
     return result.stdout if result.returncode == 0 else None
 
@@ -363,5 +480,5 @@ def _why(error: subprocess.CalledProcessError) -> str:
     for start in ("fatal:", "! ", "error:"):
         found = next((line.strip() for line in said if line.strip().startswith(start)), None)
         if found:
-            return found
-    return said[-1] if said else f"exit status {error.returncode}"
+            return display_remote(found)
+    return display_remote(said[-1]) if said else f"exit status {error.returncode}"

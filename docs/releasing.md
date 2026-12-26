@@ -168,20 +168,24 @@ With `--yes`, the publisher performs these steps.
    record, checks the current withdrawal list, and verifies that the manifest agrees with the recorded name and
    version. Allow temporary disk space for a full copy. The manifest identifies the Hub dataset and version tag.
 2. Before the upload, the publisher validates the full Git tag name and reserves the version on the Git remote
-   under `refs/tags/parley-pending/dataset-v<version>`. This ref holds the intended annotated tag object, including
-   its build commit, destination URL and release digest. A competing build for the same version stops here.
-3. It uploads the verified copy to the public dataset `https://huggingface.co/datasets/<org>/<name>`. The
-   publisher uses that endpoint explicitly, including when `HF_ENDPOINT` is set. The upload removes files
-   absent from the release, including files added to the repository by hand. The Hub retains its own
-   `.gitattributes`. See [What a later release does not take back](#what-a-later-release-does-not-take-back).
-4. After the upload, Git creates the local annotated release tag. One atomic push installs `dataset-v<version>`
-   on the remote and removes the pending ref. The Git remote must support atomic pushes and allow both tag
-   operations.
+   under `refs/tags/parley-pending/dataset-v<version>`. The reservation records the build commit, destination URL
+   and release digest. A competing build for the same version stops here.
+3. The publisher checks that `https://huggingface.co/datasets/<org>/<name>` is public and ungated. It adds the
+   snapshot's files and deletes files absent from the snapshot in one Hub commit. It keeps the Hub's own
+   `.gitattributes`. The commit is conditional on the dataset revision used to plan those deletions. If another
+   publisher or editor moved the head, retry so the deletions are based on the new head. A release must fit in a
+   single Hub commit.
+4. The publisher checks the public file listing and SHA-256s at the exact revision returned by the Hub. Only
+   after it matches the pass record does Git create an annotated release tag with the Hub commit ID. One atomic
+   push installs `dataset-v<version>` on the remote and removes the pending ref. The Git remote must support
+   atomic pushes and allow both tag operations. Use the Hub commit ID in the tag to browse the version at
+   `https://huggingface.co/datasets/<org>/<name>/tree/<Hub commit ID>`.
 
-After an interruption, rerun the command with the same release, organization and Git remote. The publisher
-recognizes a matching reservation and local tag, checks withdrawals again and can repeat the upload. A
-different digest, destination or build commit cannot take over the reservation. An existing release tag on the remote
-stops another upload. The pending ref alone records a reservation and can exist after a failed upload.
+After an interruption, rerun with the same release, organization and Git remote. Each attempt rechecks
+withdrawals. When the local tag already records a verified Hub revision, a retry verifies that same revision
+again and completes the Git push. Otherwise the publisher repeats the upload. A different digest, destination or
+build commit cannot take over the reservation. An existing remote release tag stops another upload. An upload
+that fails verification can have written to the Hub. Only successful verification produces a release tag.
 
 A dataset tag is `dataset-v<version>`, with the version the release manifest names. A model release is tagged
 `model-<name>-v<version>` by the same rule (`release.versioning.tag_for`), so the two never collide.
@@ -196,7 +200,7 @@ stay where they are. The publish command does not rewrite or delete the host's h
 ### Model releases
 
 A model release carries a card that names the exact dataset version the model was trained on. The field is the
-card's YAML front matter, where a model host reads a card's metadata:
+card's YAML front matter. Use `---` on its own line to close that block.
 
 ```yaml
 ---
@@ -272,9 +276,9 @@ anything: the example is a validation fixture, not a release.
 ## Tests
 
 `tests/release/` builds the example session end to end, checks that the build opens no network socket, and fails
-each gate on a fixture of its own. It also publishes the built example into a host that records instead of
-uploading and a throwaway git repository with a local remote: the pass record, every way a release can differ from
-the one the build kept, the dry run, competing reservations, recovery after interruption, and the model card rule:
+each gate on a fixture of its own. Publish tests use a throwaway Git remote and run the Hub client against offline
+HTTP fixtures. They cover the pass record, dry runs, competing versions, inaccessible and incomplete Hub revisions,
+retrying a failed Git push, and the model card rule.
 
 ```sh
 python -m pytest tests/release
