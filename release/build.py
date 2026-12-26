@@ -78,14 +78,14 @@ def build_release(
         found = apply_release(originals, state_dir, staging)
         if found:
             return [Problem(SCREENING, problem) for problem in found]
-        register_path = root / REGISTER_FILE
+        source_root = root
         if commit is not None:
-            register_path = holding / REGISTER_FILE
+            source_root = holding / "source-inputs"
             try:
-                register_path.write_bytes(record.committed_input(root, commit, REGISTER_FILE))
+                record.copy_source_inputs(root, commit, source_root)
             except (OSError, ValueError) as error:
                 return [Problem(gates.SOURCES, str(error))]
-        register = _register(register_path)
+        register = _register(source_root / REGISTER_FILE)
         refs = list(dict.fromkeys(sources))
         problems = [
             Problem(BUILD, problem)
@@ -98,9 +98,8 @@ def build_release(
             originals=originals,
             state_dir=state_dir,
             fills_dir=fills_dir,
-            root=root,
+            root=source_root,
             register=register,
-            register_path=register_path,
             sources=refs,
             earlier=earlier,
             excluded=excluded,

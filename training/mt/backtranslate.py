@@ -18,6 +18,7 @@ from training.mt import data, vocabulary
 from training.mt.common import MtError, register_root, sha256_file, write_json
 from training.mt.config import gate, load_documents
 from training.mt.synthetic import MANIFEST_FILE, PAIRS_FILE, PROVENANCE_FILE
+from training.mt.train import checkpoint_sources
 from training.mt.translate import Translator
 
 LANGUAGES = ("en", "es")
@@ -95,8 +96,6 @@ def backtranslate(
     ]
     # A translation may hold a tab or a newline, which would break the line it is written on.
     synthetic = [data.normalize(text) for text in translator(fitting, batch_sentences)]
-    # The model's own synthetic pairs carry their generator's sources down the chain.
-    earlier = translator.state["run"].get("synthetic", {}).get("trained_on", [])
     out_dir.mkdir(parents=True, exist_ok=True)
     pairs = out_dir / PAIRS_FILE
     pairs.write_text(
@@ -118,7 +117,7 @@ def backtranslate(
             "run": config.name,
             "checkpoint": checkpoint.name,
             "checkpoint_sha256": sha256_file(checkpoint),
-            "trained_on": list(dict.fromkeys([*translator.sources, *earlier])),
+            "trained_on": checkpoint_sources(translator.state),
         },
         "decoding": "greedy",
         "max_tokens": translator.max_tokens,

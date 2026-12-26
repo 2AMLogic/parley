@@ -86,6 +86,11 @@ def encode_pairs(
     }
 
 
+def _pair_provenance(config: Config) -> dict[str, Any]:
+    """The declared Parley release and source IDs that follow the pairs into a model card."""
+    return {"dataset": config.raw["dataset"], "sources": sorted(config.sources)}
+
+
 def encode(config: Config, work_dir: Path) -> dict[str, Any]:
     """Tokenize the three splits; training pairs that would be truncated are dropped, not cut.
 
@@ -107,6 +112,7 @@ def encode(config: Config, work_dir: Path) -> dict[str, Any]:
             encoded, summary["synthetic"] = _add_synthetic(
                 config, encoded, extra, tokenizer, data_dir
             )
+        encoded.update(_pair_provenance(config))
         torch.save(encoded, data_dir / f"{split}.pt")
         summary[split]["pairs"] = encoded["pairs"]
     write_json(data_dir / "encode.json", summary)
@@ -197,6 +203,17 @@ def _check_synthetic(config: Config, encoded: dict[str, Any], path: Path) -> dic
 
 def load_encoded(path: Path) -> dict[str, Any]:
     return torch.load(path, weights_only=True)
+
+
+def _training_split(path: Path, config: Config) -> dict[str, Any]:
+    encoded = load_encoded(path)
+    for field, expected in _pair_provenance(config).items():
+        if encoded.get(field) != expected:
+            raise MtError(
+                f"{path}: encoded {field} {encoded.get(field)!r} differs from "
+                f"the config's {expected!r}; check the pairs and run encode again"
+            )
+    return encoded
 
 
 def example_lengths(encoded: dict[str, Any]) -> torch.Tensor:
@@ -345,6 +362,12 @@ def load_checkpoint(
     return model, state
 
 
+def checkpoint_sources(state: dict[str, Any]) -> list[str]:
+    """All sources to credit when reusing these weights, including back-translation inputs."""
+    generator = (state["run"].get("synthetic") or {}).get("trained_on", [])
+    return list(dict.fromkeys([*state["sources"], *generator]))
+
+
 def uses_bf16(device: torch.device) -> bool:
     """Whether a run on ``device`` trains its forward pass under bf16 autocast."""
     return device.type == "cuda" and torch.cuda.is_bf16_supported()
@@ -360,7 +383,9 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
     data_dir = work_dir / "data"
     tokenizer_path = work_dir / vocabulary.VOCABULARY_FILE
     tokenizer = vocabulary.load(tokenizer_path)
-    encoded = {split: load_encoded(data_dir / f"{split}.pt") for split in ("train", "dev")}
+    encoded = {
+        split: _training_split(data_dir / f"{split}.pt", config) for split in ("train", "dev")
+    }
     if not example_lengths(encoded["train"]).numel():
         raise MtError(
             f"the encoded training split in {data_dir / 'train.pt'} has no pairs to train on: "
@@ -408,6 +433,7 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
                 f"the {name} checkpoint used Parley release {dataset['name']} "
                 f"{dataset['version']}, which conflicts with this fine-tune's 'dataset' declaration"
             )
+        run_record["sources"] = list(dict.fromkeys([*sources, *checkpoint_sources(previous)]))
         model.load_state_dict(previous["model"])
         run_record["init_from"] = {"run": name, "checkpoint_sha256": sha256_file(init_path)}
     if model_args["ternary"]:

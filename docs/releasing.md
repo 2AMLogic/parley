@@ -112,8 +112,9 @@ data/release.passed.json    its pass record
 The record is the proof that the build passed. It names the release (its `name`, `version`, `date` and `licence`,
 as its manifest has them), the Git commit pinned before the build, the gates that passed in order, and the
 SHA-256 of every file with one digest over that list. When `--root` is a Git checkout, the build reads its
-source register and licence text from the pinned commit. Rebuild any release with an older pass record to
-capture this provenance. Publishing requires a pass record with every current gate, a commit to tag, and the
+source register, licence text, training configs and repository manifests from the pinned commit. The source
+gate also checks the files in the staged release. Rebuild releases with pass records older than version 3 to
+capture these inputs. Publishing requires a pass record with every current gate, a commit to tag, and the
 exact file paths and digests from the build.
 
 The record sits outside the release because the screening gate refuses an unlisted `.json` file inside one, and
@@ -173,14 +174,15 @@ With `--yes`, the publisher performs these steps.
    and release digest. A competing build for the same version stops here.
 3. The publisher checks that `https://huggingface.co/datasets/<org>/<name>` is public and ungated. It looks for
    the exact release in the history of the current Hub revision. If it finds a match, it reuses that revision.
-   Otherwise it adds the snapshot's files and deletes absent files in one conditional Hub commit, keeping the
-   Hub's own `.gitattributes`. The commit uses the same parent revision as the history and file listing reads.
+   Otherwise it checks the withdrawal list again, then adds the snapshot's files and deletes absent files in
+   one conditional Hub commit, keeping the Hub's own `.gitattributes`. The commit uses the parent revision
+   selected before the history lookup, file listing and withdrawal check.
    If the parent changed, retry against the new head. A release must fit in a single Hub commit.
 4. The publisher checks the release identity, the public file listing and SHA-256s at that immutable Hub
-   revision. After verification, Git creates an annotated release tag with the Hub commit ID. One atomic
-   push installs `dataset-v<version>` on the remote and removes the pending ref. The Git remote must support
-   atomic pushes and allow both tag operations. Use the Hub commit ID in the tag to browse the version at
-   `https://huggingface.co/datasets/<org>/<name>/tree/<Hub commit ID>`.
+   revision. After verification, the publisher rechecks withdrawals and creates an annotated Git tag with the
+   Hub commit ID. One atomic push installs `dataset-v<version>` on the remote and removes the pending ref.
+   The Git remote must support atomic pushes and allow both tag operations. The Hub commit ID in the tag
+   identifies the version at `https://huggingface.co/datasets/<org>/<name>/tree/<Hub commit ID>`.
 
 After an interruption, rerun with the same release, organization and Git remote. Each attempt rechecks
 withdrawals. A retry verifies the revision recorded in the local tag or the Hub history, even after the

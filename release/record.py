@@ -20,10 +20,12 @@ from typing import Any
 from release import versioning
 from release.gates import GATES
 from screening.records import read_manifest
+from sources.check import is_repository_input
+from sources.register import REGISTER_FILE
 
 FORMAT = "parley-release"
-# Version 2 attests that the build used the register and licence from the recorded commit.
-VERSION = 2
+# Version 3 also binds the source gate's configs and manifests to the recorded commit.
+VERSION = 3
 PASSED = ".passed.json"
 CHUNK = 1 << 20
 
@@ -92,14 +94,37 @@ def commit_of(root: Path) -> str | None:
 
 def committed_input(root: Path, commit: str, path: str) -> bytes:
     """Read a regular file from the pinned build commit without fetching missing objects."""
-    entry = _local_git(root, "ls-tree", commit, "--", path)
-    if entry.returncode or not entry.stdout.startswith((b"100644 blob ", b"100755 blob ")):
+    entry = _local_git(root, "--literal-pathspecs", "ls-tree", commit, "--", path)
+    if entry.returncode:
+        raise ValueError(f"{path}: cannot read the tree entry from build commit {commit}")
+    return _blob(root, commit, path, entry.stdout.partition(b"\t")[0])
+
+
+def _blob(root: Path, commit: str, path: str, entry: bytes) -> bytes:
+    if not entry.startswith((b"100644 blob ", b"100755 blob ")):
         raise ValueError(f"{path}: expected a regular file in build commit {commit}")
-    oid = entry.stdout.split()[2].decode("ascii")
+    oid = entry.split()[2].decode("ascii")
     blob = _local_git(root, "cat-file", "blob", oid)
     if blob.returncode:
         raise ValueError(f"{path}: cannot read the file from build commit {commit}")
     return blob.stdout
+
+
+def copy_source_inputs(root: Path, commit: str, destination: Path) -> None:
+    """Materialize just the source gate's inputs, including paths deleted in the working tree."""
+    tree = _local_git(root, "ls-tree", "-rz", commit, "--", ".")
+    if tree.returncode:
+        raise ValueError(f"cannot list source gate inputs from build commit {commit}")
+    destination.mkdir()
+    for entry in tree.stdout.split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        path = Path(os.fsdecode(name))
+        if path == Path(REGISTER_FILE) or is_repository_input(path):
+            target = destination / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(_blob(root, commit, str(path), metadata))
 
 
 def _local_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:

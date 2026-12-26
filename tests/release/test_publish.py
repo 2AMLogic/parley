@@ -26,6 +26,7 @@ from tests.release.support import (
 )
 from tests.release.test_build import BREAK, RELEASE, summary
 from tests.screening.support import write_json
+from tests.sources.support import ACCEPTED, REJECTED, write
 
 NAME, VERSION = "parley-validation-fixture", "0.0.0"
 TAG = f"dataset-v{VERSION}"
@@ -146,6 +147,36 @@ def competing_build(tmp_path, repo, origin, difference):
 
 
 class TestPassRecord:
+    def test_build_gates_configs_and_manifests_at_the_pinned_commit(self, tmp_path, capsys):
+        repo = repository(tmp_path / "repository")
+        config = write(repo, "training/mt/train.yml", f"sources: [{REJECTED}]\n")
+        manifest = write(repo, "data/manifest.jsonl", json.dumps({"source": REJECTED}))
+        git("add", "-A", root=repo)
+        git("commit", "-qm", "add inputs with rejected sources", root=repo)
+        config.write_text(f"sources: [{ACCEPTED}]\n", encoding="utf-8")
+        manifest.unlink()
+
+        args, _ = arguments(tmp_path / "data", register=repo)
+        release_manifest = args[1] / "manifest.json"
+        write_json(
+            release_manifest, json.loads(release_manifest.read_bytes()) | {"sources": [REJECTED]}
+        )
+        assert run(*args) == 1
+
+        errors = capsys.readouterr().err
+        for path in (config, manifest):
+            assert any(
+                str(path.relative_to(repo)) in line and f"'{REJECTED}' is rejected" in line
+                for line in errors.splitlines()
+            )
+        assert any(
+            line.startswith("sources: ")
+            and f"manifest.json: $.sources[0]: '{REJECTED}' is rejected" in line
+            for line in errors.splitlines()
+        )
+        out = tmp_path / "data" / "release"
+        assert not out.exists() and not record_of(out).exists()
+
     def test_a_passing_build_writes_a_pass_record_beside_the_release(self, tmp_path):
         repo, release, _ = built(tmp_path)
 
@@ -298,14 +329,15 @@ class TestPassRecord:
 
 
 class TestRefused:
+    @pytest.mark.parametrize("old_version", [1, 2])
     def test_a_legacy_record_does_not_attest_that_the_build_inputs_were_committed(
-        self, tmp_path, capsys
+        self, tmp_path, capsys, old_version
     ):
         repo, release, excluded = built(tmp_path)
-        rewrite(release, version=1)
+        rewrite(release, version=old_version)
 
         assert run(*publish_args(release, excluded, repo)) == 1
-        assert "pass record version 1; rebuild" in capsys.readouterr().err
+        assert f"pass record version {old_version}; rebuild" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         ("how", "path"),

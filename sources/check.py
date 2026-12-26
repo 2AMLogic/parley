@@ -34,6 +34,10 @@ class GateResult:
     problems: list[str]
 
 
+def _scan_directory(name: str) -> bool:
+    return not name.startswith(".") and name not in SKIP_DIRS
+
+
 def _data_files(directory: Path) -> list[Path]:
     """Every YAML or JSON file below ``directory``, in name order.
 
@@ -41,16 +45,20 @@ def _data_files(directory: Path) -> list[Path]:
     """
     found = []
     for current, dirnames, filenames in os.walk(directory):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if _scan_directory(d))
         found.extend(
             Path(current, name) for name in sorted(filenames) if Path(name).suffix in DATA_SUFFIXES
         )
     return found
 
 
-def _is_scanned(path: Path, root: Path) -> bool:
-    relative = path.relative_to(root)
-    return relative.parts[0] == TRAINING_DIR or path.stem == MANIFEST_STEM
+def is_repository_input(relative: Path) -> bool:
+    """Whether the source gate reads this repository-relative path in a checkout or Git tree."""
+    return (
+        relative.suffix in DATA_SUFFIXES
+        and (relative.parts[0] == TRAINING_DIR or relative.stem == MANIFEST_STEM)
+        and all(_scan_directory(name) for name in relative.parts[:-1])
+    )
 
 
 def find_data_files(root: Path) -> list[Path]:
@@ -59,7 +67,8 @@ def find_data_files(root: Path) -> list[Path]:
     Training configs are every YAML or JSON file under ``training/``. Dataset manifests are
     files named ``manifest`` with one of those extensions.
     """
-    return [path.relative_to(root) for path in _data_files(root) if _is_scanned(path, root)]
+    relative_paths = (path.relative_to(root) for path in _data_files(root))
+    return [path for path in relative_paths if is_repository_input(path)]
 
 
 def named_sources(document: Any, where: str = "$") -> Iterator[tuple[str, Any]]:
@@ -140,14 +149,10 @@ def _label(path: Path, root: Path) -> str:
         return str(path)
 
 
-def check(
-    root: Path, extra_paths: Sequence[Path] = (), *, register_path: Path | None = None
-) -> GateResult:
-    """Check the repository and extra paths against its register or a pinned copy of it."""
+def check(root: Path, extra_paths: Sequence[Path] = ()) -> GateResult:
+    """Check the repository and extra paths against its register."""
     try:
-        register = load_register(
-            register_path if register_path is not None else root / REGISTER_FILE
-        )
+        register = load_register(root / REGISTER_FILE)
     except RegisterError as error:
         return GateResult([], [f"{REGISTER_FILE}: {problem}" for problem in error.errors])
 

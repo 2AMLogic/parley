@@ -239,8 +239,13 @@ def assert_release_tree(hub, repo, plan):
     return revision
 
 
-def new_build(tmp_path, repo, *, version, audio):
+def new_build(tmp_path, repo, *, version, audio, excluded=None, first_speaker="S0001"):
     originals, state, fills = example(tmp_path)
+    if first_speaker != "S0001":
+        speaker = originals / "speakers/S0001.json"
+        for path in (speaker, originals / SESSION, originals / "manifest.json"):
+            path.write_bytes(path.read_bytes().replace(b"S0001", first_speaker.encode("ascii")))
+        speaker.rename(speaker.with_name(f"{first_speaker}.json"))
     session = read_json(originals / SESSION)
     assert session["tracks"][0]["audio"] == AUDIO
     renamed = originals / audio
@@ -251,7 +256,9 @@ def new_build(tmp_path, repo, *, version, audio):
     manifest = originals / "manifest.json"
     write_json(manifest, read_json(manifest) | {"version": version})
     screen(originals, state, fills)
-    args, excluded = build_arguments(tmp_path, originals, state, fills, register=repo)
+    args, excluded = build_arguments(
+        tmp_path, originals, state, fills, register=repo, excluded=excluded
+    )
     assert main([str(arg) for arg in args]) == 0
     return plan_for(repo, tmp_path / "release", excluded)
 
@@ -393,6 +400,37 @@ def test_a_delayed_retry_cannot_restore_files_removed_in_a_later_version(
     assert remote_ref(origin, older.tag) and remote_ref(origin, newer.tag)
 
 
+def test_a_delayed_first_upload_checks_withdrawals_against_its_hub_parent(tmp_path, hub):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    older = plan_for(repo, release, excluded)
+    newer = new_build(
+        tmp_path / "next",
+        repo,
+        version="0.2.0",
+        audio="audio/new.flac",
+        excluded=excluded,
+        first_speaker="S0003",
+    )
+    host = publish.HuggingFace("test-hub-token")
+
+    def publish_after_withdrawal(request):
+        if request.url.path == f"{API}/revision/main":
+            hub.on_request = None
+            assert remote_ref(origin, f"parley-pending/{older.tag}")
+            excluded.write_text("S0001\n", encoding="utf-8")
+            assert publish.publish(newer, root=repo, host=host) == []
+
+    hub.on_request = publish_after_withdrawal
+    problems = publish.publish(older, root=repo, host=host)
+
+    assert any(p.step == "withdrawals" and "S0001" in p.message for p in problems)
+    assert hub.attempted_commits == [hub.initial]
+    assert hub.head == assert_release_tree(hub, repo, newer)
+    assert "speakers/S0001.json" not in hub.trees[hub.head] and AUDIO not in hub.trees[hub.head]
+    assert remote_ref(origin, newer.tag) and not remote_ref(origin, older.tag)
+
+
 @pytest.mark.parametrize(
     ("phase", "diagnostic"), [("upload", "upload failed"), ("verify", "cannot verify")]
 )
@@ -482,4 +520,25 @@ def test_an_sdk_noop_does_not_tag_unrelated_hub_history(tmp_path, hub):
 
     assert len(problems) == 1 and "does not record this release's identity" in problems[0].message
     assert not hub.attempted_commits
+    assert not remote_ref(origin, plan.tag)
+
+
+def test_a_retry_rechecks_withdrawals_before_tagging_an_existing_revision(tmp_path, hub):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    plan = plan_for(repo, release, excluded)
+    host = publish.HuggingFace("test-hub-token")
+
+    def interrupt_verification(revision):
+        raise KeyboardInterrupt
+
+    hub.on_verify = interrupt_verification
+    with pytest.raises(KeyboardInterrupt):
+        publish.publish(plan, root=repo, host=host)
+    hub.on_verify = lambda revision: excluded.write_text("S0001\n", encoding="utf-8")
+
+    problems = publish.publish(plan, root=repo, host=host)
+
+    assert any(p.step == "withdrawals" and "S0001" in p.message for p in problems)
+    assert hub.attempted_commits == [hub.initial]
     assert not remote_ref(origin, plan.tag)

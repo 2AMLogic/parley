@@ -54,8 +54,11 @@ required, so that a model trained on Parley data cannot be released with a card 
 not: the model card starts with a front matter that repeats it, `parley-dataset: none` with the
 sources under `parley-sources`, or the release's name and version. A card with neither fails
 `release.versioning.card_problems`, the rule every model card follows before it is published
-([`docs/releasing.md`](../../docs/releasing.md#model-releases)). The declaration is the author's:
-the pipeline cannot yet see where a run's pairs came from.
+([`docs/releasing.md`](../../docs/releasing.md#model-releases)). The author declares the origin of
+the pairs. Each encoded split stores the dataset declaration and source IDs. Standalone training checks
+both the training and development splits against the config before fitting the model. For older splits
+without these fields, check the config against the original pairs and run `encode` again with the
+same tokenizer.
 
 ## Running
 
@@ -265,7 +268,8 @@ A fine-tune is a new run whose config sets `train.init_from` to the name of an e
 whose `data/` holds the Parley pairs as `train.tsv`, `dev.tsv` and `test.tsv` (a source sentence, a
 tab, a target sentence). Use the vocabulary from the earlier run. If its checkpoint names a Parley
 release, the fine-tune must declare the same release in `dataset`. The model card records the
-initial checkpoint and the dataset name and version.
+initial checkpoint and the dataset name and version. The derived checkpoint and card credit the
+sources of the initial weights alongside the fine-tuning sources, including across successive runs.
 
 ## Tests
 

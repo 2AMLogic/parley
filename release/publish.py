@@ -45,6 +45,11 @@ class _HubProblem(ValueError):
     """A diagnostic produced locally and safe to report without SDK exception details."""
 
 
+class _WithdrawalRefusal(Exception):
+    def __init__(self, problems: list[str]):
+        self.problems = problems
+
+
 @dataclass(frozen=True)
 class Plan:
     """What a publish would do: which release, to where, and under which tag."""
@@ -121,6 +126,10 @@ class HuggingFace:
         # The Hub enforces parent_commit for this single commit, including every deletion.
         # upload_folder can split an upload into batches whose parent is only checked once.
         title, _, description = message.partition("\n")
+        # Check withdrawals against the snapshot after pinning main, immediately before
+        # submitting its files. A concurrent replacement invalidates this same parent.
+        if problems := withdrawals_problems(folder, plan.excluded):
+            raise _WithdrawalRefusal(problems)
         commit = api.create_commit(
             repo_id=plan.repo_id,
             repo_type=plan.kind,
@@ -483,6 +492,8 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
 
     try:
         revision = saved or host.upload(plan, snapshot, _message(plan))
+    except _WithdrawalRefusal as error:
+        return [Problem(WITHDRAWALS, message) for message in error.problems]
     except Exception as error:
         return [Problem(HOST, f"{plan.url}: the upload failed: {_host_error(error, host.token)}")]
 
@@ -493,6 +504,10 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
     except Exception as error:
         detail = _host_error(error, host.token)
         return [Problem(HOST, f"{plan.url}: cannot verify the publication: {detail}")]
+
+    # A retry can reach the tag step through a saved or historical revision, without uploading.
+    if problems := withdrawals_problems(snapshot, plan.excluded):
+        return [Problem(WITHDRAWALS, message) for message in problems]
 
     try:
         # Reuse the verified revision when retrying a failed Git push, and fence local edits.

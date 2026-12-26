@@ -43,7 +43,6 @@ def run(
     sources: Sequence[str],
     earlier: Sequence[Path],
     excluded: Path,
-    register_path: Path | None = None,
 ) -> list[Found]:
     """Every problem the gates find in the built ``release``, each with the gate that found it.
 
@@ -53,7 +52,7 @@ def run(
     found = (
         (SCHEMA, schema_problems(release, earlier)),
         (SCREENING, screening_problems(release, originals, state_dir, fills_dir)),
-        (SOURCES, sources_problems(root, release, register, sources, register_path=register_path)),
+        (SOURCES, sources_problems(root, release, register, sources)),
         (WITHDRAWALS, withdrawals_problems(release, excluded)),
         (AUDIO, audio_problems(release)),
     )
@@ -89,15 +88,13 @@ def sources_problems(
     release: Path,
     register: Register | None,
     sources: Sequence[str],
-    *,
-    register_path: Path | None = None,
 ) -> list[str]:
     """``sources.check`` over the repository and the release, then each source named for it.
 
     A release manifest cannot name a source, so the sources that apply to the release are
     judged one at a time with ``sources.check.source_problem``.
     """
-    problems = check_sources(Path(root), [Path(release)], register_path=register_path).problems
+    problems = check_sources(Path(root), [Path(release)]).problems
     if register is None:
         return problems
     return problems + [

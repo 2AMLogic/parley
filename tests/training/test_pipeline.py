@@ -28,9 +28,11 @@ from training.mt.ternary import TernaryLinear
 from training.mt.translate import Translator
 
 
-def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[Config, Path]:
+def run_pipeline(
+    tmp_path: Path, name: str = "tiny-en-es", *, recipes=None, **settings
+) -> tuple[Config, Path]:
     """prepare, vocab, encode and train on the synthetic corpus; the config and run directory."""
-    recipes = corpus(tmp_path)
+    recipes = corpus(tmp_path) if recipes is None else recipes
     overrides = {"name": name} if name != CONFIG["name"] else {}
     overrides.update(settings)
     config = load(write_config(tmp_path, merged(CONFIG, **overrides) if overrides else None))
@@ -582,6 +584,7 @@ def test_a_fine_tune_keeps_the_checkpoints_dataset_provenance(
     fine = tmp_path / "finetune-en-es"
     shutil.copytree(work / "data", fine / "data")
     shutil.copy(work / vocabulary.VOCABULARY_FILE, fine / vocabulary.VOCABULARY_FILE)
+    train.encode(config, fine)
     if not accepted:
         with pytest.raises(MtError, match=r"checkpoint used Parley release parley 0\.1\.0"):
             train.run(config, fine, "cpu")
@@ -598,6 +601,69 @@ def test_a_fine_tune_keeps_the_checkpoints_dataset_provenance(
     text = card.model_card(fine)
     assert "Initialised from" in text and "has not been fine-tuned" not in text
     assert yaml.safe_load(text.split("---\n", 2)[1])["parley-dataset"] == child_dataset
+    assert versioning.card_problems(text) == []
+
+
+@pytest.mark.parametrize(
+    ("split", "field"), [("train", "dataset"), ("dev", "dataset"), ("train", "sources")]
+)
+def test_standalone_training_checks_provenance_in_each_encoded_split(tmp_path, split, field):
+    install_register(tmp_path)
+    release = {"name": "parley", "version": "0.1.0"}
+    _, parent = run_pipeline(tmp_path, dataset=release, train={"max_steps": 1})
+    change = (
+        {"dataset": "none"}
+        if field == "dataset"
+        else {"dataset": release, "sources": ["un-parallel-corpus"]}
+    )
+    config = load(write_config(tmp_path, merged(CONFIG, name="standalone", **change)))
+    work = tmp_path / config.name
+    shutil.copytree(parent / "data", work / "data")
+    shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+    train.encode(config, work)
+    shutil.copy(parent / "data" / f"{split}.pt", work / "data" / f"{split}.pt")
+
+    with pytest.raises(MtError, match=rf"{split}\.pt.*{field}"):
+        train.run(config, work, "cpu")
+    assert not (work / "run.json").exists() and not (work / "best.pt").exists()
+
+
+def test_legacy_splits_can_be_reencoded_with_their_declared_provenance(tmp_path):
+    install_register(tmp_path)
+    config, work = run_pipeline(tmp_path, train={"max_steps": 1})
+    path = work / "data" / "train.pt"
+    legacy = train.load_encoded(path)
+    del legacy["dataset"], legacy["sources"]
+    torch.save(legacy, path)
+
+    with pytest.raises(MtError, match="run encode again"):
+        train.run(config, work, "cpu")
+    train.encode(config, work)
+    assert train.run(config, work, "cpu")["sources"] == config.sources
+
+
+def test_a_fine_tune_attributes_sources_from_its_initial_checkpoint(tmp_path):
+    install_register(tmp_path)
+    un = "un-parallel-corpus"
+    recipes = corpus(tmp_path)
+    _, parent = run_pipeline(tmp_path, sources=[un], recipes={un: recipes["europarl"]})
+    config = load(
+        write_config(tmp_path, merged(CONFIG, name="child", train={"init_from": parent.name}))
+    )
+    work = tmp_path / config.name
+    data.prepare(config, work, recipes)
+    shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+    train.encode(config, work)
+
+    run = train.run(config, work, "cpu")
+
+    assert run["config"]["sources"] == ["europarl"]
+    assert sorted(run["sources"]) == ["europarl", un]
+    for file in ("last.pt", "best.pt"):
+        assert torch.load(work / file, weights_only=True)["sources"] == run["sources"]
+    text = card.model_card(work)
+    assert yaml.safe_load(text.split("---\n", 2)[1])["parley-sources"] == run["sources"]
+    assert card.UN_ACKNOWLEDGEMENT in text and "- UN Parallel Corpus: " in text
     assert versioning.card_problems(text) == []
 
 
