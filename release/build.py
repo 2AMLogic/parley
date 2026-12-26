@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from release import gates
+from release import gates, record
 from release.gates import SCREENING
 from release.notices import write_notices
 from screening.apply import apply_release
@@ -55,15 +55,16 @@ def build_release(
     checked against.
 
     The release is built beside ``out`` and moved there only when no gate finds a problem, so a
-    build that fails leaves nothing at ``out``. Nothing is published. The problems come back in
-    the order they were found.
+    build that fails leaves nothing at ``out``. Its pass record, the proof that every gate passed
+    and what the release held then, is written beside it: ``<out>.passed.json``. Nothing is
+    published. The problems come back in the order they were found.
     """
     shown = Path(out)
+    if os.path.lexists(shown):
+        return [Problem(BUILD, f"{shown}: already exists; choose a fresh directory")]
     originals, state_dir, out, root = (
         Path(one).resolve() for one in (originals, state_dir, out, root)
     )
-    if os.path.lexists(out):
-        return [Problem(BUILD, f"{shown}: already exists; choose a fresh directory")]
     if any(out.is_relative_to(private) for private in (originals, state_dir)):
         return [Problem(BUILD, f"{shown}: must be outside the originals and the review records")]
     try:
@@ -71,16 +72,24 @@ def build_release(
         holding = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
     except OSError as error:
         return [Problem(BUILD, f"{shown.parent}: {error.strerror or error}")]
-    staging = holding / out.name
+    staging = holding / "release"
+    commit = record.commit_of(root)
     try:
         found = apply_release(originals, state_dir, staging)
         if found:
             return [Problem(SCREENING, problem) for problem in found]
-        register = _register(root)
+        source_root = root
+        if commit is not None:
+            source_root = holding / "source-inputs"
+            try:
+                record.copy_source_inputs(root, commit, source_root)
+            except (OSError, ValueError) as error:
+                return [Problem(gates.SOURCES, str(error))]
+        register = _register(source_root / REGISTER_FILE)
         refs = list(dict.fromkeys(sources))
         problems = [
             Problem(BUILD, problem)
-            for problem in write_notices(staging, root, _accepted(register, refs))
+            for problem in write_notices(staging, root, _accepted(register, refs), commit=commit)
         ]
         if problems:
             return problems
@@ -89,7 +98,7 @@ def build_release(
             originals=originals,
             state_dir=state_dir,
             fills_dir=fills_dir,
-            root=root,
+            root=source_root,
             register=register,
             sources=refs,
             earlier=earlier,
@@ -97,18 +106,43 @@ def build_release(
         )
         if found:
             return [Problem(gate, problem) for gate, problem in found]
-        if os.path.lexists(out):
-            return [Problem(BUILD, f"{shown}: appeared during the build; choose a fresh directory")]
-        os.rename(staging, out)
-        return []
+        return _keep(staging, out, shown, commit)
     finally:
         shutil.rmtree(holding, ignore_errors=True)
 
 
-def _register(root: Path) -> Register | None:
-    """The register at ``root``, or ``None`` when it cannot be read; the sources gate says why."""
+def _keep(staging: Path, out: Path, shown: Path, commit: str | None) -> list[Problem]:
+    """Move the release that passed to ``out``, with its pass record beside it.
+
+    The record is written first, from the release while it is still out of the way: a build that
+    cannot write it leaves nothing at ``out``, and a record on its own publishes nothing. It is
+    kept outside the release because the screening gate refuses an unlisted file inside one.
+    """
+    passed = record.record_path(out)
+    staged_record = record.record_path(staging)
     try:
-        return load_register(root / REGISTER_FILE)
+        record.write(record.passed(staging, commit), staged_record)
+        # A hard link installs the complete record only if its name is free. Owning that
+        # name gives exactly one build the right to install this output directory.
+        os.link(staged_record, passed)
+    except FileExistsError:
+        return [Problem(BUILD, f"{passed}: already exists; choose a fresh output and pass record")]
+    except (OSError, ValueError) as error:
+        return [Problem(BUILD, f"the pass record could not be written beside {shown}: {error}")]
+    try:
+        if os.path.lexists(out):
+            raise FileExistsError("appeared during the build; choose a fresh directory")
+        os.rename(staging, out)
+    except OSError as error:
+        passed.unlink(missing_ok=True)
+        return [Problem(BUILD, f"{shown}: {error.strerror or error}")]
+    return []
+
+
+def _register(path: Path) -> Register | None:
+    """The register at ``path``; the sources gate reports any read or validation errors."""
+    try:
+        return load_register(path)
     except RegisterError:
         return None
 

@@ -17,8 +17,8 @@ under an open licence that allows commercial use.
 - **Dataset:** audio, transcripts and English–Spanish translations, with a fixed test set whose speakers never appear
   in training. The on-disk format is in [`docs/dataset-format.md`](docs/dataset-format.md).
 - **Releases:** one command builds a release from screened originals, with its dataset card, licence and attribution
-  file, and keeps it only when every gate passes. It never publishes. The steps are in
-  [`docs/releasing.md`](docs/releasing.md).
+  file, and keeps it only when every gate passes. It never publishes: a second command uploads a built release
+  and tags the repository, and only when asked. The steps are in [`docs/releasing.md`](docs/releasing.md).
 - **Ingest:** checks each uploaded track, keeps it, writes a mono 16 kHz copy and finds the stretches of speech
   to transcribe. See [`docs/ingest.md`](docs/ingest.md).
 - **Models:** small recognition and translation models trained only on data whose licences allow commercial use.

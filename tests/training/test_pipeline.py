@@ -10,6 +10,7 @@ import pytest
 import torch
 import yaml
 
+from release import versioning
 from tests.training.support import (
     CHECKPOINT_KEYS,
     CONFIG,
@@ -27,9 +28,11 @@ from training.mt.ternary import TernaryLinear
 from training.mt.translate import Translator
 
 
-def run_pipeline(tmp_path: Path, name: str = "tiny-en-es", **settings) -> tuple[Config, Path]:
+def run_pipeline(
+    tmp_path: Path, name: str = "tiny-en-es", *, recipes=None, **settings
+) -> tuple[Config, Path]:
     """prepare, vocab, encode and train on the synthetic corpus; the config and run directory."""
-    recipes = corpus(tmp_path)
+    recipes = corpus(tmp_path) if recipes is None else recipes
     overrides = {"name": name} if name != CONFIG["name"] else {}
     overrides.update(settings)
     config = load(write_config(tmp_path, merged(CONFIG, **overrides) if overrides else None))
@@ -87,7 +90,17 @@ def test_train_evaluate_and_write_a_model_card(tmp_path: Path):
         == metrics["test_set"]["pairs"]
     )
     text = card.model_card(work)
-    assert text.startswith("# Model card: tiny-en-es\n")
+    assert text.startswith(
+        "---\n"
+        "license: cc-by-4.0\n"
+        "parley-dataset: none\n"
+        "parley-sources:\n"
+        "- europarl\n"
+        "---\n"
+        "\n"
+        "# Model card: tiny-en-es\n"
+    )
+    assert versioning.card_problems(text) == []
     assert "Europarl" in text and "**chrF:**" in text and "## Known limits" in text
     assert "`python -m pip install --group mt .`" in text
     assert "| tiny-en-es | en → es |" in card.baseline([work])
@@ -113,6 +126,41 @@ def test_a_model_card_cites_only_the_sources_that_have_a_citation(tmp_path: Path
         f"  - Citation: {united_nations['citation']}",
         f"- Europarl: {europarl['licence_statement']}",
     ]
+
+
+@pytest.mark.parametrize("name", ["parley", "0123"])
+def test_a_model_card_names_the_parley_release_its_pairs_came_from(tmp_path: Path, name: str):
+    install_register(tmp_path)
+    release = {"name": name, "version": "0.1.0"}
+    work = tmp_path / "parley-en-es"
+    work.mkdir()
+    config = load(write_config(tmp_path, merged(CONFIG, name=work.name, dataset=release)))
+    write_json(work / "run.json", {"config": config.raw, "vocabulary_size": 300, "parameters": 1})
+
+    text = card.model_card(work)
+
+    _, header, body = text.split("---\n", 2)
+    assert yaml.safe_load(header)["parley-dataset"] == release
+    assert f"This run used Parley release `{name}` version `0.1.0`." in body
+    assert "no parley" not in body.lower()
+    assert "bootstrap" not in body.lower()
+    assert versioning.card_problems(text) == []
+
+
+def test_a_run_made_before_the_dataset_key_still_loads(tmp_path: Path):
+    install_register(tmp_path)
+    _, work = run_pipeline(tmp_path, train={"max_steps": 1})
+    run = read_json(work / "run.json")
+    del run["config"]["dataset"]
+    write_json(work / "run.json", run)
+    state = torch.load(work / "best.pt", weights_only=True)
+    del state["config"]["dataset"]
+    torch.save(state, work / "best.pt")
+
+    assert "parley-dataset: none\n" in card.model_card(work)
+    assert "| tiny-en-es | en → es |" in card.baseline([work])
+    translator = Translator.from_checkpoint(work / "best.pt", torch.device("cpu"))
+    assert translator.config.dataset is None
 
 
 def test_a_training_step_runs_under_bf16_autocast_on_the_cpu(
@@ -504,21 +552,46 @@ def test_a_manifest_without_its_language_or_files_is_refused(tmp_path: Path):
         backtranslate.read_manifest(tmp_path / "bad.yml")
 
 
-def test_a_trained_run_can_seed_a_fine_tune(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("parent_version", "child_version", "accepted"),
+    [
+        (None, None, True),
+        (None, "0.1.0", True),
+        ("0.1.0", "0.1.0", True),
+        ("0.1.0", None, False),
+        ("0.1.0", "0.2.0", False),
+    ],
+)
+def test_a_fine_tune_keeps_the_checkpoints_dataset_provenance(
+    tmp_path: Path, parent_version, child_version, accepted
+):
     install_register(tmp_path)
-    _, work = run_pipeline(tmp_path)
+    parent_dataset = {"name": "parley", "version": parent_version} if parent_version else "none"
+    child_dataset = {"name": "parley", "version": child_version} if child_version else "none"
+    _, work = run_pipeline(tmp_path, dataset=parent_dataset)
     config = load(
         write_config(
             tmp_path,
             merged(
-                CONFIG, name="finetune-en-es", train={"init_from": "tiny-en-es", "max_steps": 2}
+                CONFIG,
+                name="finetune-en-es",
+                dataset=child_dataset,
+                train={"init_from": "tiny-en-es", "max_steps": 2},
             ),
             "finetune.yml",
         )
     )
     fine = tmp_path / "finetune-en-es"
-    shutil.copytree(work / "data", fine / "data")
+    shutil.copytree(work / "data", fine / "data", ignore=shutil.ignore_patterns("prepare.json"))
     shutil.copy(work / vocabulary.VOCABULARY_FILE, fine / vocabulary.VOCABULARY_FILE)
+    train.encode(config, fine)
+    if not accepted:
+        with pytest.raises(MtError, match=r"checkpoint used Parley release parley 0\.1\.0"):
+            train.run(config, fine, "cpu")
+        assert not (fine / "run.json").exists()
+        assert not (fine / "best.pt").exists()
+        return
+
     record = train.run(config, fine, "cpu")
     assert record["init_from"] == {
         "run": "tiny-en-es",
@@ -527,6 +600,132 @@ def test_a_trained_run_can_seed_a_fine_tune(tmp_path: Path):
     assert record["steps"] == 2
     text = card.model_card(fine)
     assert "Initialised from" in text and "has not been fine-tuned" not in text
+    assert yaml.safe_load(text.split("---\n", 2)[1])["parley-dataset"] == child_dataset
+    assert versioning.card_problems(text) == []
+
+
+@pytest.mark.parametrize("field", ["sources", "dataset", "digest"])
+def test_standalone_encoding_refuses_to_relabel_prepared_pairs(tmp_path, capsys, field):
+    install_register(tmp_path)
+    release = {"name": "parley", "version": "0.1.0"}
+    un = "un-parallel-corpus"
+    fixture = corpus(tmp_path)
+    _, work = run_pipeline(
+        tmp_path,
+        sources=[un],
+        dataset=release,
+        recipes={un: fixture["europarl"]},
+        train={"max_steps": 1},
+    )
+    before = {split: sha256_file(work / "data" / f"{split}.pt") for split in data.SPLITS}
+    declared = {"sources": [un], "dataset": release}
+    error = f"prepared {field}"
+    if field == "sources":
+        declared["sources"] = ["europarl"]
+    elif field == "dataset":
+        declared["dataset"] = "none"
+    else:
+        with (work / "data" / "test.tsv").open("a", encoding="utf-8") as handle:
+            handle.write("another pair\totro par\n")
+        error = "does not match the digest"
+    config = write_config(tmp_path, merged(CONFIG, **declared))
+
+    assert main(["encode", "--config", str(config), "--work-dir", str(work)]) == 1
+
+    assert error in capsys.readouterr().err
+    assert read_json(work / "data" / "prepare.json")["dataset"] == release
+    assert {split: sha256_file(work / "data" / f"{split}.pt") for split in data.SPLITS} == before
+    encoded = train.load_encoded(work / "data" / "train.pt")
+    assert encoded["sources"] == [un] and encoded["dataset"] == release
+
+
+@pytest.mark.parametrize(
+    ("split", "field"), [("train", "dataset"), ("dev", "dataset"), ("train", "sources")]
+)
+def test_standalone_training_checks_provenance_in_each_encoded_split(tmp_path, split, field):
+    install_register(tmp_path)
+    release = {"name": "parley", "version": "0.1.0"}
+    _, parent = run_pipeline(tmp_path, dataset=release, train={"max_steps": 1})
+    change = (
+        {"dataset": "none"}
+        if field == "dataset"
+        else {"dataset": release, "sources": ["un-parallel-corpus"]}
+    )
+    config = load(write_config(tmp_path, merged(CONFIG, name="standalone", **change)))
+    work = tmp_path / config.name
+    shutil.copytree(parent / "data", work / "data", ignore=shutil.ignore_patterns("prepare.json"))
+    shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+    train.encode(config, work)
+    shutil.copy(parent / "data" / f"{split}.pt", work / "data" / f"{split}.pt")
+
+    with pytest.raises(MtError, match=rf"{split}\.pt.*{field}"):
+        train.run(config, work, "cpu")
+    assert not (work / "run.json").exists() and not (work / "best.pt").exists()
+
+
+def test_legacy_splits_can_be_reencoded_with_their_declared_provenance(tmp_path):
+    install_register(tmp_path)
+    config, work = run_pipeline(tmp_path, train={"max_steps": 1})
+    path = work / "data" / "train.pt"
+    legacy = train.load_encoded(path)
+    del legacy["dataset"], legacy["sources"]
+    torch.save(legacy, path)
+
+    with pytest.raises(MtError, match="run encode again"):
+        train.run(config, work, "cpu")
+    train.encode(config, work)
+    assert train.run(config, work, "cpu")["sources"] == config.sources
+
+
+def test_a_fine_tune_attributes_sources_from_its_initial_checkpoint(tmp_path):
+    install_register(tmp_path)
+    un = "un-parallel-corpus"
+    recipes = corpus(tmp_path)
+    _, parent = run_pipeline(tmp_path, sources=[un], recipes={un: recipes["europarl"]})
+    config = load(
+        write_config(tmp_path, merged(CONFIG, name="child", train={"init_from": parent.name}))
+    )
+    work = tmp_path / config.name
+    data.prepare(config, work, recipes)
+    shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+    train.encode(config, work)
+
+    run = train.run(config, work, "cpu")
+
+    assert run["config"]["sources"] == ["europarl"]
+    assert sorted(run["sources"]) == ["europarl", un]
+    for file in ("last.pt", "best.pt"):
+        assert torch.load(work / file, weights_only=True)["sources"] == run["sources"]
+    text = card.model_card(work)
+    assert yaml.safe_load(text.split("---\n", 2)[1])["parley-sources"] == run["sources"]
+    assert card.UN_ACKNOWLEDGEMENT in text and "- UN Parallel Corpus: " in text
+    assert versioning.card_problems(text) == []
+
+
+def test_a_fine_tune_rechecks_inherited_sources_in_the_current_register(tmp_path):
+    register_path = install_register(tmp_path)
+    un = "un-parallel-corpus"
+    recipes = corpus(tmp_path)
+    _, parent = run_pipeline(
+        tmp_path, sources=[un], recipes={un: recipes["europarl"]}, train={"max_steps": 1}
+    )
+    config_path = write_config(
+        tmp_path, merged(CONFIG, name="child", train={"init_from": parent.name})
+    )
+    config = load(config_path)
+    work = tmp_path / config.name
+    data.prepare(config, work, recipes)
+    shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+    train.encode(config, work)
+    register = yaml.safe_load(register_path.read_text())
+    register["sources"][un].pop("accepted_by")
+    register["sources"][un].update(status="rejected", rejected_reason="fixture approval withdrawn")
+    register_path.write_text(yaml.safe_dump(register))
+
+    with pytest.raises(MtError, match=r"'un-parallel-corpus' is rejected in sources.yml"):
+        train.run(config, work, "cpu")
+
+    assert not (work / "run.json").exists() and not (work / "best.pt").exists()
 
 
 def test_training_is_refused_when_encoding_leaves_no_training_pairs(tmp_path: Path):

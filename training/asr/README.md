@@ -14,7 +14,11 @@ Two models share one pipeline:
 
 Both are wav2vec 2.0 base models (95 million parameters) with a CTC head, about 360 MB of weights,
 which train on one consumer GPU and transcribe on a CPU. Their cards are in
-[`model_cards/`](model_cards/); results go in [`BASELINE_WER.md`](BASELINE_WER.md).
+[`model_cards/`](model_cards/); results go in [`BASELINE_WER.md`](BASELINE_WER.md). Each card's
+front matter says that no Parley release was trained on yet (`parley-dataset: none`) and lists its
+sources; a card for a model fine-tuned on Parley's recordings names that release by `name` and
+`version` instead, and `python -m release check-card` checks the rule
+([`docs/releasing.md`](../../docs/releasing.md#model-releases)).
 
 **Status:** the scripts and configs are complete and pass their smoke runs. Neither model has been
 trained on the full data yet, so there are no word error rates; that needs the GPU run described

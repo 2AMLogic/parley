@@ -287,6 +287,7 @@ def prepare(config: Config, work_dir: Path, corpora: dict[str, Texts] = CORPORA)
         os.replace(data_dir / f"{split}.full.tsv", data_dir / f"{split}.tsv")
     record = {
         "sources": config.sources,
+        "dataset": config.raw["dataset"],
         "direction": config.raw["direction"],
         "limits": asdict(limits),
         "pairs": counts,

@@ -1,3 +1,12 @@
+---
+license: cc-by-4.0
+parley-dataset: none
+parley-sources:
+  - wav2vec2-base-960h
+  - librispeech
+  - voxpopuli
+---
+
 # Parley English speech recognition, wav2vec 2.0 base (`asr-en-base`)
 
 | | |

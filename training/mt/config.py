@@ -1,7 +1,10 @@
 """Training configurations: strict YAML, refused unless the source register accepts every input.
 
 A config names each external input it uses under ``sources``. The licence gate (``sources.check``)
-reads that key in CI; ``load`` runs the same gate before any stage of the pipeline runs.
+reads that key in CI; ``load`` runs the same gate before any stage of the pipeline runs. It says
+under ``dataset`` which Parley release its training pairs came from, or ``none``, so that a model
+card can name it and a model trained on Parley data cannot pass as one that was not. A config
+stored by a run made before that key existed is still read (``Config.from_record``).
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from release.versioning import NONE, SLUG, VERSION
 from sources.check import check_documents
 from sources.datafiles import DataFileError, read_documents
 from sources.register import REGISTER_FILE, Register, RegisterError, load_register
@@ -70,6 +74,7 @@ TOP_RULES: dict[str, tuple] = {
     "direction": ("direction", None, None, None),
     "seed": ("int", 1234, 0, 2**32 - 1),
     "sources": ("sources", None, None, None),
+    "dataset": ("dataset", None, None, None),
     "known_limits": ("text-list", [], None, None),
     "eval": ("section", None, None, None),
 }
@@ -103,6 +108,12 @@ class Config:
         return list(self.raw["sources"])
 
     @property
+    def dataset(self) -> dict[str, str] | None:
+        """The Parley release the training pairs came from, by ``name`` and ``version``, or
+        ``None`` when the config says, as ``none``, that no Parley release was used."""
+        return None if self.raw["dataset"] == NONE else self.raw["dataset"]
+
+    @property
     def known_limits(self) -> list[str]:
         return list(self.raw["known_limits"])
 
@@ -114,6 +125,18 @@ class Config:
     def from_dict(cls, raw: Any, *, path: Path | None = None) -> Config:
         """Validate an already-loaded configuration; ``MtError`` lists what is wrong with it."""
         return _from_dict(raw, path=path)
+
+    @classmethod
+    def from_record(cls, raw: Any) -> Config:
+        """The configuration stored in a run record or a checkpoint, validated as ``from_dict``
+        validates it, except that ``dataset`` may be absent and then reads as ``none``.
+
+        A record written without the key predates every Parley release, so none was used. A
+        config file must still say so itself.
+        """
+        if isinstance(raw, dict) and "dataset" not in raw:
+            raw = {**raw, "dataset": NONE}
+        return _from_dict(raw)
 
     def __getattr__(self, section: str) -> dict[str, Any]:
         rules = object.__getattribute__(self, "raw")
@@ -170,6 +193,29 @@ def _section(raw: dict, name: str) -> dict[str, Any]:
     return filled
 
 
+def _dataset(value: Any) -> str | dict[str, str]:
+    """``none``, or the ``name`` and ``version`` of the Parley release the pairs came from.
+
+    ``none`` is kept as written, so that a validated config reads the same when it is read back
+    from a run record.
+    """
+    if value == NONE:
+        return NONE
+    if (
+        isinstance(value, dict)
+        and set(value) == {"name", "version"}
+        and isinstance(value["name"], str)
+        and SLUG.fullmatch(value["name"])
+        and isinstance(value["version"], str)
+        and VERSION.fullmatch(value["version"])
+    ):
+        return {"name": value["name"], "version": value["version"]}
+    raise MtError(
+        f"'dataset' must be `{NONE}`, or the name and version of the Parley release the training "
+        "pairs came from, as its manifest has them"
+    )
+
+
 def _test_set(value: Any) -> Any:
     if value in TEST_SETS or (
         isinstance(value, dict)
@@ -192,7 +238,7 @@ def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
         problems.append(
             f"unknown top-level key{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}"
         )
-    for key in ("name", "direction", "sources"):
+    for key in ("name", "direction", "sources", "dataset"):
         if key not in raw:
             problems.append(f"'{key}' is missing")
     if problems:
@@ -222,6 +268,10 @@ def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
                 f"{where}: 'sources' must list source ids without surrounding spaces, not {ref!r}"
             )
     filled["sources"] = list(dict.fromkeys(sources))
+    try:
+        filled["dataset"] = _dataset(raw["dataset"])
+    except MtError as error:
+        raise MtError(f"{where}: {error}") from None
     limits = raw.get("known_limits", [])
     if not isinstance(limits, list) or not all(
         isinstance(item, str) and item.strip() for item in limits

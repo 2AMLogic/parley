@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from release import record
 from release.__main__ import main
 from screening.apply import MASK
 from screening.screen import screen_release
@@ -95,7 +96,10 @@ class TestDryRun:
         assert files(out) == RELEASE
         assert leftovers(tmp_path) == []
         captured = capsys.readouterr()
-        assert captured.out == f"OK: release built at {out}; it is not published\n"
+        passed = out.with_name(out.name + record.PASSED)
+        assert captured.out == (
+            f"OK: release built at {out}; its pass record is at {passed}; it is not published\n"
+        )
         assert captured.err == ""
 
     def test_every_record_is_written_with_its_splits_and_texts(self, tmp_path):

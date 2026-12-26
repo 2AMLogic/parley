@@ -84,7 +84,10 @@ def screening_problems(
 
 
 def sources_problems(
-    root: Path, release: Path, register: Register | None, sources: Sequence[str]
+    root: Path,
+    release: Path,
+    register: Register | None,
+    sources: Sequence[str],
 ) -> list[str]:
     """``sources.check`` over the repository and the release, then each source named for it.
 
