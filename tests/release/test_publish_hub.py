@@ -32,8 +32,13 @@ ATTRIBUTES = b"*.flac filter=lfs\n"
 class OfflineHub:
     """A dataset with immutable trees and a compare-and-swap main ref."""
 
-    def __init__(self, response, width):
+    def __init__(self, response, width, repo_id=REPO_ID):
         self.response = response
+        self.repo_id = repo_id
+        self.dataset = f"/datasets/{repo_id}"
+        self.api = f"/api{self.dataset}"
+        self.stages = {}
+        self.lfs_objects = {}
         self.initial = "0" * width
         self.head = self.initial
         self.trees = {self.initial: {".gitattributes": ATTRIBUTES}}
@@ -56,21 +61,65 @@ class OfflineHub:
         authenticated = authorization is not None
         if self.on_request:
             self.on_request(request)
+        if path == "/api/repos/create":
+            assert authenticated and request.method == "POST"
+            options = json.loads(request.read())
+            assert (options["organization"], options["type"]) == ("2AMLogic", "dataset")
+            name = options["name"]
+            if name == NAME:
+                assert options.get("visibility") == "public" or options.get("private") is False
+                return self.response(409, json={"url": f"https://huggingface.co{DATASET}"})
+            assert name.startswith("parley-staging-")
+            assert options.get("visibility") == "private" or options.get("private") is True
+            stage_id = f"2AMLogic/{name}"
+            stage = OfflineHub(self.response, len(self.initial), stage_id)
+            stage.private = True
+            stage.bad_file = self.bad_file
+            self.stages[stage_id] = stage
+            return self.response(200, json={"url": f"https://huggingface.co{stage.dataset}"})
+        if path == "/api/repos/delete":
+            assert authenticated and request.method == "DELETE"
+            options = json.loads(request.read())
+            del self.stages[f"{options['organization']}/{options['name']}"]
+            return self.response(200, json={})
+        for stage in self.stages.copy().values():
+            if path.startswith((f"{stage.api}/", f"{stage.dataset}/", f"{stage.dataset}.git/")):
+                assert authenticated or request.method == "PUT"
+                return stage.serve(request, authenticated)
+        return self.serve(request, authenticated)
+
+    def serve(self, request, authenticated):
+        path = request.url.path
+        lfs = f"{self.dataset}.git/info/lfs/objects"
+        if request.method == "PUT" and path.startswith(f"{lfs}/"):
+            oid = path.rsplit("/", 1)[-1]
+            content = request.read()
+            assert hashlib.sha256(content).hexdigest() == oid
+            self.lfs_objects[oid] = content
+            return self.response(200)
         if request.method == "POST":
             assert authenticated
             payload = request.read()
-            if path == "/api/repos/create":
-                options = json.loads(payload)
-                assert (options["organization"], options["name"], options["type"]) == (
-                    "2AMLogic",
-                    NAME,
-                    "dataset",
+            if path == f"{lfs}/batch":
+                batch = json.loads(payload)
+                assert batch["operation"] == "upload"
+                return self.response(
+                    200,
+                    json={
+                        "objects": [
+                            item
+                            | {
+                                "actions": {
+                                    "upload": {"href": f"https://huggingface.co{lfs}/{item['oid']}"}
+                                }
+                            }
+                            for item in batch["objects"]
+                        ]
+                    },
                 )
-                assert options.get("visibility") == "public" or options.get("private") is False
-                return self.response(409, json={"url": f"https://huggingface.co{DATASET}"})
             if path == "/api/validate-yaml":
                 return self.response(200, json={})
-            if path == f"{API}/preupload/main":
+            if path == f"{self.api}/preupload/main":
                 ignore_audio = self.trees[self.head].get(".gitignore") == b"*.flac\n"
                 return self.response(
                     200,
@@ -78,7 +127,9 @@ class OfflineHub:
                         "files": [
                             {
                                 "path": entry["path"],
-                                "uploadMode": "regular",
+                                "uploadMode": "lfs"
+                                if entry["path"].endswith(".flac")
+                                else "regular",
                                 "shouldIgnore": ignore_audio and entry["path"].endswith(".flac"),
                                 "oid": self.existing_blob(entry["path"]),
                             }
@@ -86,35 +137,35 @@ class OfflineHub:
                         ]
                     },
                 )
-            if path == f"{API}/commit/main":
+            if path == f"{self.api}/commit/main":
                 return self.commit(payload)
-        if path.startswith(f"{API}/revision/"):
-            revision = path.removeprefix(f"{API}/revision/")
+        if path.startswith(f"{self.api}/revision/"):
+            revision = path.removeprefix(f"{self.api}/revision/")
             assert request.method == "GET"
-            assert authenticated == (revision == "main")
+            assert authenticated == (self.private or revision == "main")
             return self.response(
                 200,
                 json={
-                    "id": REPO_ID,
+                    "id": self.repo_id,
                     "private": self.private,
                     "gated": self.gated,
                     "sha": self.head if revision == "main" else revision,
                 },
             )
-        if path.startswith(f"{API}/tree/"):
-            revision = path.removeprefix(f"{API}/tree/")
+        if path.startswith(f"{self.api}/tree/"):
+            revision = path.removeprefix(f"{self.api}/tree/")
             assert request.url.params["recursive"] == "true"
             if authenticated and revision == self.initial and self.parent_reads:
                 self.parent_reads.wait(timeout=10)
             if not authenticated and self.on_verify:
                 self.on_verify(revision)
             return self.response(200, json=list(self.entries(revision)))
-        if path.startswith(f"{API}/commits/"):
-            revision = path.removeprefix(f"{API}/commits/")
+        if path.startswith(f"{self.api}/commits/"):
+            revision = path.removeprefix(f"{self.api}/commits/")
             return self.response(200, json=list(self.commits(revision)))
-        if path.startswith(f"{DATASET}/resolve/"):
-            assert not authenticated
-            revision, _, file = path.removeprefix(f"{DATASET}/resolve/").partition("/")
+        if path.startswith(f"{self.dataset}/resolve/"):
+            assert authenticated == (self.repo_id != REPO_ID)
+            revision, _, file = path.removeprefix(f"{self.dataset}/resolve/").partition("/")
             content = self.trees[revision][file]
             return self.response(
                 200,
@@ -131,6 +182,8 @@ class OfflineHub:
         if not self.detect_noop or path not in self.trees[self.head]:
             return None
         data = self.trees[self.head][path]
+        if path.endswith(".flac"):
+            return hashlib.sha256(data).hexdigest()
         blob = f"blob {len(data)}\0".encode("ascii") + data
         return hashlib.new("sha256" if len(self.initial) == 64 else "sha1", blob).hexdigest()
 
@@ -175,10 +228,14 @@ class OfflineHub:
                 value = operation["value"]
                 if operation["key"] == "deletedFile":
                     del contents[value["path"]]
+                elif operation["key"] == "lfsFile":
+                    content = self.lfs_objects[value["oid"]]
+                    assert (value["algo"], value["size"]) == ("sha256", len(content))
+                    contents[value["path"]] = content
                 else:
                     assert (operation["key"], value["encoding"]) == ("file", "base64")
                     contents[value["path"]] = b64decode(value["content"])
-            if self.bad_file is not None:
+            if self.repo_id != REPO_ID and self.bad_file is not None:
                 contents[self.bad_file] = b"different bytes"
             revision = f"{len(self.trees):0{len(self.initial)}x}"
             self.trees[revision] = contents
@@ -192,7 +249,7 @@ class OfflineHub:
                 200,
                 json={
                     "commitOid": self.head,
-                    "commitUrl": f"https://huggingface.co{DATASET}/commit/{self.head}",
+                    "commitUrl": f"https://huggingface.co{self.dataset}/commit/{self.head}",
                 },
             )
 
@@ -209,6 +266,7 @@ def hub(request, monkeypatch):
     with http.Client(transport=http.MockTransport(server)) as client:
         monkeypatch.setattr(_http, "_GLOBAL_CLIENT", client)
         monkeypatch.setattr(constants, "ENDPOINT", "https://mirror.invalid")
+        monkeypatch.setattr(constants, "HF_HUB_DISABLE_XET", True)
         monkeypatch.setenv("GIT_COMMITTER_NAME", "Parley tests")
         monkeypatch.setenv("GIT_COMMITTER_EMAIL", "tests@example.invalid")
         yield server
@@ -263,20 +321,60 @@ def new_build(tmp_path, repo, *, version, audio, excluded=None, first_speaker="S
     return plan_for(repo, tmp_path / "release", excluded)
 
 
-def test_an_ignored_track_prevents_the_final_tag(tmp_path, hub):
+def test_an_ignored_track_leaves_the_previous_release_public(tmp_path, hub):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    first = plan_for(repo, release, excluded)
+    host = publish.HuggingFace("test-hub-token")
+    assert publish.publish(first, root=repo, host=host) == []
+    previous = assert_release_tree(hub, repo, first)
+    hub.trees[previous][".gitignore"] = b"*.flac\n"
+    original = hub.trees[previous].copy()
+    renamed = "audio/renamed.flac"
+    plan = new_build(tmp_path / "next", repo, version="0.2.0", audio=renamed)
+
+    for _ in range(2):
+        problems = publish.publish(plan, root=repo, host=host)
+        assert len(problems) == 1 and f"{renamed}: missing" in problems[0].message
+        assert hub.head == previous
+        assert hub.trees[hub.head] == original
+        assert not remote_ref(origin, plan.tag)
+        assert remote_ref(origin, f"parley-pending/{plan.tag}")
+        assert not hub.stages
+
+    assert hub.attempted_commits == [hub.initial]
+    assert remote_ref(origin, first.tag)
+
+
+@pytest.mark.parametrize("during", ["staging", "destination preupload", "destination LFS transfer"])
+def test_a_withdrawal_during_file_transfer_never_reaches_public_main(tmp_path, hub, during):
     repo, release, excluded = built(tmp_path)
     origin = remote(repo)
     plan = plan_for(repo, release, excluded)
-    hub.trees[hub.initial][".gitignore"] = b"*.flac\n"
     host = publish.HuggingFace("test-hub-token")
 
+    def withdraw(request):
+        path = request.url.path
+        if during == "staging":
+            withdraw_now = path.startswith(
+                "/api/datasets/2AMLogic/parley-staging-"
+            ) and path.endswith("/preupload/main")
+        elif during == "destination preupload":
+            withdraw_now = path == f"{API}/preupload/main"
+        else:
+            withdraw_now = path.startswith(f"{DATASET}.git/") and request.method == "PUT"
+        if withdraw_now:
+            hub.on_request = None
+            excluded.write_text("S0001\n", encoding="utf-8")
+
+    hub.on_request = withdraw
     problems = publish.publish(plan, root=repo, host=host)
 
-    assert len(problems) == 1 and f"{AUDIO}: missing" in problems[0].message
+    assert any(problem.step == "withdrawals" and "S0001" in problem.message for problem in problems)
+    assert hub.head == hub.initial
+    assert "speakers/S0001.json" not in hub.trees[hub.head] and AUDIO not in hub.trees[hub.head]
+    assert hub.attempted_commits == [] and not hub.stages
     assert not remote_ref(origin, plan.tag)
-    assert remote_ref(origin, f"parley-pending/{plan.tag}")
-    assert git("tag", "--list", root=repo) == ""
-    assert AUDIO not in hub.trees[hub.head]
 
 
 @pytest.mark.parametrize("bad_file", ["manifest.json", AUDIO, "unexpected.txt"])
@@ -293,6 +391,7 @@ def test_a_changed_or_extra_hosted_file_prevents_the_final_tag(tmp_path, hub, ba
     assert ("unexpected" if bad_file == "unexpected.txt" else "SHA-256 differs") in problems[
         0
     ].message
+    assert hub.head == hub.initial and hub.attempted_commits == [] and not hub.stages
     assert not remote_ref(origin, plan.tag)
 
 

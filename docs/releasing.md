@@ -143,7 +143,7 @@ python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--or
 | `--excluded` | The withdrawal list as it is now. Required: when it is missing, cannot be read, or holds a line that is not a speaker code, nothing is published. |
 | `--root` | The repository to tag, which must hold the commit the release was built from. The current directory by default. |
 | `--org` | The organization on the host that holds the release. `2AMLogic` by default: the operator named it for the translation models on #77, and is to confirm it holds datasets too before the first publish. |
-| `--remote` | The Git repository where publishers coordinate version reservations and release tags. Defaults to `origin`. Use the same remote for every publisher of the series. A named remote must have one push destination. |
+| `--remote` | The Git repository where publishers coordinate version reservations and release tags. Defaults to `origin`. Use the same effective push destination for every publisher of the series. Git URL rewrites apply to both named remotes and literal URLs. A named remote must have one push destination. |
 | `--yes` | Upload and tag. Without it the command only shows what it would do. |
 
 Supply the write token through the `HF_TOKEN` environment variable. A confirmed publish validates the token
@@ -172,13 +172,16 @@ With `--yes`, the publisher performs these steps.
 2. Before the upload, the publisher validates the full Git tag name and reserves the version on the Git remote
    under `refs/tags/parley-pending/dataset-v<version>`. The reservation records the build commit, destination URL
    and release digest. A competing build for the same version stops here.
-3. The publisher checks that `https://huggingface.co/datasets/<org>/<name>` is public and ungated. It looks for
-   the exact release in the history of the current Hub revision. If it finds a match, it reuses that revision.
-   Otherwise it checks the withdrawal list again, then adds the snapshot's files and deletes absent files in
-   one conditional Hub commit, keeping the Hub's own `.gitattributes`. The commit uses the parent revision
-   selected before the history lookup, file listing and withdrawal check.
-   If the parent changed, retry against the new head. A release must fit in a single Hub commit.
-4. The publisher checks the release identity, the public file listing and SHA-256s at that immutable Hub
+3. The publisher checks that `https://huggingface.co/datasets/<org>/<name>` is public and ungated. A retry
+   reuses the exact release if it already appears in the current Hub revision's history. For a new release,
+   the publisher uploads to a temporary private repository in the same organization, verifies its file paths
+   and SHA-256s, and deletes that repository. The write token must allow creation and deletion there.
+4. The publisher preuploads any large files needed by the destination, checks that the prepared commit still
+   contains every expected path and digest, and reads the withdrawal list again. Only then does it submit a
+   single commit against the previously read `main` revision, preserving the Hub's `.gitattributes` and removing
+   paths absent from the release. If the parent changed, retry against the new head. A release must fit in a
+   single Hub commit.
+5. The publisher checks the release identity, the public file listing and SHA-256s at that immutable Hub
    revision. After verification, the publisher rechecks withdrawals and creates an annotated Git tag with the
    Hub commit ID. One atomic push installs `dataset-v<version>` on the remote and removes the pending ref.
    The Git remote must support atomic pushes and allow both tag operations. The Hub commit ID in the tag
@@ -187,7 +190,8 @@ With `--yes`, the publisher performs these steps.
 After an interruption, rerun with the same release, organization and Git remote. Each attempt rechecks
 withdrawals. A retry verifies the revision recorded in the local tag or the Hub history, even after the
 dataset's main branch advances. A pending reservation stays tied to its original digest, destination and
-build commit. If its Hub revision fails verification, fix the cause and build with a fresh version.
+build commit. If staging or promotion preparation fails, correct the cause and retry the same build.
+A retry after promotion still verifies the immutable public revision before tagging.
 
 A dataset tag is `dataset-v<version>`, with the version the release manifest names. A model release is tagged
 `model-<name>-v<version>` by the same rule (`release.versioning.tag_for`), so the two never collide.

@@ -660,8 +660,8 @@ class TestDryRun:
         invoke_git = publish._git
 
         def fail_remote(root, *args, **kwargs):
-            if args[0] == "ls-remote":
-                assert remote_url in args
+            if args[0] == "ls-remote" and "--refs" in args:
+                assert kwargs["transport"][1] == remote_url
                 raise subprocess.CalledProcessError(
                     1, args, stderr=f"fatal: refused '{remote_url}'"
                 )
@@ -936,6 +936,33 @@ class TestPublish:
 
         assert run(*publish_args(release, excluded, repo, "--yes")) == 1
         assert not host.uploads and remote_tags(fetch) == [] and remote_tags(push) == [TAG]
+
+    @pytest.mark.parametrize("taken", [True, False])
+    def test_literal_url_reservations_use_the_effective_push_repository(
+        self, tmp_path, capsys, host, taken
+    ):
+        repo, release, excluded = built(tmp_path)
+        fetch = remote(repo)
+        push = remote(repo, "write=target")
+        push_url = push.as_uri().replace("%3D", "=")
+        other = remote(repo, "other-target")
+        if taken:
+            git("tag", TAG, root=repo)
+            git("push", "-q", push_url, f"refs/tags/{TAG}", root=repo)
+            git("tag", "-d", TAG, root=repo)
+        git("config", f"url.{push_url}.pushInsteadOf", fetch.as_uri(), root=repo)
+        git("config", f"url.{other.as_uri()}.insteadOf", push_url, root=repo)
+
+        assert run(*publish_args(release, excluded, repo, "--remote", fetch.as_uri(), "--yes")) == (
+            1 if taken else 0
+        )
+
+        assert remote_tags(fetch) == [] and remote_tags(other) == []
+        if taken:
+            assert "already a tag" in capsys.readouterr().err
+            assert not host.uploads and remote_tags(push) == [TAG]
+        else:
+            assert len(host.uploads) == 1 and remote_tags(push) == [TAG, TAG + "^{}"]
 
     def test_a_reservation_can_be_resumed_in_a_fresh_checkout(self, tmp_path, host):
         repo, release, excluded = built(tmp_path)

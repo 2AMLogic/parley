@@ -582,7 +582,7 @@ def test_a_fine_tune_keeps_the_checkpoints_dataset_provenance(
         )
     )
     fine = tmp_path / "finetune-en-es"
-    shutil.copytree(work / "data", fine / "data")
+    shutil.copytree(work / "data", fine / "data", ignore=shutil.ignore_patterns("prepare.json"))
     shutil.copy(work / vocabulary.VOCABULARY_FILE, fine / vocabulary.VOCABULARY_FILE)
     train.encode(config, fine)
     if not accepted:
@@ -604,6 +604,41 @@ def test_a_fine_tune_keeps_the_checkpoints_dataset_provenance(
     assert versioning.card_problems(text) == []
 
 
+@pytest.mark.parametrize("field", ["sources", "dataset", "digest"])
+def test_standalone_encoding_refuses_to_relabel_prepared_pairs(tmp_path, capsys, field):
+    install_register(tmp_path)
+    release = {"name": "parley", "version": "0.1.0"}
+    un = "un-parallel-corpus"
+    fixture = corpus(tmp_path)
+    _, work = run_pipeline(
+        tmp_path,
+        sources=[un],
+        dataset=release,
+        recipes={un: fixture["europarl"]},
+        train={"max_steps": 1},
+    )
+    before = {split: sha256_file(work / "data" / f"{split}.pt") for split in data.SPLITS}
+    declared = {"sources": [un], "dataset": release}
+    error = f"prepared {field}"
+    if field == "sources":
+        declared["sources"] = ["europarl"]
+    elif field == "dataset":
+        declared["dataset"] = "none"
+    else:
+        with (work / "data" / "test.tsv").open("a", encoding="utf-8") as handle:
+            handle.write("another pair\totro par\n")
+        error = "does not match the digest"
+    config = write_config(tmp_path, merged(CONFIG, **declared))
+
+    assert main(["encode", "--config", str(config), "--work-dir", str(work)]) == 1
+
+    assert error in capsys.readouterr().err
+    assert read_json(work / "data" / "prepare.json")["dataset"] == release
+    assert {split: sha256_file(work / "data" / f"{split}.pt") for split in data.SPLITS} == before
+    encoded = train.load_encoded(work / "data" / "train.pt")
+    assert encoded["sources"] == [un] and encoded["dataset"] == release
+
+
 @pytest.mark.parametrize(
     ("split", "field"), [("train", "dataset"), ("dev", "dataset"), ("train", "sources")]
 )
@@ -618,7 +653,7 @@ def test_standalone_training_checks_provenance_in_each_encoded_split(tmp_path, s
     )
     config = load(write_config(tmp_path, merged(CONFIG, name="standalone", **change)))
     work = tmp_path / config.name
-    shutil.copytree(parent / "data", work / "data")
+    shutil.copytree(parent / "data", work / "data", ignore=shutil.ignore_patterns("prepare.json"))
     shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
     train.encode(config, work)
     shutil.copy(parent / "data" / f"{split}.pt", work / "data" / f"{split}.pt")
@@ -665,6 +700,32 @@ def test_a_fine_tune_attributes_sources_from_its_initial_checkpoint(tmp_path):
     assert yaml.safe_load(text.split("---\n", 2)[1])["parley-sources"] == run["sources"]
     assert card.UN_ACKNOWLEDGEMENT in text and "- UN Parallel Corpus: " in text
     assert versioning.card_problems(text) == []
+
+
+def test_a_fine_tune_rechecks_inherited_sources_in_the_current_register(tmp_path):
+    register_path = install_register(tmp_path)
+    un = "un-parallel-corpus"
+    recipes = corpus(tmp_path)
+    _, parent = run_pipeline(
+        tmp_path, sources=[un], recipes={un: recipes["europarl"]}, train={"max_steps": 1}
+    )
+    config_path = write_config(
+        tmp_path, merged(CONFIG, name="child", train={"init_from": parent.name})
+    )
+    config = load(config_path)
+    work = tmp_path / config.name
+    data.prepare(config, work, recipes)
+    shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+    train.encode(config, work)
+    register = yaml.safe_load(register_path.read_text())
+    register["sources"][un].pop("accepted_by")
+    register["sources"][un].update(status="rejected", rejected_reason="fixture approval withdrawn")
+    register_path.write_text(yaml.safe_dump(register))
+
+    with pytest.raises(MtError, match=r"'un-parallel-corpus' is rejected in sources.yml"):
+        train.run(config, work, "cpu")
+
+    assert not (work / "run.json").exists() and not (work / "best.pt").exists()
 
 
 def test_training_is_refused_when_encoding_leaves_no_training_pairs(tmp_path: Path):

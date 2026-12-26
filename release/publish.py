@@ -8,14 +8,19 @@ snapshot and completes the release tag. By default the command only shows the pl
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from base64 import b64decode
+from collections.abc import Set
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+from uuid import uuid4
 
 from release import record
 from release.build import Problem
@@ -24,7 +29,7 @@ from release.versioning import tag_for
 from screening.records import read_manifest
 
 if TYPE_CHECKING:
-    from huggingface_hub import HfApi
+    from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
     from huggingface_hub.hf_api import RepoFile
 
 DATASET = "dataset"
@@ -101,45 +106,51 @@ class HuggingFace:
 
     def upload(self, plan: Plan, folder: Path, message: str) -> str:
         """Replace the public dataset in a single commit conditional on its current head."""
-        from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
+        from huggingface_hub import CommitOperationDelete, HfApi
+        from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
         api = HfApi(endpoint=self.site, token=self.token)
         api.create_repo(plan.repo_id, repo_type=plan.kind, private=False, exist_ok=True)
         parent = _public_revision(api, plan, revision="main")
-        # Search the same immutable history we will use as the commit's parent. If another
-        # attempt already uploaded this release, reuse its revision even after main advances.
-        # If it uploads after this read, the parent comparison below prevents a second write.
+        # Check the history of the same parent that the promotion will compare against.
+        # This also handles a successful promotion whose response or Git tag push was lost.
         if uploaded := _uploaded_revision(api, plan, parent, message):
             return uploaded
         previous = _hub_files(api, plan, parent)
-        operations = [
+        if problems := withdrawals_problems(folder, plan.excluded):
+            raise _WithdrawalRefusal(problems)
+
+        title, _, description = message.partition("\n")
+        _verify_staged_upload(api, plan, folder, title, description)
+
+        additions = _additions(plan, folder)
+        deletions = [
             CommitOperationDelete(path_in_repo=path, is_folder=False)
             for path in sorted(previous.keys() - plan.files.keys() - {HUB_ATTRIBUTES})
         ]
-        for path in sorted(plan.files):
-            try:
-                operations.append(
-                    CommitOperationAdd(path_in_repo=path, path_or_fileobj=folder / path)
-                )
-            except ValueError:
-                raise _HubProblem(f"the Hub client rejected the file {path!r}") from None
-        # The Hub enforces parent_commit for this single commit, including every deletion.
-        # upload_folder can split an upload into batches whose parent is only checked once.
-        title, _, description = message.partition("\n")
-        # Check withdrawals against the snapshot after pinning main, immediately before
-        # submitting its files. A concurrent replacement invalidates this same parent.
+        # Transfer any LFS objects needed by the destination without changing its public tree.
+        # Destination rules can differ from staging's, so verify the actual commit payload too.
+        api.preupload_lfs_files(
+            plan.repo_id, additions, repo_type=plan.kind, revision="main", free_memory=False
+        )
+        payload = _promotion_payload(plan, additions, deletions, title, description, parent)
+        headers = {
+            **build_hf_headers(token=self.token),
+            "Content-Type": "application/x-ndjson",
+        }
+        session = get_session()
         if problems := withdrawals_problems(folder, plan.excluded):
             raise _WithdrawalRefusal(problems)
-        commit = api.create_commit(
-            repo_id=plan.repo_id,
-            repo_type=plan.kind,
-            revision="main",
-            parent_commit=parent,
-            operations=operations,
-            commit_message=title,
-            commit_description=description,
+        # All preparation is complete. One conditional request publishes the exact verified
+        # payload. A concurrent change to main makes the request fail before it alters the tree.
+        response = session.post(
+            f"{self.site}/api/{plan.kind}s/{plan.repo_id}/commit/main",
+            headers=headers,
+            content=payload,
+            follow_redirects=False,
         )
-        return commit.oid
+        hf_raise_for_status(response, endpoint_name="commit")
+        return response.json()["commitOid"]
 
     def verify(self, plan: Plan, revision: str) -> None:
         """Compare the publicly readable, immutable Hub revision with the pass record."""
@@ -148,39 +159,114 @@ class HuggingFace:
         api = HfApi(endpoint=self.site, token=False)
         if _public_revision(api, plan, revision) != revision:
             raise _HubProblem(f"the Hub did not resolve the requested revision {revision}")
-        # The SDK can return the current head for a no-op without making the conditional commit.
-        if _uploaded_revision(api, plan, revision, _message(plan)) != revision:
-            raise _HubProblem(f"Hub revision {revision} does not record this release's identity")
-        entries = _hub_files(api, plan, revision)
-        if HUB_ATTRIBUTES not in plan.files:
-            entries.pop(HUB_ATTRIBUTES, None)
-        missing = sorted(plan.files.keys() - entries.keys())
-        extra = sorted(entries.keys() - plan.files.keys())
-        if missing or extra:
-            differences = [f"{path}: missing" for path in missing] + [
-                f"{path}: unexpected" for path in extra
-            ]
-            raise _HubProblem(
-                f"Hub revision {revision} differs from the pass record: " + "; ".join(differences)
-            )
+        _verify_tree(api, plan, revision)
 
-        # LFS metadata contains the SHA-256 of the file itself. A regular blob's Git
-        # object ID uses a different format, so read those bytes to check the pass record.
-        with tempfile.TemporaryDirectory(prefix="parley-hub-check-") as cache:
-            for path, expected in plan.files.items():
-                entry = entries[path]
-                if entry.lfs is not None:
-                    digest = entry.lfs.sha256
-                else:
-                    downloaded = api.hf_hub_download(
-                        plan.repo_id, path, repo_type=plan.kind, revision=revision, cache_dir=cache
-                    )
-                    digest = record.sha256(Path(downloaded))
-                if digest != expected:
-                    raise _HubProblem(
-                        f"Hub revision {revision} differs from the pass record: "
-                        f"{path}: SHA-256 differs"
-                    )
+
+def _additions(plan: Plan, folder: Path) -> list[CommitOperationAdd]:
+    from huggingface_hub import CommitOperationAdd
+
+    additions = []
+    for path in sorted(plan.files):
+        try:
+            additions.append(CommitOperationAdd(path_in_repo=path, path_or_fileobj=folder / path))
+        except ValueError:
+            raise _HubProblem(f"the Hub client rejected the file {path!r}") from None
+    return additions
+
+
+def _verify_staged_upload(
+    api: HfApi, plan: Plan, folder: Path, title: str, description: str
+) -> None:
+    """Upload and verify an immutable candidate in a separate, private repository."""
+    org = plan.repo_id.split("/")[0]
+    stage = replace(plan, repo_id=f"{org}/parley-staging-{uuid4().hex}")
+    api.create_repo(stage.repo_id, repo_type=stage.kind, private=True)
+    try:
+        info = api.repo_info(stage.repo_id, repo_type=stage.kind, revision="main")
+        if info.private is not True or not HUB_COMMIT.fullmatch(info.sha or ""):
+            raise _HubProblem("the Hub did not identify a private staging repository")
+        commit = api.create_commit(
+            stage.repo_id,
+            repo_type=stage.kind,
+            revision="main",
+            parent_commit=info.sha,
+            operations=_additions(stage, folder),
+            commit_message=title,
+            commit_description=description,
+        )
+        if not HUB_COMMIT.fullmatch(commit.oid or ""):
+            raise _HubProblem("the Hub did not identify the staged revision by its full commit ID")
+        _verify_tree(api, stage, commit.oid)
+    finally:
+        api.delete_repo(stage.repo_id, repo_type=stage.kind)
+
+
+def _promotion_payload(
+    plan: Plan,
+    additions: list[CommitOperationAdd],
+    deletions: list[CommitOperationDelete],
+    title: str,
+    description: str,
+    parent: str,
+) -> bytes:
+    # The SDK's encoder uses the upload modes and ignore rules returned by preupload.
+    # Encode in advance so the final withdrawal check runs after all preparation.
+    from huggingface_hub._commit_api import _prepare_commit_payload
+
+    payload = list(
+        _prepare_commit_payload([*deletions, *additions], {}, title, description, parent)
+    )
+    digests = {}
+    for item in payload:
+        value = item["value"]
+        if item["key"] == "file":
+            digests[value["path"]] = hashlib.sha256(b64decode(value["content"])).hexdigest()
+        elif item["key"] == "lfsFile":
+            digests[value["path"]] = value["oid"]
+    label = "the promotion"
+    _verify_paths(plan.files.keys(), digests.keys(), label)
+    for path, expected in plan.files.items():
+        if digests[path] != expected:
+            raise _HubProblem(f"{label} differs from the pass record: {path}: SHA-256 differs")
+    if not deletions and all(
+        op._remote_oid is not None and op._remote_oid == op._local_oid for op in additions
+    ):
+        # As with the SDK's no-op path, don't tag a pre-existing tree without our release identity.
+        raise _HubProblem(f"Hub revision {parent} does not record this release's identity")
+    return b"".join(json.dumps(item).encode() + b"\n" for item in payload)
+
+
+def _verify_tree(api: HfApi, plan: Plan, revision: str) -> None:
+    if _uploaded_revision(api, plan, revision, _message(plan)) != revision:
+        raise _HubProblem(f"Hub revision {revision} does not record this release's identity")
+    entries = _hub_files(api, plan, revision)
+    if HUB_ATTRIBUTES not in plan.files:
+        entries.pop(HUB_ATTRIBUTES, None)
+    _verify_paths(plan.files.keys(), entries.keys(), f"Hub revision {revision}")
+
+    # LFS metadata contains the file's SHA-256. Read regular blobs to check their digest.
+    with tempfile.TemporaryDirectory(prefix="parley-hub-check-") as cache:
+        for path, expected in plan.files.items():
+            entry = entries[path]
+            if entry.lfs is not None:
+                digest = entry.lfs.sha256
+            else:
+                downloaded = api.hf_hub_download(
+                    plan.repo_id, path, repo_type=plan.kind, revision=revision, cache_dir=cache
+                )
+                digest = record.sha256(Path(downloaded))
+            if digest != expected:
+                raise _HubProblem(
+                    f"Hub revision {revision} differs from the pass record: {path}: SHA-256 differs"
+                )
+
+
+def _verify_paths(expected: Set[str], actual: Set[str], label: str) -> None:
+    differences = [f"{path}: missing" for path in sorted(expected - actual)] + [
+        f"{path}: unexpected" for path in sorted(actual - expected)
+    ]
+    if differences:
+        raise _HubProblem(f"{label} differs from the pass record: " + "; ".join(differences))
 
 
 def _public_revision(api: HfApi, plan: Plan, revision: str) -> str:
@@ -435,25 +521,61 @@ def _push_destination(root: Path, remote: str) -> str:
     try:
         urls = _git(root, "remote", "get-url", "--push", "--all", "--", remote).splitlines()
     except subprocess.CalledProcessError as error:
-        if error.returncode == 2:  # Git also accepts a path or URL in place of a remote name.
-            return remote
-        raise
+        if error.returncode != 2:
+            raise
+        # A literal URL or path uses the longest pushInsteadOf match, if there is one.
+        # In its absence Git applies insteadOf, which --get-url resolves without connecting.
+        return _literal_push_url(root, remote)
     if len(urls) != 1:
         raise ValueError(f"{remote}: publishing requires exactly one push destination")
     return urls[0]
 
 
+def _literal_push_url(root: Path, remote: str) -> str:
+    try:
+        rules = _git(root, "config", "--null", "--get-regexp", r"^url\..*\.pushinsteadof$")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:  # No matching setting.
+            raise
+        rules = ""
+    # Git groups prefixes by replacement base and uses the first base on equal-length matches.
+    prefixes: dict[str, list[str]] = {}
+    for entry in rules.split("\0"):
+        key, separator, prefix = entry.partition("\n")
+        if separator:
+            base = key.removeprefix("url.").removesuffix(".pushinsteadof")
+            prefixes.setdefault(base, []).append(prefix)
+    matches = (
+        (base, prefix)
+        for base, values in prefixes.items()
+        for prefix in values
+        if remote.startswith(prefix)
+    )
+    match = max(matches, key=lambda rule: len(os.fsencode(rule[1])), default=None)
+    if match is not None:
+        base, prefix = match
+        return base + remote[len(prefix) :]
+    return _git(root, "ls-remote", "--get-url", "--", remote).removesuffix("\n")
+
+
+def _remote_git(root: Path, dest: str, *args: str, refs: tuple[str, ...]) -> str:
+    # Resolve through a synthetic URL so Git applies exactly one rewrite. Passing the
+    # resolved URL back as an argument would let pushInsteadOf or insteadOf rewrite it again.
+    alias = f"parley-publish-{uuid4().hex}"
+    return _git(root, *args, "--", alias, *refs, transport=(alias, dest))
+
+
 def _reserve(root: Path, plan: Plan, remote: str, dest: str) -> str:
     """Claim the version on the push destination, or resume the exact release already pending."""
     final, pending = plan.tag_ref, plan.reservation_ref
-    listing = _git(root, "ls-remote", "--refs", "--", dest, final, pending)
+    listing = _remote_git(root, dest, "ls-remote", "--refs", refs=(final, pending))
     refs = {ref: oid for oid, ref in (line.split() for line in listing.splitlines())}
     taken = f"{plan.tag}: already a tag on {remote}; a release is tagged once"
     if final in refs:
         raise ValueError(taken)
     if pending in refs:
         oid = refs[pending]
-        _git(root, "fetch", "--no-tags", "--no-write-fetch-head", "--", dest, pending)
+        _remote_git(root, dest, "fetch", "--no-tags", "--no-write-fetch-head", refs=(pending,))
         if _tag_message(root, oid, plan) != _message(plan):
             raise ValueError(f"{plan.tag}: reserved on {remote} for a different release")
         return oid
@@ -461,17 +583,16 @@ def _reserve(root: Path, plan: Plan, remote: str, dest: str) -> str:
     oid = _tag_object(root, plan)
     # Non-forced tag creation rejects a competing reservation. Require support for the
     # atomic push that will promote this object to the final release tag.
-    _git(root, "push", "--atomic", "--no-follow-tags", "--", dest, f"{oid}:{pending}")
+    _remote_git(root, dest, "push", "--atomic", "--no-follow-tags", refs=(f"{oid}:{pending}",))
     # A previous publisher might have completed and freed the reservation after our listing.
-    if _git(root, "ls-remote", "--refs", "--", dest, final).strip():
-        _git(
+    if _remote_git(root, dest, "ls-remote", "--refs", refs=(final,)).strip():
+        _remote_git(
             root,
+            dest,
             "push",
             "--no-follow-tags",
             f"--force-with-lease={pending}:{oid}",
-            "--",
-            dest,
-            f":{pending}",
+            refs=(f":{pending}",),
         )
         raise ValueError(taken)
     return oid
@@ -513,17 +634,15 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
         # Reuse the verified revision when retrying a failed Git push, and fence local edits.
         oid = local if saved else _tag_object(root, plan, revision)
         _git(root, "update-ref", final, oid, local)
-        _git(
+        _remote_git(
             root,
+            dest,
             "push",
             "--atomic",
             "--no-follow-tags",
             f"--force-with-lease={pending}:{reservation}",
             f"--force-with-lease={final}:",
-            "--",
-            dest,
-            f"{oid}:{final}",
-            f":{pending}",
+            refs=(f"{oid}:{final}", f":{pending}"),
         )
     except subprocess.CalledProcessError as error:
         return [
@@ -536,13 +655,27 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
     return []
 
 
-def _git(root: Path, *args: str, check: bool = True, stdin: str | None = None) -> str | None:
+def _git(
+    root: Path,
+    *args: str,
+    check: bool = True,
+    stdin: str | None = None,
+    transport: tuple[str, str] | None = None,
+) -> str | None:
     """What ``git`` printed for ``args`` in ``root``; ``None`` when it failed and ``check`` is
     off."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    if args[0] not in {"fetch", "ls-remote", "push"}:
+    if args[0] not in {"fetch", "ls-remote", "push"} or "--get-url" in args:
         # Deny every transport even on older Git versions without GIT_NO_LAZY_FETCH.
         env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    if transport is not None:
+        alias, dest = transport
+        # Separate keys and values allow destinations with '=' in their path or query.
+        first = int(env.get("GIT_CONFIG_COUNT") or "0")
+        for index, setting in enumerate(("insteadOf", "pushInsteadOf"), start=first):
+            env[f"GIT_CONFIG_KEY_{index}"] = f"url.{dest}.{setting}"
+            env[f"GIT_CONFIG_VALUE_{index}"] = alias
+        env["GIT_CONFIG_COUNT"] = str(first + 2)
     result = subprocess.run(
         ["git", "-C", str(root), *args],
         check=check,
