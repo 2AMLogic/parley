@@ -10,6 +10,21 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #165**: chore(loom): resync installed Loom to v0.20.187
+- **PR #164**: chore(loom): resync installed Loom to v0.20.186
+
+### 2026-12-25
+
+- **PR #163**: chore(loom): resync installed Loom to v0.20.184
+- **PR #162**: Let sign-up reserve speakers for the dev split with a DEV_SHARE setting
+- **PR #160**: Translation: train on back-translated pairs with recorded provenance
+- **PR #161**: sources: propose monolingual English and Spanish text for back-translation
+- **Issue #157** (closed): Let sign-up reserve speakers for the dev split with a DEV_SHARE setting
+- **Issue #155** (closed): Translation: train on back-translated pairs with recorded provenance (split from #149)
+- **Issue #149** (closed): Translation: propose monolingual English and Spanish sources for back-translation (split from #12)
+
 ### 2026-12-24
 
 - **PR #154**: fix: pin the session clock of the release assembly fixture
