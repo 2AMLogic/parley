@@ -402,6 +402,12 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
         _, previous = load_checkpoint(init_path)
         if previous["vocabulary_sha256"] != run_record["vocabulary_sha256"]:
             raise MtError(f"the {name} checkpoint was trained with a different vocabulary")
+        dataset = Config.from_record(previous["config"]).dataset
+        if dataset is not None and dataset != config.dataset:
+            raise MtError(
+                f"the {name} checkpoint used Parley release {dataset['name']} "
+                f"{dataset['version']}, which conflicts with this fine-tune's 'dataset' declaration"
+            )
         model.load_state_dict(previous["model"])
         run_record["init_from"] = {"run": name, "checkpoint_sha256": sha256_file(init_path)}
     if model_args["ternary"]:

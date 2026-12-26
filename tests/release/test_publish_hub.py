@@ -4,7 +4,7 @@ import hashlib
 import json
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock
 
 import pytest
 
@@ -25,7 +25,6 @@ NAME = "parley-validation-fixture"
 REPO_ID = f"2AMLogic/{NAME}"
 DATASET = f"/datasets/{REPO_ID}"
 API = f"/api{DATASET}"
-INITIAL = "0" * 40
 AUDIO = "audio/SE0001/T0001.flac"
 ATTRIBUTES = b"*.flac filter=lfs\n"
 
@@ -33,15 +32,19 @@ ATTRIBUTES = b"*.flac filter=lfs\n"
 class OfflineHub:
     """A dataset with immutable trees and a compare-and-swap main ref."""
 
-    def __init__(self, response):
+    def __init__(self, response, width):
         self.response = response
-        self.head = INITIAL
-        self.trees = {INITIAL: {".gitattributes": ATTRIBUTES}}
+        self.initial = "0" * width
+        self.head = self.initial
+        self.trees = {self.initial: {".gitattributes": ATTRIBUTES}}
+        self.history = {self.initial: (None, "initial commit", "")}
         self.private = False
         self.gated = False
         self.bad_file = None
         self.parent_reads = None
         self.on_verify = None
+        self.on_request = None
+        self.detect_noop = False
         self.attempted_commits = []
         self.lock = Lock()
 
@@ -51,6 +54,8 @@ class OfflineHub:
         authorization = request.headers.get("authorization")
         assert authorization in (None, "Bearer test-hub-token")
         authenticated = authorization is not None
+        if self.on_request:
+            self.on_request(request)
         if request.method == "POST":
             assert authenticated
             payload = request.read()
@@ -75,6 +80,7 @@ class OfflineHub:
                                 "path": entry["path"],
                                 "uploadMode": "regular",
                                 "shouldIgnore": ignore_audio and entry["path"].endswith(".flac"),
+                                "oid": self.existing_blob(entry["path"]),
                             }
                             for entry in json.loads(payload)["files"]
                         ]
@@ -98,11 +104,14 @@ class OfflineHub:
         if path.startswith(f"{API}/tree/"):
             revision = path.removeprefix(f"{API}/tree/")
             assert request.url.params["recursive"] == "true"
-            if authenticated and revision == INITIAL and self.parent_reads:
+            if authenticated and revision == self.initial and self.parent_reads:
                 self.parent_reads.wait(timeout=10)
             if not authenticated and self.on_verify:
                 self.on_verify(revision)
             return self.response(200, json=list(self.entries(revision)))
+        if path.startswith(f"{API}/commits/"):
+            revision = path.removeprefix(f"{API}/commits/")
+            return self.response(200, json=list(self.commits(revision)))
         if path.startswith(f"{DATASET}/resolve/"):
             assert not authenticated
             revision, _, file = path.removeprefix(f"{DATASET}/resolve/").partition("/")
@@ -117,6 +126,13 @@ class OfflineHub:
                 content=content if request.method == "GET" else b"",
             )
         raise AssertionError(f"unexpected Hub request: {request.method} {request.url}")
+
+    def existing_blob(self, path):
+        if not self.detect_noop or path not in self.trees[self.head]:
+            return None
+        data = self.trees[self.head][path]
+        blob = f"blob {len(data)}\0".encode("ascii") + data
+        return hashlib.new("sha256" if len(self.initial) == 64 else "sha1", blob).hexdigest()
 
     def entries(self, revision):
         for path, content in self.trees[revision].items():
@@ -133,6 +149,18 @@ class OfflineHub:
                     "pointerSize": 130,
                 }
             yield entry
+
+    def commits(self, revision):
+        while revision is not None:
+            parent, title, description = self.history[revision]
+            yield {
+                "id": revision,
+                "authors": [{"user": "test-publisher"}],
+                "date": "2026-12-22T00:00:00Z",
+                "title": title,
+                "message": description,
+            }
+            revision = parent
 
     def commit(self, payload):
         header, *operations = map(json.loads, payload.splitlines())
@@ -152,8 +180,14 @@ class OfflineHub:
                     contents[value["path"]] = b64decode(value["content"])
             if self.bad_file is not None:
                 contents[self.bad_file] = b"different bytes"
-            self.head = f"{len(self.trees):040x}"
-            self.trees[self.head] = contents
+            revision = f"{len(self.trees):0{len(self.initial)}x}"
+            self.trees[revision] = contents
+            self.history[revision] = (
+                parent,
+                header["value"]["summary"],
+                header["value"]["description"],
+            )
+            self.head = revision
             return self.response(
                 200,
                 json={
@@ -163,15 +197,15 @@ class OfflineHub:
             )
 
 
-@pytest.fixture
-def hub(monkeypatch):
+@pytest.fixture(params=[40, 64])
+def hub(request, monkeypatch):
     pytest.importorskip("huggingface_hub")
     from huggingface_hub import constants
     from huggingface_hub.utils import _http
 
     # The SDK renamed its HTTP dependency. Mock the one it installed.
     http = getattr(_http, "httpx2", getattr(_http, "httpx", None))
-    server = OfflineHub(http.Response)
+    server = OfflineHub(http.Response, request.param)
     with http.Client(transport=http.MockTransport(server)) as client:
         monkeypatch.setattr(_http, "_GLOBAL_CLIENT", client)
         monkeypatch.setattr(constants, "ENDPOINT", "https://mirror.invalid")
@@ -193,7 +227,8 @@ def remote_ref(origin, tag):
 def assert_release_tree(hub, repo, plan):
     annotation = git("tag", "--list", "--format=%(contents)", plan.tag, root=repo)
     revision = annotation.splitlines()[-1].removeprefix("Hub revision: ")
-    assert revision in hub.trees and revision != INITIAL
+    assert revision in hub.trees and revision != hub.initial
+    assert len(revision) == len(hub.initial)
     contents = hub.trees[revision]
     assert contents[".gitattributes"] == ATTRIBUTES
     assert {
@@ -225,7 +260,7 @@ def test_an_ignored_track_prevents_the_final_tag(tmp_path, hub):
     repo, release, excluded = built(tmp_path)
     origin = remote(repo)
     plan = plan_for(repo, release, excluded)
-    hub.trees[INITIAL][".gitignore"] = b"*.flac\n"
+    hub.trees[hub.initial][".gitignore"] = b"*.flac\n"
     host = publish.HuggingFace("test-hub-token")
 
     problems = publish.publish(plan, root=repo, host=host)
@@ -264,7 +299,7 @@ def test_a_nonpublic_destination_is_left_untouched(tmp_path, hub, private, gated
     problems = publish.publish(plan, root=repo, host=publish.HuggingFace("test-hub-token"))
 
     assert len(problems) == 1 and "public and ungated" in problems[0].message
-    assert hub.head == INITIAL and hub.attempted_commits == []
+    assert hub.head == hub.initial and hub.attempted_commits == []
     assert not remote_ref(origin, plan.tag)
 
 
@@ -277,10 +312,8 @@ def test_a_track_under_the_hub_cache_path_is_never_silently_dropped(tmp_path, hu
 
     problems = publish.publish(plan, root=repo, host=publish.HuggingFace("test-hub-token"))
 
-    # Some versions reject this Git path in CommitOperationAdd. If accepted, it must
-    # be part of the published revision even though upload_folder used to filter it.
     if problems:
-        assert "audio/.cache/huggingface/track.flac" in problems[0].message
+        assert len(problems) == 1 and "audio/.cache/huggingface/track.flac" in problems[0].message
         assert not hub.attempted_commits
         assert not remote_ref(origin, plan.tag)
     else:
@@ -301,7 +334,7 @@ def test_two_versions_replacing_one_dataset_cannot_commit_over_a_stale_parent(tm
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(send, (first, second)))
 
-    assert hub.attempted_commits == [INITIAL, INITIAL]
+    assert hub.attempted_commits == [hub.initial, hub.initial]
     winner, loser = (first, second) if not results[0] else (second, first)
     assert sum(not problems for problems in results) == 1
     assert (
@@ -320,7 +353,95 @@ def test_two_versions_replacing_one_dataset_cannot_commit_over_a_stale_parent(tm
     assert assert_release_tree(hub, repo, winner) == published
 
 
-def test_the_tag_keeps_the_verified_revision_when_main_advances(tmp_path, hub):
+def test_a_delayed_retry_cannot_restore_files_removed_in_a_later_version(
+    tmp_path, hub, monkeypatch
+):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    older = plan_for(repo, release, excluded)
+    newer = new_build(tmp_path / "next", repo, version="0.2.0", audio="audio/renamed.flac")
+    other = tmp_path / "other"
+    git("clone", "--no-tags", "-q", str(repo), str(other))
+    git("remote", "set-url", "origin", str(origin), root=other)
+    host = publish.HuggingFace("test-hub-token")
+    reserved, resume = Event(), Event()
+    reserve = publish._reserve
+
+    def pause_after_reserving(root, plan, *args):
+        reservation = reserve(root, plan, *args)
+        if root == repo:
+            reserved.set()
+            assert resume.wait(timeout=10)
+        return reservation
+
+    monkeypatch.setattr(publish, "_reserve", pause_after_reserving)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        delayed = executor.submit(publish.publish, older, root=repo, host=host)
+        try:
+            assert reserved.wait(timeout=10)
+            assert publish.publish(older, root=other, host=host) == []
+            assert publish.publish(newer, root=other, host=host) == []
+            current = hub.head
+        finally:
+            resume.set()
+        assert delayed.result(timeout=10)
+
+    older_revision = assert_release_tree(hub, other, older)
+    assert hub.attempted_commits == [hub.initial, older_revision]
+    assert hub.head == current == assert_release_tree(hub, other, newer)
+    assert AUDIO not in hub.trees[current]
+    assert remote_ref(origin, older.tag) and remote_ref(origin, newer.tag)
+
+
+@pytest.mark.parametrize(
+    ("phase", "diagnostic"), [("upload", "upload failed"), ("verify", "cannot verify")]
+)
+def test_hub_error_diagnostics_never_print_the_write_token(
+    tmp_path, hub, monkeypatch, capsys, phase, diagnostic
+):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    token = "test-hub-token"
+    monkeypatch.setenv(publish.TOKEN, f"{token}\n")
+
+    def fail_request(request):
+        if phase == "upload" and request.url.path == f"{API}/commit/main":
+            raise ValueError(f"transport error for {request.headers['authorization']!r}")
+        if phase == "verify" and request.url.path.startswith(f"{API}/tree/"):
+            if "authorization" not in request.headers:
+                raise ValueError(f"unexpected secret in the server response: {token!r}")
+
+    hub.on_request = fail_request
+    assert (
+        main(["publish", str(release), "--root", str(repo), "--excluded", str(excluded), "--yes"])
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    assert diagnostic in captured.err
+    assert token not in captured.out + captured.err
+    assert not remote_ref(origin, "dataset-v0.0.0")
+
+
+def test_malformed_write_token_is_refused_before_reserving(tmp_path, hub, monkeypatch, capsys):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    monkeypatch.setenv(publish.TOKEN, "test-hub-token\ninjected")
+
+    assert (
+        main(["publish", str(release), "--root", str(repo), "--excluded", str(excluded), "--yes"])
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    assert "HF_TOKEN must contain a single valid bearer token" in captured.err
+    assert "test-hub-token" not in captured.out + captured.err
+    assert not git("ls-remote", "--tags", str(origin))
+    assert not hub.attempted_commits
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_the_tag_keeps_the_verified_revision_when_main_advances(tmp_path, hub, interrupt):
     repo, release, excluded = built(tmp_path)
     origin = remote(repo)
     first = plan_for(repo, release, excluded)
@@ -332,10 +453,33 @@ def test_the_tag_keeps_the_verified_revision_when_main_advances(tmp_path, hub):
         assert not remote_ref(origin, first.tag)
         assert hub.head == revision
         assert publish.publish(second, root=repo, host=host) == []
+        if interrupt:
+            raise KeyboardInterrupt
 
     hub.on_verify = publish_next
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            publish.publish(first, root=repo, host=host)
+        assert not remote_ref(origin, first.tag)
+
     assert publish.publish(first, root=repo, host=host) == []
 
-    assert assert_release_tree(hub, repo, first) != hub.head
+    first_revision = assert_release_tree(hub, repo, first)
+    assert first_revision != hub.head
     assert assert_release_tree(hub, repo, second) == hub.head
+    assert hub.attempted_commits == [hub.initial, first_revision]
     assert remote_ref(origin, first.tag) and remote_ref(origin, second.tag)
+
+
+def test_an_sdk_noop_does_not_tag_unrelated_hub_history(tmp_path, hub):
+    repo, release, excluded = built(tmp_path)
+    origin = remote(repo)
+    plan = plan_for(repo, release, excluded)
+    hub.trees[hub.initial].update({name: (release / name).read_bytes() for name in plan.files})
+    hub.detect_noop = True
+
+    problems = publish.publish(plan, root=repo, host=publish.HuggingFace("test-hub-token"))
+
+    assert len(problems) == 1 and "does not record this release's identity" in problems[0].message
+    assert not hub.attempted_commits
+    assert not remote_ref(origin, plan.tag)

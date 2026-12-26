@@ -140,10 +140,14 @@ def _label(path: Path, root: Path) -> str:
         return str(path)
 
 
-def check(root: Path, extra_paths: Sequence[Path] = ()) -> GateResult:
-    """Run the gate on ``root``, which holds ``sources.yml``, and on any extra paths."""
+def check(
+    root: Path, extra_paths: Sequence[Path] = (), *, register_path: Path | None = None
+) -> GateResult:
+    """Check the repository and extra paths against its register or a pinned copy of it."""
     try:
-        register = load_register(root / REGISTER_FILE)
+        register = load_register(
+            register_path if register_path is not None else root / REGISTER_FILE
+        )
     except RegisterError as error:
         return GateResult([], [f"{REGISTER_FILE}: {problem}" for problem in error.errors])
 

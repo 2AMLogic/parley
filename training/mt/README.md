@@ -263,9 +263,9 @@ until the operator rules on one.
 
 A fine-tune is a new run whose config sets `train.init_from` to the name of an earlier run and
 whose `data/` holds the Parley pairs as `train.tsv`, `dev.tsv` and `test.tsv` (a source sentence, a
-tab, a target sentence). The vocabulary must be the one the earlier run used. Its `dataset` names
-the Parley release the pairs came from, by `name` and `version`, and the model card then says which
-run it started from and which release it was trained on.
+tab, a target sentence). Use the vocabulary from the earlier run. If its checkpoint names a Parley
+release, the fine-tune must declare the same release in `dataset`. The model card records the
+initial checkpoint and the dataset name and version.
 
 ## Tests
 

@@ -88,7 +88,7 @@ def _front_matter(card: str) -> tuple[dict[str, Any], str | None]:
     lines = card.splitlines()
     if not lines or lines[0].lstrip(" \t") != FRONT:
         return {}, "the card has no front matter, so it names no dataset version"
-    end = next((n for n in range(1, len(lines)) if lines[n] == FRONT), None)
+    end = next((n for n in range(1, len(lines)) if lines[n].rstrip(" \t") == FRONT), None)
     if end is None:
         return {}, f"the card's front matter does not end with `{FRONT}`"
     try:

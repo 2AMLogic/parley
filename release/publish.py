@@ -37,6 +37,12 @@ TAG = "tag"
 HOST = "host"
 HUB_COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 HUB_ATTRIBUTES = ".gitattributes"
+HUB_REPO_PART = re.compile(r"\w(?:[\w.-]{0,94}\w)?", re.ASCII)
+BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+
+
+class _HubProblem(ValueError):
+    """A diagnostic produced locally and safe to report without SDK exception details."""
 
 
 @dataclass(frozen=True)
@@ -83,7 +89,7 @@ class HuggingFace:
     site = "https://huggingface.co"
 
     def __init__(self, token: str | None = None):
-        self.token = token
+        self.token = token.strip(" \t\r\n") if token is not None else None
 
     def url(self, repo_id: str, kind: str) -> str:
         return f"{self.site}/{'datasets/' if kind == DATASET else ''}{repo_id}"
@@ -95,24 +101,34 @@ class HuggingFace:
         api = HfApi(endpoint=self.site, token=self.token)
         api.create_repo(plan.repo_id, repo_type=plan.kind, private=False, exist_ok=True)
         parent = _public_revision(api, plan, revision="main")
+        # Search the same immutable history we will use as the commit's parent. If another
+        # attempt already uploaded this release, reuse its revision even after main advances.
+        # If it uploads after this read, the parent comparison below prevents a second write.
+        if uploaded := _uploaded_revision(api, plan, parent, message):
+            return uploaded
         previous = _hub_files(api, plan, parent)
         operations = [
             CommitOperationDelete(path_in_repo=path, is_folder=False)
             for path in sorted(previous.keys() - plan.files.keys() - {HUB_ATTRIBUTES})
         ]
-        operations.extend(
-            CommitOperationAdd(path_in_repo=path, path_or_fileobj=folder / path)
-            for path in sorted(plan.files)
-        )
+        for path in sorted(plan.files):
+            try:
+                operations.append(
+                    CommitOperationAdd(path_in_repo=path, path_or_fileobj=folder / path)
+                )
+            except ValueError:
+                raise _HubProblem(f"the Hub client rejected the file {path!r}") from None
         # The Hub enforces parent_commit for this single commit, including every deletion.
         # upload_folder can split an upload into batches whose parent is only checked once.
+        title, _, description = message.partition("\n")
         commit = api.create_commit(
             repo_id=plan.repo_id,
             repo_type=plan.kind,
             revision="main",
             parent_commit=parent,
             operations=operations,
-            commit_message=message,
+            commit_message=title,
+            commit_description=description,
         )
         return commit.oid
 
@@ -122,7 +138,10 @@ class HuggingFace:
 
         api = HfApi(endpoint=self.site, token=False)
         if _public_revision(api, plan, revision) != revision:
-            raise ValueError(f"the Hub did not resolve the requested revision {revision}")
+            raise _HubProblem(f"the Hub did not resolve the requested revision {revision}")
+        # The SDK can return the current head for a no-op without making the conditional commit.
+        if _uploaded_revision(api, plan, revision, _message(plan)) != revision:
+            raise _HubProblem(f"Hub revision {revision} does not record this release's identity")
         entries = _hub_files(api, plan, revision)
         if HUB_ATTRIBUTES not in plan.files:
             entries.pop(HUB_ATTRIBUTES, None)
@@ -132,7 +151,7 @@ class HuggingFace:
             differences = [f"{path}: missing" for path in missing] + [
                 f"{path}: unexpected" for path in extra
             ]
-            raise ValueError(
+            raise _HubProblem(
                 f"Hub revision {revision} differs from the pass record: " + "; ".join(differences)
             )
 
@@ -149,7 +168,7 @@ class HuggingFace:
                     )
                     digest = record.sha256(Path(downloaded))
                 if digest != expected:
-                    raise ValueError(
+                    raise _HubProblem(
                         f"Hub revision {revision} differs from the pass record: "
                         f"{path}: SHA-256 differs"
                     )
@@ -158,10 +177,22 @@ class HuggingFace:
 def _public_revision(api: HfApi, plan: Plan, revision: str) -> str:
     info = api.repo_info(plan.repo_id, repo_type=plan.kind, revision=revision)
     if info.private is not False or info.gated or info.disabled:
-        raise ValueError("the destination must be public and ungated, and uploads must be enabled")
+        raise _HubProblem("the destination must be public and ungated, and uploads must be enabled")
     if not HUB_COMMIT.fullmatch(info.sha or ""):
-        raise ValueError("the Hub did not identify the dataset revision by its full commit ID")
+        raise _HubProblem("the Hub did not identify the dataset revision by its full commit ID")
     return info.sha
+
+
+def _uploaded_revision(api: HfApi, plan: Plan, head: str, message: str) -> str | None:
+    title, _, description = message.partition("\n")
+    return next(
+        (
+            commit.commit_id
+            for commit in api.list_repo_commits(plan.repo_id, repo_type=plan.kind, revision=head)
+            if (commit.title, commit.message.rstrip("\n")) == (title, description)
+        ),
+        None,
+    )
 
 
 def _hub_files(api: HfApi, plan: Plan, revision: str) -> dict[str, RepoFile]:
@@ -212,10 +243,12 @@ def check(
     about = written["release"]
     files = written["files"]
     name, version = about["name"], about["version"]
+    repo_id = f"{org}/{name}"
+    if problem := _destination_problem(repo_id):
+        return [problem], None
     problems = _file_problems(release, files, excluded, name, version)
     if problems:
         return problems, None
-    repo_id = f"{org}/{name}"
     host = host if host is not None else HuggingFace(None)
     try:
         sizes = {path: (release / path).stat().st_size for path in files}
@@ -259,6 +292,8 @@ def _file_problems(
 def publish(plan: Plan, *, root: Path, host: Host, remote: str = "origin") -> list[Problem]:
     """Verify a private copy against the plan, then publish that copy under a reserved version."""
     root = Path(root)
+    if problem := _destination_problem(plan.repo_id):
+        return [problem]
     problems = _host_problems(host) + _git_problems(root, plan)
     if host.url(plan.repo_id, plan.kind) != plan.url:
         problems.append(Problem(HOST, "the host differs from the verified publish destination"))
@@ -292,7 +327,37 @@ def _message(plan: Plan) -> str:
 def _host_problems(host: Host) -> list[Problem]:
     if not host.token:
         return [Problem(HOST, f"no write token: set {TOKEN} to one the organization accepts")]
+    if not BEARER_TOKEN.fullmatch(host.token):
+        return [Problem(HOST, f"{TOKEN} must contain a single valid bearer token")]
     return []
+
+
+def _destination_problem(repo_id: str) -> Problem | None:
+    # Match the Hub's local repo ID rules without loading the SDK on a dry run.
+    org, _, name = repo_id.partition("/")
+    if (
+        not HUB_REPO_PART.fullmatch(org)
+        or not HUB_REPO_PART.fullmatch(name)
+        or "--" in repo_id
+        or ".." in repo_id
+        or repo_id.endswith(".git")
+    ):
+        return Problem(HOST, "invalid Hub destination: expected one valid organization and name")
+    return None
+
+
+def _host_error(error: Exception, token: str | None) -> str:
+    if isinstance(error, _HubProblem):
+        return str(error).replace(token, "[redacted]") if token else str(error)
+    if isinstance(error, ImportError):
+        return "install the publish dependency group to use the Hub client"
+    # SDK and transport details can include headers, request URLs or reflected credentials.
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if status in (409, 412):
+        return f"HTTP {status} (the parent revision changed or the request conflicted)"
+    if isinstance(status, int) and 100 <= status < 600:
+        return f"HTTP {status}"
+    return "the Hub client did not complete the request"
 
 
 def _git_problems(root: Path, plan: Plan) -> list[Problem]:
@@ -419,14 +484,15 @@ def _send(plan: Plan, snapshot: Path, root: Path, host: Host, remote: str) -> li
     try:
         revision = saved or host.upload(plan, snapshot, _message(plan))
     except Exception as error:
-        return [Problem(HOST, f"{plan.url}: the upload failed: {error}")]
+        return [Problem(HOST, f"{plan.url}: the upload failed: {_host_error(error, host.token)}")]
 
     try:
         if not HUB_COMMIT.fullmatch(revision or ""):
-            raise ValueError("the upload did not return a full Hub revision")
+            raise _HubProblem("the upload did not return a full Hub revision")
         host.verify(plan, revision)
     except Exception as error:
-        return [Problem(HOST, f"{plan.url}: cannot verify the publication: {error}")]
+        detail = _host_error(error, host.token)
+        return [Problem(HOST, f"{plan.url}: cannot verify the publication: {detail}")]
 
     try:
         # Reuse the verified revision when retrying a failed Git push, and fence local edits.

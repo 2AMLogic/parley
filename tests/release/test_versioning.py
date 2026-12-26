@@ -171,7 +171,9 @@ def test_a_card_whose_front_matter_cannot_be_read_fails(text, problem):
     assert len(problems) == 1 and problems[0].startswith(problem)
 
 
-@pytest.mark.parametrize(("closing", "readable"), [("  ---", False), ("---", True)])
+@pytest.mark.parametrize(
+    ("closing", "readable"), [("  ---", False), ("---", True), ("--- ", True), ("---\t", True)]
+)
 def test_handwritten_card_closing_delimiters_match_the_hub(closing, readable):
     hub = pytest.importorskip("huggingface_hub")
     text = f"---\nparley-dataset: none\nparley-sources: [europarl]\n{closing}\n\n# A model\n"

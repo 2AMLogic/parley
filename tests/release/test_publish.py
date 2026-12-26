@@ -11,7 +11,7 @@ from threading import Barrier
 
 import pytest
 
-from release import publish, record
+from release import build, publish, record
 from release.__main__ import main
 from release.gates import GATES
 from tests.release.support import (
@@ -171,6 +171,37 @@ class TestPassRecord:
         }
         assert all(len(sha) == 64 for sha in digests.values())
 
+    @pytest.mark.parametrize("move_head", [False, True])
+    def test_build_uses_inputs_from_the_commit_pinned_before_screening(
+        self, tmp_path, monkeypatch, move_head
+    ):
+        repo = repository(tmp_path / "repository")
+        commit = git("rev-parse", "HEAD", root=repo)
+        licence = repo / "LICENSES" / "CC-BY-4.0.txt"
+        original = licence.read_bytes()
+        args, _ = arguments(tmp_path / "data", register=repo)
+        apply_release = build.apply_release
+
+        def edit_inputs():
+            licence.write_bytes(original + b"\n")
+            (repo / "sources.yml").write_text("version: 1\nsources: []\n", encoding="utf-8")
+
+        def move_during_build(*args):
+            edit_inputs()
+            git("commit", "-qam", "change release inputs", root=repo)
+            return apply_release(*args)
+
+        if move_head:
+            monkeypatch.setattr(build, "apply_release", move_during_build)
+        else:
+            edit_inputs()
+
+        assert run(*args, "--source", "librispeech") == 0
+        release = tmp_path / "data" / "release"
+        assert (release / "LICENSE").read_bytes() == original
+        assert "LibriSpeech" in (release / "ATTRIBUTION.md").read_text(encoding="utf-8")
+        assert json.loads(record_of(release).read_bytes())["commit"] == commit
+
     def test_a_preexisting_pass_record_is_preserved(self, tmp_path):
         args, _ = arguments(tmp_path)
         out = tmp_path / "release"
@@ -267,6 +298,15 @@ class TestPassRecord:
 
 
 class TestRefused:
+    def test_a_legacy_record_does_not_attest_that_the_build_inputs_were_committed(
+        self, tmp_path, capsys
+    ):
+        repo, release, excluded = built(tmp_path)
+        rewrite(release, version=1)
+
+        assert run(*publish_args(release, excluded, repo)) == 1
+        assert "pass record version 1; rebuild" in capsys.readouterr().err
+
     @pytest.mark.parametrize(
         ("how", "path"),
         [("changed", "README.md"), ("added", "extra.txt"), ("removed", "ATTRIBUTION.md")],
@@ -631,6 +671,22 @@ class TestDryRun:
 
 
 class TestPublish:
+    @pytest.mark.parametrize("bad_org", ["example/extra", "example--org", "x" * 97])
+    def test_invalid_host_destination_leaves_no_reservation_and_can_be_corrected(
+        self, tmp_path, capsys, host, bad_org
+    ):
+        repo, release, excluded = built(tmp_path)
+        origin = remote(repo)
+        args = publish_args(release, excluded, repo)
+
+        for flags in ((), ("--yes",)):
+            assert run(*args, "--org", bad_org, *flags) == 1
+            assert "invalid Hub destination" in capsys.readouterr().err
+        assert remote_tags(origin) == [] and host.uploads == []
+
+        assert run(*args, "--yes") == 0
+        assert len(host.uploads) == 1 and remote_tags(origin) == [TAG, TAG + "^{}"]
+
     def test_publishing_uploads_first_and_then_tags(self, tmp_path, capsys, host):
         repo, release, excluded = built(tmp_path)
         origin = remote(repo)
@@ -728,7 +784,7 @@ class TestPublish:
 
         captured = capsys.readouterr()
         assert captured.err.splitlines() == [
-            f"host: {URL}: the upload failed: the host said no",
+            f"host: {URL}: the upload failed: the Hub client did not complete the request",
             "1 problem found",
         ]
         assert tags(repo) == [] and remote_tags(origin) == [PENDING, PENDING + "^{}"]

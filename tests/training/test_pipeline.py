@@ -550,14 +550,31 @@ def test_a_manifest_without_its_language_or_files_is_refused(tmp_path: Path):
         backtranslate.read_manifest(tmp_path / "bad.yml")
 
 
-def test_a_trained_run_can_seed_a_fine_tune(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("parent_version", "child_version", "accepted"),
+    [
+        (None, None, True),
+        (None, "0.1.0", True),
+        ("0.1.0", "0.1.0", True),
+        ("0.1.0", None, False),
+        ("0.1.0", "0.2.0", False),
+    ],
+)
+def test_a_fine_tune_keeps_the_checkpoints_dataset_provenance(
+    tmp_path: Path, parent_version, child_version, accepted
+):
     install_register(tmp_path)
-    _, work = run_pipeline(tmp_path)
+    parent_dataset = {"name": "parley", "version": parent_version} if parent_version else "none"
+    child_dataset = {"name": "parley", "version": child_version} if child_version else "none"
+    _, work = run_pipeline(tmp_path, dataset=parent_dataset)
     config = load(
         write_config(
             tmp_path,
             merged(
-                CONFIG, name="finetune-en-es", train={"init_from": "tiny-en-es", "max_steps": 2}
+                CONFIG,
+                name="finetune-en-es",
+                dataset=child_dataset,
+                train={"init_from": "tiny-en-es", "max_steps": 2},
             ),
             "finetune.yml",
         )
@@ -565,6 +582,13 @@ def test_a_trained_run_can_seed_a_fine_tune(tmp_path: Path):
     fine = tmp_path / "finetune-en-es"
     shutil.copytree(work / "data", fine / "data")
     shutil.copy(work / vocabulary.VOCABULARY_FILE, fine / vocabulary.VOCABULARY_FILE)
+    if not accepted:
+        with pytest.raises(MtError, match=r"checkpoint used Parley release parley 0\.1\.0"):
+            train.run(config, fine, "cpu")
+        assert not (fine / "run.json").exists()
+        assert not (fine / "best.pt").exists()
+        return
+
     record = train.run(config, fine, "cpu")
     assert record["init_from"] == {
         "run": "tiny-en-es",
@@ -573,6 +597,8 @@ def test_a_trained_run_can_seed_a_fine_tune(tmp_path: Path):
     assert record["steps"] == 2
     text = card.model_card(fine)
     assert "Initialised from" in text and "has not been fine-tuned" not in text
+    assert yaml.safe_load(text.split("---\n", 2)[1])["parley-dataset"] == child_dataset
+    assert versioning.card_problems(text) == []
 
 
 def test_training_is_refused_when_encoding_leaves_no_training_pairs(tmp_path: Path):

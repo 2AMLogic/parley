@@ -72,16 +72,24 @@ def build_release(
         holding = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
     except OSError as error:
         return [Problem(BUILD, f"{shown.parent}: {error.strerror or error}")]
-    staging = holding / out.name
+    staging = holding / "release"
+    commit = record.commit_of(root)
     try:
         found = apply_release(originals, state_dir, staging)
         if found:
             return [Problem(SCREENING, problem) for problem in found]
-        register = _register(root)
+        register_path = root / REGISTER_FILE
+        if commit is not None:
+            register_path = holding / REGISTER_FILE
+            try:
+                register_path.write_bytes(record.committed_input(root, commit, REGISTER_FILE))
+            except (OSError, ValueError) as error:
+                return [Problem(gates.SOURCES, str(error))]
+        register = _register(register_path)
         refs = list(dict.fromkeys(sources))
         problems = [
             Problem(BUILD, problem)
-            for problem in write_notices(staging, root, _accepted(register, refs))
+            for problem in write_notices(staging, root, _accepted(register, refs), commit=commit)
         ]
         if problems:
             return problems
@@ -92,13 +100,14 @@ def build_release(
             fills_dir=fills_dir,
             root=root,
             register=register,
+            register_path=register_path,
             sources=refs,
             earlier=earlier,
             excluded=excluded,
         )
         if found:
             return [Problem(gate, problem) for gate, problem in found]
-        return _keep(staging, out, shown, record.commit_of(root))
+        return _keep(staging, out, shown, commit)
     finally:
         shutil.rmtree(holding, ignore_errors=True)
 
@@ -131,10 +140,10 @@ def _keep(staging: Path, out: Path, shown: Path, commit: str | None) -> list[Pro
     return []
 
 
-def _register(root: Path) -> Register | None:
-    """The register at ``root``, or ``None`` when it cannot be read; the sources gate says why."""
+def _register(path: Path) -> Register | None:
+    """The register at ``path``; the sources gate reports any read or validation errors."""
     try:
-        return load_register(root / REGISTER_FILE)
+        return load_register(path)
     except RegisterError:
         return None
 

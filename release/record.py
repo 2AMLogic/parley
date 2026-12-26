@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -21,7 +22,8 @@ from release.gates import GATES
 from screening.records import read_manifest
 
 FORMAT = "parley-release"
-VERSION = 1
+# Version 2 attests that the build used the register and licence from the recorded commit.
+VERSION = 2
 PASSED = ".passed.json"
 CHUNK = 1 << 20
 
@@ -80,17 +82,34 @@ def passed(release: Path, commit: str | None) -> dict[str, Any]:
 
 
 def commit_of(root: Path) -> str | None:
-    """The commit the repository at ``root`` is at, or ``None`` when it is no git repository."""
+    """The commit at ``root``, if Git can resolve it locally."""
     try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError):
+        result = _local_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    except OSError:
         return None
-    return result.stdout.strip() or None
+    return result.stdout.decode("ascii").strip() if result.returncode == 0 else None
+
+
+def committed_input(root: Path, commit: str, path: str) -> bytes:
+    """Read a regular file from the pinned build commit without fetching missing objects."""
+    entry = _local_git(root, "ls-tree", commit, "--", path)
+    if entry.returncode or not entry.stdout.startswith((b"100644 blob ", b"100755 blob ")):
+        raise ValueError(f"{path}: expected a regular file in build commit {commit}")
+    oid = entry.stdout.split()[2].decode("ascii")
+    blob = _local_git(root, "cat-file", "blob", oid)
+    if blob.returncode:
+        raise ValueError(f"{path}: cannot read the file from build commit {commit}")
+    return blob.stdout
+
+
+def _local_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    env = {
+        **os.environ,
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+    }
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=env)
 
 
 def write(record: dict[str, Any], path: Path) -> None:
@@ -118,7 +137,7 @@ def read(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if record.get("version") != VERSION:
         return (
             None,
-            f"{path}: is a pass record of version {record.get('version')!r}; this reads {VERSION}",
+            f"{path}: pass record version {record.get('version')!r}; rebuild for version {VERSION}",
         )
     return record, None
 

@@ -110,11 +110,11 @@ data/release.passed.json    its pass record
 ```
 
 The record is the proof that the build passed. It names the release (its `name`, `version`, `date` and `licence`,
-as its manifest has them), the commit of the repository the build ran from, the gates that passed and in what
-order, and the SHA-256 of every file in the release, with one digest over that whole list. The publish step
-refuses a release whose record is missing, and one whose files do not match it: added, removed or altered since
-the build passed. It also refuses a record of other gates than the ones a build runs now, because that build did
-not pass every gate there is, and a record that names no commit, because there is then nothing to tag.
+as its manifest has them), the Git commit pinned before the build, the gates that passed in order, and the
+SHA-256 of every file with one digest over that list. When `--root` is a Git checkout, the build reads its
+source register and licence text from the pinned commit. Rebuild any release with an older pass record to
+capture this provenance. Publishing requires a pass record with every current gate, a commit to tag, and the
+exact file paths and digests from the build.
 
 The record sits outside the release because the screening gate refuses an unlisted `.json` file inside one, and
 because it is not part of the dataset. Move it with the release: a release on its own cannot be published. It is
@@ -145,8 +145,9 @@ python -m release publish RELEASE --excluded WITHDRAWN [--root REPOSITORY] [--or
 | `--remote` | The Git repository where publishers coordinate version reservations and release tags. Defaults to `origin`. Use the same remote for every publisher of the series. A named remote must have one push destination. |
 | `--yes` | Upload and tag. Without it the command only shows what it would do. |
 
-The write token is read from the `HF_TOKEN` environment variable and is never printed. Without it nothing is
-uploaded. The operator supplies it; it is not kept in the repository.
+Supply the write token through the `HF_TOKEN` environment variable. A confirmed publish validates the token
+format and destination name before reserving a version. Hub error messages report the phase and HTTP status
+when available.
 
 What the dry run shows, here for the example built under "Trying it locally", and nothing else happens:
 
@@ -170,22 +171,21 @@ With `--yes`, the publisher performs these steps.
 2. Before the upload, the publisher validates the full Git tag name and reserves the version on the Git remote
    under `refs/tags/parley-pending/dataset-v<version>`. The reservation records the build commit, destination URL
    and release digest. A competing build for the same version stops here.
-3. The publisher checks that `https://huggingface.co/datasets/<org>/<name>` is public and ungated. It adds the
-   snapshot's files and deletes files absent from the snapshot in one Hub commit. It keeps the Hub's own
-   `.gitattributes`. The commit is conditional on the dataset revision used to plan those deletions. If another
-   publisher or editor moved the head, retry so the deletions are based on the new head. A release must fit in a
-   single Hub commit.
-4. The publisher checks the public file listing and SHA-256s at the exact revision returned by the Hub. Only
-   after it matches the pass record does Git create an annotated release tag with the Hub commit ID. One atomic
+3. The publisher checks that `https://huggingface.co/datasets/<org>/<name>` is public and ungated. It looks for
+   the exact release in the history of the current Hub revision. If it finds a match, it reuses that revision.
+   Otherwise it adds the snapshot's files and deletes absent files in one conditional Hub commit, keeping the
+   Hub's own `.gitattributes`. The commit uses the same parent revision as the history and file listing reads.
+   If the parent changed, retry against the new head. A release must fit in a single Hub commit.
+4. The publisher checks the release identity, the public file listing and SHA-256s at that immutable Hub
+   revision. After verification, Git creates an annotated release tag with the Hub commit ID. One atomic
    push installs `dataset-v<version>` on the remote and removes the pending ref. The Git remote must support
    atomic pushes and allow both tag operations. Use the Hub commit ID in the tag to browse the version at
    `https://huggingface.co/datasets/<org>/<name>/tree/<Hub commit ID>`.
 
 After an interruption, rerun with the same release, organization and Git remote. Each attempt rechecks
-withdrawals. When the local tag already records a verified Hub revision, a retry verifies that same revision
-again and completes the Git push. Otherwise the publisher repeats the upload. A different digest, destination or
-build commit cannot take over the reservation. An existing remote release tag stops another upload. An upload
-that fails verification can have written to the Hub. Only successful verification produces a release tag.
+withdrawals. A retry verifies the revision recorded in the local tag or the Hub history, even after the
+dataset's main branch advances. A pending reservation stays tied to its original digest, destination and
+build commit. If its Hub revision fails verification, fix the cause and build with a fresh version.
 
 A dataset tag is `dataset-v<version>`, with the version the release manifest names. A model release is tagged
 `model-<name>-v<version>` by the same rule (`release.versioning.tag_for`), so the two never collide.
