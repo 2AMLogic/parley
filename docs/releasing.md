@@ -179,13 +179,28 @@ With `--yes`, the publisher performs these steps.
 4. The publisher preuploads any large files needed by the destination, checks that the prepared commit still
    contains every expected path and digest, and reads the withdrawal list again. Only then does it submit a
    single commit against the previously read `main` revision, preserving the Hub's `.gitattributes` and removing
-   paths absent from the release. If the parent changed, retry against the new head. A release must fit in a
+   paths absent from the release. The publisher indexes the release's speaker codes before that last read, and
+   holds a lock on the list from the read until the Hub answers. If the parent changed, retry against the new head. A release must fit in a
    single Hub commit.
 5. The publisher checks the release identity, the public file listing and SHA-256s at that immutable Hub
    revision. After verification, the publisher rechecks withdrawals and creates an annotated Git tag with the
    Hub commit ID. One atomic push installs `dataset-v<version>` on the remote and removes the pending ref.
    The Git remote must support atomic pushes and allow both tag operations. The Hub commit ID in the tag
    identifies the version at `https://huggingface.co/datasets/<org>/<name>/tree/<Hub commit ID>`.
+
+### Recording a withdrawal
+
+Add a speaker to the list with the command, not with an editor:
+
+```
+python -m release withdraw --excluded WITHDRAWN S0001
+```
+
+It takes the lock that a publish holds during the public commit request. A withdrawal is therefore either on the
+list before the publisher's last read, and nothing goes public, or is recorded after the request has ended. The
+command waits in the meantime. A withdrawal recorded after the request needs a new release without that speaker
+(see below). An editor or script that writes the list takes no lock, so a change it makes during the request
+does not stop that commit.
 
 After an interruption, rerun with the same release, organization and Git remote. Each attempt rechecks
 withdrawals. A retry verifies the revision recorded in the local tag or the Hub history, even after the

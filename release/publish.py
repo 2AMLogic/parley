@@ -16,15 +16,22 @@ import shutil
 import subprocess
 import tempfile
 from base64 import b64decode
-from collections.abc import Set
+from collections.abc import Iterator, Set
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
-from release import record
+from release import record, withdrawals
 from release.build import Problem
-from release.gates import WITHDRAWALS, withdrawals_problems
+from release.gates import (
+    WITHDRAWALS,
+    excluded_codes,
+    speaker_index,
+    withdrawals_problems,
+    withdrawn_in,
+)
 from release.versioning import tag_for
 from screening.records import read_manifest
 
@@ -139,16 +146,21 @@ class HuggingFace:
             "Content-Type": "application/x-ndjson",
         }
         session = get_session()
-        if problems := withdrawals_problems(folder, plan.excluded):
-            raise _WithdrawalRefusal(problems)
-        # All preparation is complete. One conditional request publishes the exact verified
-        # payload. A concurrent change to main makes the request fail before it alters the tree.
-        response = session.post(
-            f"{self.site}/api/{plan.kind}s/{plan.repo_id}/commit/main",
-            headers=headers,
-            content=payload,
-            follow_redirects=False,
-        )
+        # Index the files first, so nothing but the list is read between the last check and the
+        # request. The lock makes a withdrawal recorded from here on wait until it has ended.
+        speakers = speaker_index(folder)
+        with _withdrawal_list(plan.excluded):
+            codes, problems = excluded_codes(plan.excluded)
+            if problems := problems + withdrawn_in(speakers, codes):
+                raise _WithdrawalRefusal(problems)
+            # All preparation is complete. One conditional request publishes the exact verified
+            # payload. A concurrent change to main makes the request fail before it alters it.
+            response = session.post(
+                f"{self.site}/api/{plan.kind}s/{plan.repo_id}/commit/main",
+                headers=headers,
+                content=payload,
+                follow_redirects=False,
+            )
         hf_raise_for_status(response, endpoint_name="commit")
         return response.json()["commitOid"]
 
@@ -160,6 +172,20 @@ class HuggingFace:
         if _public_revision(api, plan, revision) != revision:
             raise _HubProblem(f"the Hub did not resolve the requested revision {revision}")
         _verify_tree(api, plan, revision)
+
+
+@contextmanager
+def _withdrawal_list(path: Path) -> Iterator[None]:
+    """``withdrawals.locked``, refusing the publish when the list cannot be locked."""
+    lock = withdrawals.locked(path)
+    try:
+        lock.__enter__()
+    except OSError as error:
+        raise _WithdrawalRefusal([f"{path}: cannot be locked: {error}"]) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def _additions(plan: Plan, folder: Path) -> list[CommitOperationAdd]:

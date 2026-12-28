@@ -72,6 +72,7 @@ def backtranslate(
     device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "cpu"))
     translator = Translator.from_checkpoint(checkpoint, device)
     config = translator.config
+    trained_on = checkpoint_sources(checkpoint, translator.state)
     language = manifest["language"]
     if language != config.src:
         raise MtError(
@@ -117,7 +118,7 @@ def backtranslate(
             "run": config.name,
             "checkpoint": checkpoint.name,
             "checkpoint_sha256": sha256_file(checkpoint),
-            "trained_on": checkpoint_sources(translator.state),
+            "trained_on": trained_on,
         },
         "decoding": "greedy",
         "max_tokens": translator.max_tokens,

@@ -96,11 +96,16 @@ def _limit_lines(config: Config) -> list[str]:
 
 
 def _reproduce_lines(run: dict[str, Any], config: Config, checkpoint: str) -> list[str]:
-    steps = (
-        [f"python -m training.mt all --config {run['config_file']}"]
-        if run.get("config_file")
-        else ["See training/mt/README.md."]
-    )
+    if not run.get("config_file"):
+        steps = ["See training/mt/README.md."]
+    elif config.sources:
+        steps = [f"python -m training.mt all --config {run['config_file']}"]
+    else:
+        # Nothing is fetched: the release's pairs are put in the work directory by hand.
+        steps = [
+            f"python -m training.mt {stage} --config {run['config_file']}"
+            for stage in ("vocab", "encode", "train")
+        ]
     run_path = f"training/mt/.work/{config.name}/{checkpoint}.pt"
     steps.append(f"python -m training.mt evaluate --checkpoint {run_path}")
     return [f"    {step}" for step in steps]
@@ -154,6 +159,7 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         "## Training data",
         "",
         *_source_lines(sources, register),
+        *([] if sources else ["- **External sources:** none; the pairs are the release's."]),
         f"- **Pairs after cleaning:** {counts}.",
         f"- **Dropped while cleaning:** {rejects}.",
         f"- **Digests of the split files:** {digests}"

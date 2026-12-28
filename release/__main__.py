@@ -14,9 +14,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from release import assemble, publish, record, versioning
+from release import assemble, publish, record, versioning, withdrawals
 from release.build import Problem, build_release
 from release.export import Export, ExportError, Transport
+from release.gates import WITHDRAWALS
 
 
 def slug(value: str) -> str:
@@ -135,6 +136,13 @@ def _publish(args: argparse.Namespace) -> int:
     if problems:
         return _report(problems)
     print(f"OK: published at {plan.url}; tagged {plan.tag}")
+    return 0
+
+
+def _withdraw(args: argparse.Namespace) -> int:
+    if problems := withdrawals.record(args.excluded, args.code):
+        return _report([Problem(WITHDRAWALS, one) for one in problems], "; nothing is recorded")
+    print(f"OK: {', '.join(args.code)} on the withdrawal list {args.excluded}")
     return 0
 
 
@@ -305,6 +313,16 @@ def main(
         help="upload and tag; without it, the command only shows what it would do",
     )
     send.set_defaults(run=_publish)
+
+    withdraw = commands.add_parser(
+        "withdraw",
+        help="add speaker codes to the withdrawal list, waiting for a public commit in progress",
+    )
+    withdraw.add_argument(
+        "--excluded", type=Path, required=True, help="the withdrawal list, which must exist"
+    )
+    withdraw.add_argument("code", nargs="+", help="a speaker code, such as S0001")
+    withdraw.set_defaults(run=_withdraw)
 
     check = commands.add_parser(
         "check-card",

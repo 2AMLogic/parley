@@ -794,3 +794,115 @@ def test_a_fine_tune_seeded_from_a_different_vocabulary_is_refused(tmp_path: Pat
     )
     with pytest.raises(MtError, match="different vocabulary"):
         train.run(config, fine, "cpu")
+
+
+def test_a_second_preparation_waits_while_the_checked_pairs_are_encoded(tmp_path, monkeypatch):
+    install_register(tmp_path)
+    config, work = run_pipeline(tmp_path, train={"max_steps": 1})
+    un = "un-parallel-corpus"
+    recipes = corpus(tmp_path)
+    other = load(
+        write_config(
+            tmp_path,
+            merged(CONFIG, sources=[un], dataset={"name": "parley", "version": "0.1.0"}),
+            "other.yml",
+        )
+    )
+    second = threading.Thread(target=data.prepare, args=(other, work, {un: recipes["europarl"]}))
+    encode_pairs = train.encode_pairs
+    waited: list[bool] = []
+
+    def prepare_at_the_handoff(*args, **kwargs):
+        if not waited:
+            second.start()
+            second.join(timeout=0.5)
+            waited.append(second.is_alive())
+        return encode_pairs(*args, **kwargs)
+
+    monkeypatch.setattr(train, "encode_pairs", prepare_at_the_handoff)
+    train.encode(config, work)
+    second.join(timeout=30)
+
+    assert waited == [True] and not second.is_alive()
+    assert train.load_encoded(work / "data" / "train.pt")["sources"] == ["europarl"]
+
+
+@pytest.mark.parametrize("parent_file", ["kept", "missing", "replaced"])
+def test_a_legacy_fine_tune_is_reused_only_with_its_whole_ancestry(tmp_path, parent_file):
+    register_path = install_register(tmp_path)
+    un = "un-parallel-corpus"
+    recipes = corpus(tmp_path)
+    _, first = run_pipeline(
+        tmp_path, sources=[un], recipes={un: recipes["europarl"]}, train={"max_steps": 1}
+    )
+
+    def fine_tune(name: str, parent: Path) -> tuple[Config, Path]:
+        settings = merged(CONFIG, name=name, train={"init_from": parent.name, "max_steps": 1})
+        config = load(write_config(tmp_path, settings, f"{name}.yml"))
+        work = tmp_path / name
+        data.prepare(config, work, recipes)
+        shutil.copy(parent / vocabulary.VOCABULARY_FILE, work / vocabulary.VOCABULARY_FILE)
+        train.encode(config, work)
+        return config, work
+
+    config, legacy = fine_tune("legacy", first)
+    train.run(config, legacy, "cpu")
+    # As an earlier version wrote it: its own sources only, and no statement about ancestors.
+    state = torch.load(legacy / "best.pt", weights_only=True)
+    del state["run"][train.ANCESTRY]
+    state["sources"] = state["run"]["sources"] = ["europarl"]
+    torch.save(state, legacy / "best.pt")
+    if parent_file == "missing":
+        (first / "best.pt").unlink()
+    elif parent_file == "replaced":
+        shutil.copy(first / "last.pt", first / "best.pt")
+        with (first / "best.pt").open("ab") as handle:
+            handle.write(b"changed")
+
+    config, child = fine_tune("child", legacy)
+    if parent_file != "kept":
+        with pytest.raises(MtError, match="restore it or train again"):
+            train.run(config, child, "cpu")
+        assert not (child / "best.pt").exists()
+        return
+
+    assert sorted(train.run(config, child, "cpu")["sources"]) == ["europarl", un]
+    register = yaml.safe_load(register_path.read_text())
+    register["sources"][un].pop("accepted_by")
+    register["sources"][un].update(status="rejected", rejected_reason="fixture approval withdrawn")
+    register_path.write_text(yaml.safe_dump(register))
+    with pytest.raises(MtError, match="is rejected in sources.yml"):
+        train.run(config, child, "cpu")
+
+
+def test_a_run_on_operator_supplied_release_pairs_names_no_external_source(tmp_path):
+    install_register(tmp_path)
+    _, supplied = run_pipeline(tmp_path, train={"max_steps": 1})
+    release = {"name": "parley", "version": "0.1.0"}
+    config = load(
+        write_config(
+            tmp_path,
+            merged(CONFIG, name="release-only", sources=[], dataset=release),
+            "release.yml",
+        )
+    )
+    work = tmp_path / config.name
+    shutil.copytree(supplied / "data", work / "data", ignore=shutil.ignore_patterns("prepare.json"))
+    with pytest.raises(MtError, match="names no source to fetch"):
+        data.prepare(config, work, corpus(tmp_path))
+    vocabulary.train(
+        work / "data" / "train.tsv",
+        config.vocab["size"],
+        config.vocab["sample_pairs"],
+        work / vocabulary.VOCABULARY_FILE,
+    )
+    train.encode(config, work)
+
+    assert train.run(config, work, "cpu")["sources"] == []
+    text = card.model_card(work)
+    front = yaml.safe_load(text.split("---\n", 2)[1])
+    assert front["parley-dataset"] == release and front["parley-sources"] == []
+    assert "training.mt all" not in text
+    assert versioning.card_problems(text) == []
+    with pytest.raises(MtError, match="may be empty only when"):
+        load(write_config(tmp_path, merged(CONFIG, name="nothing", sources=[]), "nothing.yml"))

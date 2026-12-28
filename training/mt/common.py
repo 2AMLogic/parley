@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import platform
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,19 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@contextmanager
+def work_dir_lock(work_dir: Path) -> Iterator[None]:
+    """One stage at a time writes or reads the prepared pairs of ``work_dir``; others wait.
+
+    It keeps ``encode`` from tokenizing files that a second ``prepare`` replaced after their
+    digests and declarations were checked.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    with (work_dir / ".lock").open("ab") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def stable_hash(text: str, scale: int = BUCKET_SCALE) -> int:

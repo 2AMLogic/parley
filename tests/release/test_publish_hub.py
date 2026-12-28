@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import threading
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, Lock
 
 import pytest
 
-from release import publish
+from release import publish, withdrawals
 from release.__main__ import main
 from tests.release.support import (
     SESSION,
@@ -375,6 +376,62 @@ def test_a_withdrawal_during_file_transfer_never_reaches_public_main(tmp_path, h
     assert "speakers/S0001.json" not in hub.trees[hub.head] and AUDIO not in hub.trees[hub.head]
     assert hub.attempted_commits == [] and not hub.stages
     assert not remote_ref(origin, plan.tag)
+
+
+def test_a_withdrawal_while_the_release_is_indexed_never_reaches_public_main(
+    tmp_path, hub, monkeypatch
+):
+    repo, release, excluded = built(tmp_path)
+    remote(repo)
+    plan = plan_for(repo, release, excluded)
+    index = publish.speaker_index
+
+    def index_then_withdraw(folder):
+        found = index(folder)
+        excluded.write_text("S0001\n", encoding="utf-8")
+        return found
+
+    monkeypatch.setattr(publish, "speaker_index", index_then_withdraw)
+    problems = publish.publish(plan, root=repo, host=publish.HuggingFace("test-hub-token"))
+
+    assert any(problem.step == "withdrawals" and "S0001" in problem.message for problem in problems)
+    assert hub.head == hub.initial and hub.attempted_commits == []
+
+
+def test_a_withdrawal_during_the_public_commit_waits_until_it_has_ended(tmp_path, hub):
+    repo, release, excluded = built(tmp_path)
+    remote(repo)
+    plan = plan_for(repo, release, excluded)
+    results: list[list[str]] = []
+    recorder = threading.Thread(
+        target=lambda: results.append(withdrawals.record(excluded, ["S0001"]))
+    )
+    during: list[tuple[bool, str]] = []
+
+    def withdraw(request):
+        if request.url.path == f"{API}/commit/main":
+            hub.on_request = None
+            recorder.start()
+            recorder.join(timeout=0.5)
+            during.append((recorder.is_alive(), excluded.read_text(encoding="utf-8")))
+
+    hub.on_request = withdraw
+    publish.publish(plan, root=repo, host=publish.HuggingFace("test-hub-token"))
+    recorder.join(timeout=10)
+
+    # While the request was in flight the list did not change; it did once the request ended.
+    assert during == [(True, "")]
+    assert results == [[]] and excluded.read_text(encoding="utf-8") == "S0001\n"
+
+
+def test_recording_a_withdrawal_keeps_the_list_and_refuses_a_bad_one(tmp_path):
+    excluded = tmp_path / "withdrawn.txt"
+    assert "cannot record" in withdrawals.record(excluded, ["S0001"])[0]
+    assert not excluded.exists()
+    excluded.write_text("S0002", encoding="utf-8")
+    assert withdrawals.record(excluded, ["someone"])
+    assert withdrawals.record(excluded, ["S0001", "S0002"]) == []
+    assert excluded.read_text(encoding="utf-8") == "S0002\nS0001\n"
 
 
 @pytest.mark.parametrize("bad_file", ["manifest.json", AUDIO, "unexpected.txt"])

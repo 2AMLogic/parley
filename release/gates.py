@@ -25,6 +25,7 @@ GATES = (SCHEMA, SCREENING, SOURCES, WITHDRAWALS, AUDIO)
 
 MANIFEST = "manifest.json"
 SPEAKER_CODE = re.compile(r"S[0-9]{4}")
+SPEAKER_IN_TEXT = re.compile(rf"(?<!\w){SPEAKER_CODE.pattern}(?!\w)")
 AUDIO_SUFFIXES = (".flac", ".wav")
 CONTAINERS = {"flac": ("FLAC",), "wav": ("WAV", "WAVEX", "RF64")}
 MILLISECOND = 0.001
@@ -138,11 +139,21 @@ def withdrawals_problems(release: Path, excluded: Path) -> list[str]:
     The list is compared with the whole release, not only with the sessions: the copy also
     carries a speaker record for a speaker whose sessions were all left out.
     """
-    release = Path(release)
     codes, problems = excluded_codes(excluded)
     if not codes:
         return problems
-    pattern = re.compile(r"(?<!\w)(" + "|".join(sorted(set(codes))) + r")(?!\w)")
+    return problems + withdrawn_in(speaker_index(release), codes)
+
+
+def speaker_index(release: Path) -> tuple[dict[str, list[str]], list[str]]:
+    """Each speaker code in ``release`` with the files it appears in, and what cannot be read.
+
+    A release that does not change can be indexed once, so that comparing it with the
+    withdrawal list afterwards takes no walk through its files.
+    """
+    release = Path(release)
+    found: dict[str, list[str]] = {}
+    problems = []
     for path in sorted(release.rglob("*")):
         if path.is_symlink() or not path.is_file() or path.suffix.lower() in AUDIO_SUFFIXES:
             continue
@@ -152,9 +163,16 @@ def withdrawals_problems(release: Path, excluded: Path) -> list[str]:
         except OSError as error:
             problems.append(f"{where}: cannot be read: {error}")
             continue
-        present = {one[0] for one in pattern.finditer(f"{where}\n{text}")}
-        problems += [f"{found}: {where}" for found in sorted(present)]
-    return problems
+        for code in sorted(set(SPEAKER_IN_TEXT.findall(f"{where}\n{text}"))):
+            found.setdefault(code, []).append(where)
+    return found, problems
+
+
+def withdrawn_in(index: tuple[dict[str, list[str]], list[str]], codes: Sequence[str]) -> list[str]:
+    """What stops a release with this ``speaker_index`` when ``codes`` have withdrawn."""
+    found, unreadable = index
+    present = sorted((where, code) for code in set(codes) for where in found.get(code, []))
+    return [*unreadable, *(f"{code}: {where}" for where, code in present)]
 
 
 def audio_problems(release: Path) -> list[str]:

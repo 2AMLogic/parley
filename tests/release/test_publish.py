@@ -1035,4 +1035,4 @@ def test_the_usage_names_each_command(capsys):
         run("--help")
 
     assert stopped.value.code == 0
-    assert "{assemble,build,publish,check-card}" in capsys.readouterr().out
+    assert "{assemble,build,publish,withdraw,check-card}" in capsys.readouterr().out

@@ -28,12 +28,15 @@ from training.mt.common import (
     read_json,
     register_root,
     sha256_file,
+    work_dir_lock,
     write_json,
 )
 from training.mt.config import Config, gate
 from training.mt.model import TinyTransformer
 
 CHECKPOINT_VERSION = 1
+# A run record with this key lists the sources of every checkpoint it was fine-tuned from.
+ANCESTRY = "sources_include_ancestors"
 LINES_AT_A_TIME = 50_000
 SIDES = ("src", "tgt")
 
@@ -134,6 +137,11 @@ def encode(config: Config, work_dir: Path) -> dict[str, Any]:
     The config's synthetic pairs, if any, are added to the training split and to no other.
     """
     extra = synthetic.load(config)
+    with work_dir_lock(work_dir):
+        return _encode(config, work_dir, extra)
+
+
+def _encode(config: Config, work_dir: Path, extra: dict[str, Any] | None) -> dict[str, Any]:
     tokenizer = vocabulary.load(work_dir / vocabulary.VOCABULARY_FILE)
     data_dir = work_dir / "data"
     provenance = _prepared_provenance(config, data_dir)
@@ -405,10 +413,27 @@ def load_checkpoint(
     return model, state
 
 
-def checkpoint_sources(state: dict[str, Any]) -> list[str]:
-    """All sources to credit when reusing these weights, including back-translation inputs."""
-    generator = (state["run"].get("synthetic") or {}).get("trained_on", [])
-    return list(dict.fromkeys([*state["sources"], *generator]))
+def checkpoint_sources(path: Path, state: dict[str, Any]) -> list[str]:
+    """All sources to credit when reusing the weights in ``path``, including those behind its
+    back-translated pairs and the checkpoints it was fine-tuned from.
+
+    A fine-tune made before runs recorded their ancestors' sources lists only its own. Its parent
+    is then read from the run directory beside it and must be the file the run started from;
+    otherwise the weights are refused.
+    """
+    run = state["run"]
+    generator = (run.get("synthetic") or {}).get("trained_on", [])
+    sources = [*state["sources"], *generator]
+    init = run.get("init_from")
+    if init is not None and not run.get(ANCESTRY):
+        parent = path.resolve().parent.parent / init["run"] / "best.pt"
+        if not parent.is_file() or sha256_file(parent) != init["checkpoint_sha256"]:
+            raise MtError(
+                f"{path} does not record the sources of the checkpoint it was fine-tuned from, "
+                f"and {parent} is not that checkpoint: restore it or train again"
+            )
+        sources += checkpoint_sources(parent, _read_checkpoint(parent))
+    return list(dict.fromkeys(sources))
 
 
 def uses_bf16(device: torch.device) -> bool:
@@ -455,6 +480,7 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
         "vocabulary_size": vocabulary_size,
         "parameters": model.parameter_count(),
         "init_from": None,
+        ANCESTRY: True,
     }
     if used is not None:
         run_record["synthetic"] = used
@@ -476,7 +502,7 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
                 f"the {name} checkpoint used Parley release {dataset['name']} "
                 f"{dataset['version']}, which conflicts with this fine-tune's 'dataset' declaration"
             )
-        inherited = checkpoint_sources(previous)
+        inherited = checkpoint_sources(init_path, previous)
         root = register_root(config.path.parent if config.path is not None else Path.cwd())
         gate(init_path, [("checkpoint provenance", {"sources": inherited})], root)
         run_record["sources"] = list(dict.fromkeys([*sources, *inherited]))

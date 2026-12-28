@@ -258,8 +258,11 @@ def _from_dict(raw: Any, *, path: Path | None = None) -> Config:
     _check(f"{where}: seed", raw.get("seed", TOP_RULES["seed"][1]), TOP_RULES["seed"])
     filled["seed"] = raw.get("seed", TOP_RULES["seed"][1])
     sources = raw["sources"]
-    if not isinstance(sources, list) or not sources:
-        raise MtError(f"{where}: 'sources' must be a list of source ids, not {sources!r}")
+    if not isinstance(sources, list) or (not sources and raw["dataset"] == NONE):
+        raise MtError(
+            f"{where}: 'sources' must be a list of source ids, not {sources!r}; it may be empty "
+            "only when 'dataset' names a Parley release"
+        )
     for ref in sources:
         if not isinstance(ref, str) or not ref.strip():
             raise MtError(f"{where}: 'sources' must list source ids as text, not {ref!r}")

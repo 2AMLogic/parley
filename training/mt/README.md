@@ -58,7 +58,9 @@ sources under `parley-sources`, or the release's name and version. A card with n
 the pairs. When `prepare.json` accompanies the TSVs, `encode` checks the split digests and carries over
 the prepared sources and dataset declaration. The config must agree with the preparation record.
 Older preparation records still bind the sources and use the config for the dataset declaration.
-For operator-supplied TSVs, use a work directory without `prepare.json`.
+For operator-supplied TSVs, use a work directory without `prepare.json`. When all their pairs come from a named
+Parley release, the config may say `sources: []`; then skip `prepare` and start at `vocab`. `prepare` and `encode`
+take a lock on the work directory, so a second run of either waits.
 
 Each encoded split stores the dataset declaration and source IDs. Standalone training checks both
 the training and development splits against the config before fitting the model. For older splits
@@ -276,6 +278,8 @@ release, the fine-tune must declare the same release in `dataset`. The model car
 initial checkpoint and the dataset name and version. Before using the checkpoint, training checks
 its inherited sources against the current source register. The derived checkpoint and card credit the
 sources of the initial weights alongside the fine-tuning sources, including across successive runs.
+A checkpoint fine-tuned before runs recorded this lists only its own sources. Reusing it reads each parent's
+`best.pt` from the run directory beside it, and is refused when that file is missing or is not the one recorded.
 
 ## Tests
 
