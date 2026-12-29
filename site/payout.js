@@ -9,6 +9,7 @@ import { getPlatformProxy } from "wrangler";
 
 export const TASK_TYPES = ["recording", "transcription", "translation", "no_speech", "second_pass"];
 const CONTRIBUTOR = /^[SR]\d{4}$/;
+const UNKNOWN_IDENTITY = { paid_through: "unknown", email: "", prolific_pid: "" };
 const COLUMNS = [
   "month",
   "contributor",
@@ -86,11 +87,7 @@ export async function monthWork(env, month) {
   return results;
 }
 
-// A contributor's identity and how they are paid. A withdrawn speaker's identity is left out,
-// and then nothing says whether they came through Prolific.
-async function identify(env, code, withdrawn) {
-  const unknown = { paid_through: "unknown", email: "", prolific_pid: "" };
-  if (withdrawn.has(code)) return unknown;
+async function identify(env, code) {
   const [table, column, extra] = code.startsWith("S")
     ? ["accounts", "speaker_number", "prolific_pid"]
     : ["reviewers", "reviewer_number", "NULL AS prolific_pid"];
@@ -98,7 +95,7 @@ async function identify(env, code, withdrawn) {
     .bind(Number(code.slice(1)))
     .first();
   if (found?.prolific_pid) return { paid_through: "prolific", email: "", prolific_pid: found.prolific_pid };
-  return found?.email ? { paid_through: "direct", email: found.email, prolific_pid: "" } : unknown;
+  return found?.email ? { paid_through: "direct", email: found.email, prolific_pid: "" } : UNKNOWN_IDENTITY;
 }
 
 const rounded = (value, divisor) => (value + divisor / 2n) / divisor;
@@ -117,7 +114,7 @@ function cell(value) {
 // The month's CSV: one line per contributor, task type and rate, then one total per contributor.
 // Only accepted work adds money. Recording time is summed in milliseconds, and each line is
 // rounded half up to the cent.
-export async function payout(env, month) {
+async function collectPayout(env, month) {
   const work = await monthWork(env, month);
   const rates = (await env.DATASET.prepare("SELECT * FROM pay_rates ORDER BY effective_from").all()).results;
   const lines = new Map();
@@ -147,20 +144,14 @@ export async function payout(env, month) {
     line[row.status] += row.task_type === "recording" ? Math.round(row.quantity * 1000) : row.quantity;
   }
 
-  const withdrawn = new Set(
-    (await env.DATASET.prepare("SELECT code FROM withdrawals").all()).results.map((row) => row.code),
-  );
   const rows = [];
-  const all = [...lines.values()];
-  for (const contributor of new Set(all.map((line) => line.contributor))) {
-    const who = { month, contributor, ...(await identify(env, contributor, withdrawn)) };
-    const money = (cents) => ({
-      amount: decimal(cents, 2),
-      pay_directly: decimal(who.paid_through === "direct" ? cents : 0n, 2),
-    });
+  const identities = new Map();
+  const byContributor = Map.groupBy(lines.values(), (line) => line.contributor);
+  for (const [contributor, contributorLines] of byContributor) {
+    identities.set(contributor, await identify(env, contributor));
     let total = 0n;
     let unmeasured = 0;
-    for (const line of all.filter((l) => l.contributor === contributor)) {
+    for (const line of contributorLines) {
       const recording = line.type === "recording";
       // Milliseconds at a rate per minute, or segments at a rate per segment, in cents.
       const cents = line.accepted
@@ -170,7 +161,8 @@ export async function payout(env, month) {
       unmeasured += line.unmeasured;
       const quantity = (n) => (recording ? decimal(n, 3) : n);
       rows.push({
-        ...who,
+        month,
+        contributor,
         task_type: line.type,
         unit: recording ? "seconds, rate per minute" : "segments, rate per segment",
         rate: line.micros === undefined ? "" : decimal(line.micros, 6),
@@ -178,23 +170,42 @@ export async function payout(env, month) {
         rejected: quantity(line.rejected),
         undecided: quantity(line.undecided),
         unmeasured_tracks: line.unmeasured,
-        ...money(cents),
+        amount: decimal(cents, 2),
       });
     }
-    rows.push({ ...who, task_type: "total", unmeasured_tracks: unmeasured, ...money(total) });
+    rows.push({ month, contributor, task_type: "total", unmeasured_tracks: unmeasured, amount: decimal(total, 2) });
   }
   return {
-    csv: [COLUMNS, ...rows.map((row) => COLUMNS.map((column) => cell(row[column])))]
-      .map((cells) => cells.join(",") + "\r\n")
-      .join(""),
+    rows,
+    identities,
     unmeasured: work.filter((row) => row.quantity === null),
     undecided: work.filter((row) => row.status === "undecided" && row.quantity !== null).length,
   };
 }
 
+async function payoutCsv(env, rows, identities) {
+  // A withdrawal can commit while identities are being collected. Apply the exclusions to
+  // every row at serialization, when the paid-through and direct payment columns are set.
+  const withdrawn = new Set(
+    (await env.DATASET.prepare("SELECT code FROM withdrawals").all()).results.map((row) => row.code),
+  );
+  const cells = rows.map((row) => {
+    const who = withdrawn.has(row.contributor) ? UNKNOWN_IDENTITY : identities.get(row.contributor);
+    const values = { ...row, ...who, pay_directly: who.paid_through === "direct" ? row.amount : "0.00" };
+    return COLUMNS.map((column) => cell(values[column]));
+  });
+  return [COLUMNS, ...cells].map((row) => row.join(",") + "\r\n").join("");
+}
+
+export async function payout(env, month) {
+  const { rows, identities, unmeasured, undecided } = await collectPayout(env, month);
+  return { csv: await payoutCsv(env, rows, identities), unmeasured, undecided };
+}
+
 // The CSV names contributors, so it is never written inside a git checkout, over another file,
 // or readable by other users of the machine.
-export async function writeExport(path, csv) {
+export async function writeExport(env, month, path) {
+  const { rows, identities, unmeasured, undecided } = await collectPayout(env, month);
   const target = join(await realpath(dirname(resolve(path))), basename(path));
   for (let dir = dirname(target); ; dir = dirname(dir)) {
     const inGit = await access(join(dir, ".git")).then(
@@ -204,8 +215,9 @@ export async function writeExport(path, csv) {
     requireInput(!inGit, "The export names contributors: write it outside any git checkout");
     if (dir === dirname(dir)) break;
   }
+  const csv = await payoutCsv(env, rows, identities);
   await writeFile(target, csv, { flag: "wx", mode: 0o600 });
-  return target;
+  return { target, unmeasured, undecided };
 }
 
 const USAGE = `Usage: node payout.js <command> [--config wrangler-config]
@@ -244,8 +256,7 @@ async function run(env, [command, ...args], options) {
     return `${count} ${count === 1 ? "task" : "tasks"} ${status}`;
   }
   if (command === "export" && args.length === 2) {
-    const { csv, unmeasured, undecided } = await payout(env, args[0]);
-    const target = await writeExport(args[1], csv);
+    const { target, unmeasured, undecided } = await writeExport(env, args[0], args[1]);
     return [
       `Export written: ${target}`,
       `Undecided tasks, not paid: ${undecided}`,

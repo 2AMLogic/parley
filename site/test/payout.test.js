@@ -114,6 +114,26 @@ test("recordings are paid for the measured length, once, however often they are 
   assert.equal((await payout(env, MONTH)).csv, result.csv);
 });
 
+test("a mismatched import cannot set the recording measurement before a correct retry", async () => {
+  await speakers("S0001", "S0002", "S0003");
+  await registerSession(env, "SE0001", "S0001", "S0002");
+  await track("SE0001", "T0001", "S0001");
+  await track("SE0001", "T0002", "S0002");
+  const month = "2026-11";
+  await setRate(env, { type: "recording", amount: "1", from: "2026-01-01" });
+  await decide(env, { status: "accepted", month, contributor: "S0001" });
+
+  const wrong = await ingested("SE0001", ["S0001", "S0003"], [120, 120]);
+  await assert.rejects(importSession(env, wrong), /mismatched session speakers/);
+  assert.deepEqual((await monthWork(env, month)).map((row) => row.quantity), [null, null]);
+
+  const correct = await ingested("SE0001", ["S0001", "S0002"], [60, 120]);
+  await importSession(env, correct);
+  const rows = parse((await payout(env, month)).csv);
+  assert.equal(find(rows, "S0001", "recording").accepted, "60.000");
+  assert.equal(find(rows, "S0001", "total").pay_directly, "1.00");
+});
+
 test("a withdrawn partner does not stop measurement, and accepted work stays under the code", async () => {
   await speakers("S0001", "S0002");
   await registerSession(env, "SE0001", "S0001", "S0002");
@@ -130,6 +150,59 @@ test("a withdrawn partner does not stop measurement, and accepted work stays und
     ["1.00", "", "", "unknown", "0.00"],
   );
   assert.equal(find(rows, "S0002", "recording").undecided, "120.000");
+});
+
+test("withdrawals during identity collection redact recording and total rows", async () => {
+  await speakers("S0001", "S0002", "S0003");
+  await env.IDENTITY.prepare("UPDATE accounts SET email=NULL, prolific_pid=? WHERE speaker_number=2")
+    .bind("a".repeat(24))
+    .run();
+  await registerSession(env, "SE0001", "S0001", "S0002");
+  await registerSession(env, "SE0002", "S0001", "S0003");
+  const month = "2026-11";
+  await setRate(env, { type: "recording", amount: "1", from: "2026-01-01" });
+  for (const [session, id, contributor, seconds] of [
+    ["SE0001", "T0001", "S0001", 60],
+    ["SE0001", "T0002", "S0002", 120],
+    ["SE0002", "T0001", "S0003", 180],
+  ]) {
+    await track(session, id, contributor);
+    await measure(session, id, seconds);
+    await decide(env, { status: "accepted", month, contributor });
+  }
+
+  const identity = {
+    prepare(sql) {
+      return {
+        bind(number) {
+          return {
+            async first() {
+              const account = await env.IDENTITY.prepare(sql).bind(number).first();
+              // Both identities have been fetched when the withdrawals complete.
+              if (number === 2) {
+                assert.equal((await withdraw(env, "S0001")).status, 200);
+                assert.equal((await withdraw(env, "S0002")).status, 200);
+              }
+              return account;
+            },
+          };
+        },
+      };
+    },
+  };
+  const { target } = await writeExport({ ...env, IDENTITY: identity }, month, join(store, "payout.csv"));
+  const rows = parse(await readFile(target, "utf8"));
+  for (const [code, amount] of [["S0001", "1.00"], ["S0002", "2.00"]]) {
+    for (const type of ["recording", "total"]) {
+      const row = find(rows, code, type);
+      assert.deepEqual(
+        [row.email, row.prolific_pid, row.paid_through, row.pay_directly, row.amount],
+        ["", "", "unknown", "0.00", amount],
+      );
+    }
+  }
+  const other = find(rows, "S0003", "total");
+  assert.deepEqual([other.email, other.paid_through, other.pay_directly], ["s0003@example.invalid", "direct", "3.00"]);
 });
 
 test("monthly totals cover review work, decisions, months, rate changes and Prolific", async () => {
@@ -237,9 +310,10 @@ test("no Worker route serves payouts, the dataset export holds none, and the fil
   for (const body of served)
     assert.doesNotMatch(body, /example\.invalid|987|amount|accepted|rate|paid|seconds|duration/);
 
-  const written = await writeExport(join(store, "out.csv"), csv);
+  const { target: written } = await writeExport(env, "2026-11", join(store, "out.csv"));
+  assert.equal(await readFile(written, "utf8"), csv);
   assert.equal((await stat(written)).mode & 0o777, 0o600);
-  await assert.rejects(writeExport(written, csv), /EEXIST/);
+  await assert.rejects(writeExport(env, "2026-11", written), /EEXIST/);
   await mkdir(join(store, ".git"));
-  await assert.rejects(writeExport(join(store, "again.csv"), csv), /outside any git/);
+  await assert.rejects(writeExport(env, "2026-11", join(store, "again.csv")), /outside any git/);
 });

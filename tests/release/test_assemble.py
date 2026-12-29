@@ -867,6 +867,8 @@ SEGMENTS = [
 KEPT = ("SG0001", "SG0002", "SG0006")
 UPLOAD_RATE = 48000
 SECONDS = 12.0
+PAYOUT_RATE = "987.654321"
+PAYOUT_AMOUNT = "197.53"  # 12 seconds at the fixture's per-minute rate, rounded to cents
 
 
 def store(root):
@@ -910,6 +912,7 @@ def store(root):
                         "sample_rate": RATE,
                         "channels": 1,
                         "duration": SECONDS,
+                        "original": {"duration": SECONDS},
                     }
                     for track_id, code, language in (
                         ("T0001", "S0001", "en"),
@@ -963,6 +966,7 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
         ],
         "uploads": str(tmp_path / "upload"),
         "result": str(result),
+        "payout": {"rate": PAYOUT_RATE, "amount": PAYOUT_AMOUNT},
         "segments": {sid: state for sid, _, _, _, state in SEGMENTS},
         # A session with a speaker who withdrew after the import: its audio is still in storage.
         "withdrawn": {
@@ -1031,9 +1035,15 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
     ]
     assert files(originals) == FILES
     # The session has payout records and contributor identity. The release carries neither.
+    private_values = (
+        PAYOUT_RATE.encode(),
+        PAYOUT_AMOUNT.encode(),
+        b"example.invalid",
+        b"pay_directly",
+    )
     for name in FILES:
         written_bytes = (originals / name).read_bytes()
-        for private in (b"987.654321", b"example.invalid", b"pay_directly"):
+        for private in private_values:
             assert private not in written_bytes, name
     assert check_manifests([originals / "manifest.json"]).problems == []
     assert screen_release(originals, tmp_path / "state", fills) == []

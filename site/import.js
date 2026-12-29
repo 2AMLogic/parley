@@ -79,7 +79,8 @@ export async function importSession(env, path) {
   const { session, files, tasks, fingerprint, measured } = await readSession(path);
   const db = env.DATASET;
   const [a, b] = files.map((f) => f.speaker);
-  const eligible = `SELECT 1 FROM sessions WHERE id=? AND speaker_a IN (?,?) AND speaker_b IN (?,?)
+  const registeredPair = "SELECT 1 FROM sessions WHERE id=? AND speaker_a IN (?,?) AND speaker_b IN (?,?)";
+  const eligible = `${registeredPair}
     AND NOT EXISTS (SELECT 1 FROM withdrawals WHERE code IN (speaker_a,speaker_b))`;
   const pair = [session, a, b, a, b];
   const key = (f) => `tracks/${f.speaker}/${session}/${f.id}/normalised.flac`;
@@ -101,24 +102,22 @@ export async function importSession(env, path) {
     db
       .prepare(`SELECT fingerprint,ready,EXISTS (${eligible}) AS eligible FROM review_imports WHERE session=?`)
       .bind(...pair, session),
+    // Keep measurements for the registered pair even if a withdrawal prevents review.
+    // Check the pair and the reservation in the same batch that claims the import.
+    ...measured.map(({ id, speaker, seconds }) =>
+      db
+        .prepare(
+          `INSERT INTO track_measurements(session,track,seconds)
+      SELECT session,id,? FROM tracks
+      WHERE session=? AND id=? AND speaker=? AND completed_at IS NOT NULL
+        AND EXISTS (${registeredPair})
+        AND NOT EXISTS (SELECT 1 FROM review_imports WHERE session=tracks.session AND fingerprint<>?)
+      ON CONFLICT(session,track) DO NOTHING`,
+        )
+        .bind(seconds, session, id, speaker, ...pair, fingerprint),
+    ),
   ]);
   const claim = imported.results[0];
-
-  // Recorded even when the import is refused for a withdrawal: the partner's recording, and the
-  // withdrawn speaker's, were still made. A result that conflicts with the reserved one is not used.
-  if (measured.length && (!claim || claim.fingerprint === fingerprint)) {
-    await db.batch(
-      measured.map((m) =>
-        db
-          .prepare(
-            `INSERT INTO track_measurements(session,track,seconds)
-      SELECT session,id,? FROM tracks WHERE session=? AND id=? AND speaker=? AND completed_at IS NOT NULL
-      ON CONFLICT(session,track) DO NOTHING`,
-          )
-          .bind(m.seconds, session, m.id, m.speaker),
-      ),
-    );
-  }
 
   async function discardIneligibleTracks() {
     // Another writer may have published this import while our upload was in flight.
