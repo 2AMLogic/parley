@@ -24,7 +24,10 @@ async function readSession(path) {
     "Expected two different tracks and speakers",
   );
   const files = [];
-  for (const { id, speaker, language, audio, codec, sample_rate, channels, duration } of tracks) {
+  // The measured length of each original, which payouts use. It is not part of the fingerprint,
+  // so importing a session again records it for a session imported before it was kept.
+  const measured = [];
+  for (const { id, speaker, language, audio, codec, sample_rate, channels, duration, original } of tracks) {
     requireInput(
       /^T\d{4}$/.test(id) &&
         /^S\d{4}$/.test(speaker) &&
@@ -37,6 +40,10 @@ async function readSession(path) {
         duration > 0,
       "Invalid normalised track metadata",
     );
+    if (original?.duration !== undefined) {
+      requireInput(Number.isFinite(original.duration) && original.duration > 0, "Invalid original duration");
+      measured.push({ id, speaker, seconds: original.duration });
+    }
     const blob = await openAsBlob(resolve(dirname(path), "..", audio));
     requireInput(blob.size > 0, "Empty normalised track");
     const hash = createHash("sha256");
@@ -65,11 +72,11 @@ async function readSession(path) {
   });
   const metadata = [files.map(({ blob, ...fields }) => fields), tasks];
   const fingerprint = createHash("sha256").update(JSON.stringify(metadata)).digest("hex");
-  return { session, files, tasks, fingerprint };
+  return { session, files, tasks, fingerprint, measured };
 }
 
 export async function importSession(env, path) {
-  const { session, files, tasks, fingerprint } = await readSession(path);
+  const { session, files, tasks, fingerprint, measured } = await readSession(path);
   const db = env.DATASET;
   const [a, b] = files.map((f) => f.speaker);
   const eligible = `SELECT 1 FROM sessions WHERE id=? AND speaker_a IN (?,?) AND speaker_b IN (?,?)
@@ -96,6 +103,22 @@ export async function importSession(env, path) {
       .bind(...pair, session),
   ]);
   const claim = imported.results[0];
+
+  // Recorded even when the import is refused for a withdrawal: the partner's recording, and the
+  // withdrawn speaker's, were still made. A result that conflicts with the reserved one is not used.
+  if (measured.length && (!claim || claim.fingerprint === fingerprint)) {
+    await db.batch(
+      measured.map((m) =>
+        db
+          .prepare(
+            `INSERT INTO track_measurements(session,track,seconds)
+      SELECT session,id,? FROM tracks WHERE session=? AND id=? AND speaker=? AND completed_at IS NOT NULL
+      ON CONFLICT(session,track) DO NOTHING`,
+          )
+          .bind(m.seconds, session, m.id, m.speaker),
+      ),
+    );
+  }
 
   async function discardIneligibleTracks() {
     // Another writer may have published this import while our upload was in flight.

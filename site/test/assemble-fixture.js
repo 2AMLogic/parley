@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import contributor from "../contributor.js";
 import exporter from "../export.js";
 import { importSession } from "../import.js";
+import { decide, payout, setRate } from "../payout.js";
 import { pair } from "../pair.js";
 import { reviewSave } from "../review.js";
 import { enroll, openEnv, recorder, request, storeTrack } from "./support.js";
@@ -112,6 +113,11 @@ try {
     if (!states[state]) throw Error(`Unknown segment state ${state}`);
     await states[state](session, segment);
   }
+  // Private payout records for this session, which nothing of a release may carry.
+  const month = new Date().toISOString().slice(0, 7);
+  await setRate(env, { type: "recording", amount: "987.654321", from: "2026-01-01" });
+  await decide(env, { status: "accepted", month, contributor: "S0001", type: "recording" });
+  if (!(await payout(env, month)).csv.includes("987.654321")) throw Error("No payout records");
 
   // A second session whose import is complete and whose speaker then withdraws. Its audio stays in
   // storage until the deletion job runs, as it does while a withdrawal is pending.

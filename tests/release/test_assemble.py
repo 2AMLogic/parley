@@ -1030,6 +1030,11 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
         f"1 session and 2 speaker records written to {originals}; fills in {fills}",
     ]
     assert files(originals) == FILES
+    # The session has payout records and contributor identity. The release carries neither.
+    for name in FILES:
+        written_bytes = (originals / name).read_bytes()
+        for private in (b"987.654321", b"example.invalid", b"pay_directly"):
+            assert private not in written_bytes, name
     assert check_manifests([originals / "manifest.json"]).problems == []
     assert screen_release(originals, tmp_path / "state", fills) == []
     record = json.loads((originals / "sessions" / "SE0001.json").read_text(encoding="utf-8"))
