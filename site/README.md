@@ -212,7 +212,7 @@ The default config reads the local databases. For deployed data, add `--config <
 
 **Months and rates.** A task belongs to the month, in UTC, in which the track was completed or the pass was marked done. Deciding or exporting later does not move it. A rate is in the operator's currency, with up to six decimals, and applies to work dated on or after its first day until a later rate of the same type starts. A new date therefore leaves earlier totals alone. `--replace` rewrites a stored rate and changes what an export of that period gives. An export stops if accepted work has no rate. No rates are committed: the operator sets them in the private database.
 
-**The CSV** has one line per contributor, task type and rate, then a `total` line per contributor. Recording quantities are in seconds. Each line's `amount` is rounded half up to two decimals, and the total is the sum of the lines.
+**The CSV** has one line per contributor, task type and rate, then a `total` line per contributor. Recording quantities are in seconds. Each line's `amount` is rounded half up to two decimals, and the total is the sum of the lines. The export reads work, decisions and rates in one database snapshot, and checks current withdrawals before serializing the CSV.
 
 | `paid_through` | Meaning | `pay_directly` |
 | --- | --- | --- |
@@ -220,7 +220,7 @@ The default config reads the local databases. For deployed data, add `--config <
 | `prolific` | A Prolific participant, paid through Prolific | `0.00` |
 | `unknown` | Identity was removed, as after a withdrawal. Accepted work stays under the code, with `amount` shown | `0.00` |
 
-The file names contributors. The command refuses to write it inside a git checkout or over an existing file, and only its owner can read it. Delete it after paying. Never add it to git, the dataset or a release. Task records and rates are in the dataset database, by code only, and no export route, ingest upload or release reads them.
+The file names contributors. The command refuses to write it inside a git checkout or over an existing file, and only its owner can read it. The CSV is written in a private staging directory beside the destination, then published atomically once complete. Choose a destination on a filesystem that supports hard links. Failed writes are cleaned up so the export can be retried. Delete it after paying. Never add it to git, the dataset or a release. Task records and rates are in the dataset database, by code only, and no export route, ingest upload or release reads them.
 
 ## Assemble the originals of a release
 

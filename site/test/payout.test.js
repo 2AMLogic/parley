@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import contributor from "../contributor.js";
 import exporter from "../export.js";
@@ -276,6 +277,110 @@ test("accepted work without a rate stops the export", async () => {
   await measure("SE0001", "T0001", 60);
   await decide(env, { status: "accepted", month: "2026-11", contributor: "S0001" });
   await assert.rejects(payout(env, "2026-11"), /No recording rate/);
+});
+
+test("payout and file export read work decisions and rates from one snapshot", async () => {
+  await speakers("S0001", "S0002");
+  await registerSession(env, "SE0001", "S0001", "S0002");
+  await track("SE0001", "T0001", "S0001");
+  await measure("SE0001", "T0001", 60);
+  const month = "2026-11";
+  const decision = { month, contributor: "S0001", change: true };
+  const rate = { type: "recording", from: "2026-01-01", replace: true };
+
+  async function changeAccounting() {
+    await decide(env, { ...decision, status: "rejected" });
+    assert.equal(find(parse((await payout(env, month)).csv), "S0001", "total").pay_directly, "0.00");
+    await setRate(env, { ...rate, amount: "2" });
+  }
+
+  const rateStatements = new WeakMap();
+  const dataset = {
+    prepare(sql) {
+      const statement = env.DATASET.prepare(sql);
+      if (!sql.includes("FROM pay_rates")) return statement;
+      const query = {
+        async all() {
+          // With separate reads the edits can commit before the rate read.
+          await changeAccounting();
+          return statement.all();
+        },
+      };
+      rateStatements.set(query, statement);
+      return query;
+    },
+    async batch(statements) {
+      const result = await env.DATASET.batch(statements.map((query) => rateStatements.get(query) ?? query));
+      // With a batch the same edits can commit only before or after both reads.
+      await changeAccounting();
+      return result;
+    },
+  };
+
+  for (const toFile of [false, true]) {
+    await decide(env, { ...decision, status: "accepted" });
+    await setRate(env, { ...rate, amount: "1" });
+    const { csv: before } = await payout(env, month);
+    assert.equal(find(parse(before), "S0001", "total").pay_directly, "1.00");
+
+    const racing = { ...env, DATASET: dataset };
+    const csv = toFile
+      ? await readFile((await writeExport(racing, month, join(store, "snapshot.csv"))).target, "utf8")
+      : (await payout(racing, month)).csv;
+    assert.equal(csv, before);
+    const { csv: after } = await payout(env, month);
+    assert.equal(find(parse(after), "S0001", "total").pay_directly, "0.00");
+    assert.equal(find(parse(after), "S0001", "recording").rate, "2.000000");
+  }
+});
+
+test("a partial write leaves no published CSV or private staging files and can be retried", async (t) => {
+  await speakers("S0001", "S0002");
+  await registerSession(env, "SE0001", "S0001", "S0002");
+  const month = "2026-11";
+  await setRate(env, { type: "recording", amount: "1", from: "2026-01-01" });
+  for (const [id, contributor] of [["T0001", "S0001"], ["T0002", "S0002"]]) {
+    await track("SE0001", id, contributor);
+    await measure("SE0001", id, 60);
+    await decide(env, { status: "accepted", month, contributor });
+  }
+  const { csv } = await payout(env, month);
+  const parent = await realpath(store);
+  const target = join(parent, "payout.csv");
+  // A file-size limit could leave a valid CSV prefix containing only one contributor's total.
+  const partial = csv.split("\r\n").slice(0, 3).join("\r\n") + "\r\n";
+  assert.equal(find(parse(partial), "S0001", "total").pay_directly, "1.00");
+  assert.equal(find(parse(partial), "S0002", "total"), undefined);
+  const originalWrite = writeFile;
+  const failedWrite = t.mock.method(fs, "writeFile", async (path, data, options) => {
+    if (typeof path !== "string" || !path.startsWith(parent + sep)) return originalWrite(path, data, options);
+    assert.equal(data, csv);
+    await originalWrite(path, partial, options);
+    await assert.rejects(stat(target), { code: "ENOENT" });
+    assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    throw Object.assign(new Error("Simulated file-size limit"), { code: "EFBIG" });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(writeExport(env, month, target), { code: "EFBIG" });
+  } finally {
+    failedWrite.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await assert.rejects(stat(target), { code: "ENOENT" });
+  assert.deepEqual(await readdir(parent), []);
+
+  // Concurrent retries can publish exactly one complete CSV at the requested path.
+  const retries = await Promise.allSettled([writeExport(env, month, target), writeExport(env, month, target)]);
+  assert.equal(retries.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(retries.find((result) => result.status === "fulfilled").value.target, target);
+  assert.equal(retries.find((result) => result.status === "rejected").reason.code, "EEXIST");
+  assert.equal(await readFile(target, "utf8"), csv);
+  assert.equal((await stat(target)).mode & 0o777, 0o600);
+  await assert.rejects(writeExport(env, month, target), { code: "EEXIST" });
+  assert.equal(await readFile(target, "utf8"), csv);
+  assert.deepEqual(await readdir(parent), ["payout.csv"]);
 });
 
 test("no Worker route serves payouts, the dataset export holds none, and the file stays out of git", async () => {

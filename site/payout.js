@@ -1,7 +1,7 @@
 // Local operator entry point for payouts: rates, acceptance and the monthly CSV. It is not a
 // route of any Worker, so only someone with the database bindings can run it.
 // site/README.md, "Payouts", documents the commands and the units.
-import { access, realpath, writeFile } from "node:fs/promises";
+import { access, link, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -76,14 +76,16 @@ export async function decide(env, { status, month, contributor, type, session, i
   return meta.changes;
 }
 
-export async function monthWork(env, month) {
+function monthWorkQuery(env, month) {
   checkMonth(month);
-  const { results } = await env.DATASET.prepare(
+  return env.DATASET.prepare(
     `SELECT * FROM payout_work WHERE substr(day, 1, 7)=?
     ORDER BY contributor, task_type, session, item`,
-  )
-    .bind(month)
-    .all();
+  ).bind(month);
+}
+
+export async function monthWork(env, month) {
+  const { results } = await monthWorkQuery(env, month).all();
   return results;
 }
 
@@ -115,8 +117,12 @@ function cell(value) {
 // Only accepted work adds money. Recording time is summed in milliseconds, and each line is
 // rounded half up to the cent.
 async function collectPayout(env, month) {
-  const work = await monthWork(env, month);
-  const rates = (await env.DATASET.prepare("SELECT * FROM pay_rates ORDER BY effective_from").all()).results;
+  // Read the work and rates in one D1 transaction so a concurrent decision or rate edit
+  // cannot combine accounting data from different committed states.
+  const [{ results: work }, { results: rates }] = await env.DATASET.batch([
+    monthWorkQuery(env, month),
+    env.DATASET.prepare("SELECT * FROM pay_rates ORDER BY effective_from"),
+  ]);
   const lines = new Map();
   for (const row of work) {
     const rate = rates.findLast((r) => r.task_type === row.task_type && r.effective_from <= row.day);
@@ -215,8 +221,17 @@ export async function writeExport(env, month, path) {
     requireInput(!inGit, "The export names contributors: write it outside any git checkout");
     if (dir === dirname(dir)) break;
   }
-  const csv = await payoutCsv(env, rows, identities);
-  await writeFile(target, csv, { flag: "wx", mode: 0o600 });
+  const stage = await mkdtemp(join(dirname(target), ".payout-"));
+  try {
+    const staged = join(stage, "payout.csv");
+    const csv = await payoutCsv(env, rows, identities);
+    await writeFile(staged, csv, { flag: "wx", mode: 0o600, flush: true });
+    // Linking a complete file on the same filesystem publishes it atomically and fails
+    // with EEXIST if another file already occupies the destination.
+    await link(staged, target);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
   return { target, unmeasured, undecided };
 }
 
