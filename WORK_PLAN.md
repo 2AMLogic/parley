@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T19:21:53Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T01:48:06Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -68,6 +68,7 @@ Issues carrying `loom:curated`.
 - **#95**: Complete the contributor recording flow and verify the two-device play-test *(curated)* *(held)*
 - **#137**: Release: publish step, repo tag and model-release version rule *(curated)*
 - **#156**: Translation: run back-translation and fine-tune on Parley pairs (gated: source ruling, attended GPU, Parley data) *(curated)* *(held)*
+- **#169**: Older back-translated pairs and model cards can omit a fine-tuned ancestor's sources *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
@@ -89,7 +90,7 @@ Issues carrying `loom:curated`.
 | Held, no other bucket | 5 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 6 |
+| Curated | 7 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->

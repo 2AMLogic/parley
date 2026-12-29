@@ -10,6 +10,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-28
+
+- **PR #171**: chore(loom): resync installed Loom to v0.20.199
+- **PR #170**: chore(loom): resync installed Loom to v0.20.196
+
 ### 2026-12-27
 
 - **PR #167**: chore(loom): resync installed Loom to v0.20.192
