@@ -383,6 +383,66 @@ test("a partial write leaves no published CSV or private staging files and can b
   assert.deepEqual(await readdir(parent), ["payout.csv"]);
 });
 
+test("a withdrawal during the staged write is applied before the CSV is published", async (t) => {
+  await speakers("S0001", "S0002");
+  await registerSession(env, "SE0001", "S0001", "S0002");
+  const month = "2026-11";
+  await setRate(env, { type: "recording", amount: "1", from: "2026-01-01" });
+  for (const [id, contributor] of [["T0001", "S0001"], ["T0002", "S0002"]]) {
+    await track("SE0001", id, contributor);
+    await measure("SE0001", id, 60);
+    await decide(env, { status: "accepted", month, contributor });
+  }
+  const parent = await realpath(store);
+  const target = join(parent, "payout.csv");
+  const originalWrite = writeFile;
+  const written = [];
+  const slowWrite = t.mock.method(fs, "writeFile", async (path, data, options) => {
+    await originalWrite(path, data, options);
+    if (typeof path !== "string" || !path.startsWith(parent + sep)) return;
+    await assert.rejects(stat(target), { code: "ENOENT" });
+    written.push(data);
+    if (written.length === 1) assert.equal((await withdraw(env, "S0001")).status, 200);
+  });
+  syncBuiltinESMExports();
+  try {
+    await writeExport(env, month, target);
+  } finally {
+    slowWrite.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(written.length, 2);
+  const csv = await readFile(target, "utf8");
+  assert.equal(csv, written[1]);
+  const rows = parse(csv);
+  for (const type of ["recording", "total"]) {
+    const row = find(rows, "S0001", type);
+    assert.deepEqual(
+      [row.email, row.prolific_pid, row.paid_through, row.pay_directly, row.amount],
+      ["", "", "unknown", "0.00", "1.00"],
+    );
+  }
+  assert.equal(find(rows, "S0002", "total").pay_directly, "1.00");
+  assert.equal((await stat(target)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(parent), ["payout.csv"]);
+});
+
+test("the CSV is never written into a dataset release", async () => {
+  const release = join(store, "release");
+  const nested = join(release, "sessions");
+  const elsewhere = join(store, "private");
+  await mkdir(nested, { recursive: true });
+  await mkdir(elsewhere);
+  await writeFile(join(release, "manifest.json"), "{}");
+  for (const dir of [release, nested]) {
+    await assert.rejects(writeExport(env, "2026-11", join(dir, "payout.csv")), /outside any dataset release/);
+  }
+  assert.deepEqual((await readdir(release)).sort(), ["manifest.json", "sessions"]);
+  assert.deepEqual(await readdir(nested), []);
+  await writeExport(env, "2026-11", join(elsewhere, "payout.csv"));
+  assert.deepEqual(await readdir(elsewhere), ["payout.csv"]);
+});
+
 test("no Worker route serves payouts, the dataset export holds none, and the file stays out of git", async () => {
   const person = await enroll(env, mailbox, "payee@example.invalid");
   await speakers("S0002");

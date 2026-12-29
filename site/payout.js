@@ -208,24 +208,40 @@ export async function payout(env, month) {
   return { csv: await payoutCsv(env, rows, identities), unmeasured, undecided };
 }
 
-// The CSV names contributors, so it is never written inside a git checkout, over another file,
-// or readable by other users of the machine.
+// What marks a directory that is published, so that the CSV stays out of it and everything below.
+const PUBLISHED = [
+  [".git", "any git checkout"],
+  ["manifest.json", "any dataset release"],
+];
+
+// The CSV names contributors, so it is never written inside a git checkout or a dataset release,
+// over another file, or readable by other users of the machine.
 export async function writeExport(env, month, path) {
   const { rows, identities, unmeasured, undecided } = await collectPayout(env, month);
   const target = join(await realpath(dirname(resolve(path))), basename(path));
   for (let dir = dirname(target); ; dir = dirname(dir)) {
-    const inGit = await access(join(dir, ".git")).then(
-      () => true,
-      () => false,
-    );
-    requireInput(!inGit, "The export names contributors: write it outside any git checkout");
+    for (const [marker, place] of PUBLISHED) {
+      const found = await access(join(dir, marker)).then(
+        () => true,
+        () => false,
+      );
+      requireInput(!found, `The export names contributors: write it outside ${place} (${join(dir, marker)})`);
+    }
     if (dir === dirname(dir)) break;
   }
   const stage = await mkdtemp(join(dirname(target), ".payout-"));
   try {
     const staged = join(stage, "payout.csv");
-    const csv = await payoutCsv(env, rows, identities);
-    await writeFile(staged, csv, { flag: "wx", mode: 0o600, flush: true });
+    let csv = await payoutCsv(env, rows, identities);
+    for (;;) {
+      await writeFile(staged, csv, { flag: "wx", mode: 0o600, flush: true });
+      // A withdrawal can commit while the file is written. Serialize again, and rewrite the
+      // file until it matches. Withdrawals only accumulate, so this ends.
+      const current = await payoutCsv(env, rows, identities);
+      if (current === csv) break;
+      csv = current;
+      await rm(staged);
+    }
     // Linking a complete file on the same filesystem publishes it atomically and fails
     // with EEXIST if another file already occupies the destination.
     await link(staged, target);
