@@ -29,7 +29,6 @@ from tests.ingest.support import (
     TOLERANCE,
     flags,
     killed,
-    no_hard_links,
     open_files_stay,
     permissions,
     spans,
@@ -38,7 +37,6 @@ from tests.ingest.support import (
 )
 from tests.schema.support import EXAMPLE, REPO, read, write
 
-HARD_LINKS = pytest.mark.parametrize("hard_links", [True, False], ids=["links", "no links"])
 # Whether the store removes a file that is open. Linux and macOS do, and Windows does not.
 OPEN_FILES = pytest.mark.parametrize(
     "removable", [True, False], ids=["open files can be removed", "open files stay"]
@@ -292,17 +290,6 @@ class TestRunningAgain:
             ingest_session(again, store)
         assert contents(store) == before
 
-    def test_a_store_without_hard_links_is_ingested_and_ingested_again(self, tmp_path, monkeypatch):
-        metadata = upload(tmp_path / "upload")
-        expected = ingest_session(metadata, tmp_path / "expected")
-        store = tmp_path / "store"
-        no_hard_links(monkeypatch)
-
-        assert ingest_session(metadata, store) == expected
-        assert contents(store) == contents(tmp_path / "expected")
-        assert ingest_session(metadata, store) == expected
-        assert contents(store) == contents(tmp_path / "expected")
-
     def test_a_store_that_keeps_open_files_is_ingested_and_ingested_again(
         self, tmp_path, monkeypatch
     ):
@@ -317,10 +304,9 @@ class TestRunningAgain:
         assert ingest_session(metadata, store) == expected
         assert contents(store) == contents(tmp_path / "expected")
 
-    def test_interrupted_publication_without_links_can_be_retried(self, tmp_path, monkeypatch):
+    def test_interrupted_publication_can_be_retried(self, tmp_path, monkeypatch):
         metadata = upload(tmp_path / "upload")
         store = tmp_path / "store"
-        no_hard_links(monkeypatch)
         original = store / "audio" / "SE0001" / T1 / "original.flac"
 
         def interrupt(copy, destination):
@@ -330,7 +316,7 @@ class TestRunningAgain:
             raise KeyboardInterrupt
 
         with monkeypatch.context() as patch:
-            patch.setattr(pipeline.audio, "_rename_noreplace", interrupt)
+            patch.setattr(pipeline.audio.os, "replace", interrupt)
             with pytest.raises(KeyboardInterrupt):
                 ingest_session(metadata, store)
         assert not any(path.is_file() for path in store.rglob("*"))
@@ -339,12 +325,7 @@ class TestRunningAgain:
         assert ingest_session(metadata, store) == ingest_session(metadata, expected_store)
         assert contents(store) == contents(expected_store)
 
-    @HARD_LINKS
-    def test_an_original_has_the_permissions_of_the_other_stored_files(
-        self, tmp_path, monkeypatch, hard_links
-    ):
-        if not hard_links:
-            no_hard_links(monkeypatch)
+    def test_an_original_has_the_permissions_of_the_other_stored_files(self, tmp_path):
         metadata = upload(tmp_path / "upload")
         store = tmp_path / "store"
 
@@ -361,62 +342,7 @@ class TestRunningAgain:
         assert stored == dict.fromkeys(stored, permissions(tmp_path / "new"))
         assert permissions(tmp_path / "new") == 0o640
 
-    @OPEN_FILES
-    @pytest.mark.parametrize("timeout", [False, True], ids=["publication conflict", "lock timeout"])
-    def test_a_standalone_second_track_writer_keeps_the_refused_pair_out(
-        self, tmp_path, monkeypatch, timeout, removable
-    ):
-        if not removable:
-            open_files_stay(monkeypatch)
-        winner = upload(tmp_path / "winner")
-        contender = upload(
-            tmp_path / "contender",
-            {T1: ([0.25, -0.25] * 8000, 16000)},
-            change=put(("tracks", 1, "audio"), "other.flac"),
-        )
-        sf.write(contender.parent / "other.flac", [0.1, -0.1] * 8000, 16000)
-        store = tmp_path / "store"
-        source = winner.parent / ORIGINALS[T2]
-        destination = store / "audio" / "SE0001" / T2 / "original.wav"
-        publishing, resume = Event(), Event()
-        publish = pipeline.audio._put_in_place
-        take = pipeline.audio._take
-
-        def pause_writer(copy, target):
-            if target == destination:
-                publishing.set()
-                assert resume.wait(10)
-            publish(copy, target)
-
-        def take_lock(path):
-            descriptor = take(path)
-            if descriptor is None and path == destination.parent / ".original.lock" and not timeout:
-                resume.set()
-            return descriptor
-
-        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
-            patch.setattr(pipeline.audio, "_put_in_place", pause_writer)
-            patch.setattr(pipeline.audio, "_take", take_lock)
-            if timeout:
-                patch.setattr(pipeline.audio, "LOCK_WAIT", 0)
-            writer = pool.submit(pipeline.audio.store_original, source, destination)
-            try:
-                assert publishing.wait(10)
-                reason = "another ingest still holds" if timeout else "already holds a different"
-                with pytest.raises(IngestError, match=f"T0002.*{reason}"):
-                    ingest_session(contender, store)
-            finally:
-                resume.set()
-            assert writer.result() == pipeline.audio.sha256(source)
-
-        assert [path for path in store.rglob("*") if path.is_file()] == [destination]
-        assert destination.read_bytes() == source.read_bytes()
-        expected_store = tmp_path / "expected"
-        assert ingest_session(winner, store) == ingest_session(winner, expected_store)
-        assert contents(store) == contents(expected_store)
-
-    @HARD_LINKS
-    def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch, hard_links):
+    def test_concurrent_uploads_keep_only_the_winning_pair(self, tmp_path, monkeypatch):
         winner = upload(tmp_path / "winner")
 
         def different_pair(metadata):
@@ -430,15 +356,15 @@ class TestRunningAgain:
         store = tmp_path / "shared"
         publishing = Event()
         resume = Event()
-        link = pipeline.audio.os.link if hard_links else no_hard_links(monkeypatch)
+        replace = pipeline.audio.os.replace
 
         def pause_before_second_original(source, destination):
             if destination.name == "original.wav":
                 publishing.set()
                 assert resume.wait(10)
-            return link(source, destination)
+            return replace(source, destination)
 
-        monkeypatch.setattr(pipeline.audio.os, "link", pause_before_second_original)
+        monkeypatch.setattr(pipeline.audio.os, "replace", pause_before_second_original)
         # Release the first writer when the contender hits its lock, or when an
         # uncoordinated contender finishes. Neither order depends on a sleep.
         lock = pipeline.audio.lock_descriptor
@@ -479,16 +405,12 @@ def command(metadata, store):
 class TestARunThatDied:
     """An ingest that was killed in its turn leaves a lock file. It does not hold up the next."""
 
-    def test_lock_files_left_behind_do_not_stop_an_ingest(self, tmp_path):
+    def test_a_lock_file_left_behind_does_not_stop_an_ingest(self, tmp_path):
         metadata = upload(tmp_path / "upload")
         ingest_session(metadata, tmp_path / "expected")
         store = tmp_path / "store"
-        for left in (
-            SESSION_LOCK,
-            *(Path("audio", "SE0001", t, ".original.lock") for t in (T1, T2)),
-        ):
-            (store / left).parent.mkdir(parents=True, exist_ok=True)
-            (store / left).write_bytes(b"")
+        (store / SESSION_LOCK).parent.mkdir(parents=True)
+        (store / SESSION_LOCK).write_bytes(b"")
 
         done = command(metadata, store)
 
@@ -541,6 +463,73 @@ class TestARunThatDied:
         assert main([str(metadata), "--out", str(store)]) == 1
         assert re.search(r"\.ingest\.lock: the store needs file locks", capsys.readouterr().err)
         assert [path for path in store.rglob("*") if path.is_file()] == [store / SESSION_LOCK]
+
+
+# An ingest through the command that waits a moment before it moves each original into place,
+# so that another one started with it has checked the store by then, unless it is made to
+# wait for its turn.
+SLOW_TO_PUBLISH = """
+import os, sys, time
+from ingest import pipeline
+
+replace = os.replace
+
+
+def slow(source, destination):
+    time.sleep(1)
+    replace(source, destination)
+
+
+os.replace = slow
+print("ready", flush=True)
+sys.stdin.readline()
+sys.exit(pipeline.main(sys.argv[1:]))
+"""
+
+
+class TestTwoProcesses:
+    @pytest.mark.parametrize("second", ["T0002.wav", "other.flac"], ids=["same", "other format"])
+    def test_one_stores_its_session_and_the_other_is_refused(self, tmp_path, second):
+        uploads = [upload(tmp_path / "a")]
+        uploads.append(
+            upload(
+                tmp_path / "b",
+                {T1: ([0.25, -0.25] * 8000, 16000)},
+                change=put(("tracks", 1, "audio"), second),
+            )
+        )
+        if second != "T0002.wav":
+            sf.write(uploads[1].parent / second, [0.1, -0.1] * 8000, 16000)
+        store = tmp_path / "store"
+        processes = [
+            subprocess.Popen(
+                [sys.executable, "-c", SLOW_TO_PUBLISH, str(metadata), "--out", str(store)],
+                cwd=REPO,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for metadata in uploads
+        ]
+        try:
+            for process in processes:  # both have imported ingest before either starts
+                assert process.stdout.readline() == "ready\n"
+            for process in processes:
+                process.stdin.write("go\n")
+                process.stdin.flush()
+            errors = [process.communicate(timeout=120)[1] for process in processes]
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(30)
+
+        codes = [process.returncode for process in processes]
+        assert sorted(codes) == [0, 1], errors
+        assert "already holds a different original" in errors[codes.index(1)]
+        ingest_session(uploads[codes.index(0)], tmp_path / "expected")
+        assert contents(store) == contents(tmp_path / "expected")
 
 
 def drop(path):

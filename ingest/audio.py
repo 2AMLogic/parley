@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import glob
 import hashlib
 import os
 import shutil
-import sys
 import time
 import uuid
 from collections.abc import Iterator, Sequence
@@ -203,50 +201,6 @@ def exclusive(path: Path, wait: float | None = None) -> Iterator[None]:
 _NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # fails where a file already is
 
 
-def _rename_noreplace(copy: Path, destination: Path) -> None:
-    """Atomically rename a staged original only if the destination is still free."""
-    if os.name == "nt":
-        os.rename(copy, destination)  # Windows rename refuses an existing destination.
-        return
-
-    # Python's POSIX rename replaces a file. Request the native exclusive variant.
-    if sys.platform == "darwin":
-        name, at_fdcwd, no_replace = "renameatx_np", -2, 0x4  # RENAME_EXCL
-    else:
-        name, at_fdcwd, no_replace = "renameat2", -100, 1  # RENAME_NOREPLACE
-    rename = getattr(ctypes.CDLL(None, use_errno=True), name, None)
-    if rename is None:
-        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), destination)
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    if rename(at_fdcwd, os.fsencode(copy), at_fdcwd, os.fsencode(destination), no_replace) != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), destination)
-
-
-def _put_in_place(copy: Path, destination: Path) -> None:
-    """Publish a complete original in one step. The caller verifies the winning file."""
-    try:
-        os.link(copy, destination)
-        return
-    except FileExistsError:
-        return
-    except OSError:
-        pass  # Try an exclusive rename when a hard link cannot be made.
-
-    try:
-        _rename_noreplace(copy, destination)
-    except FileExistsError:
-        return
-    except OSError as error:
-        if error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
-            raise AudioError(
-                f"{destination}: the store needs hard links or an atomic rename "
-                "that preserves an existing file"
-            ) from error
-        raise
-
-
 @contextmanager
 def _staged_copy(source: Path, destination: Path, digest: str) -> Iterator[Path]:
     """Yield a verified copy beside the destination, with the store's usual permissions."""
@@ -266,9 +220,10 @@ def _staged_copy(source: Path, destination: Path, digest: str) -> Iterator[Path]
 def store_originals(files: Sequence[tuple[Path, Path]]) -> list[str]:
     """Store (source, destination) pairs for distinct tracks and return digests in input order.
 
-    Existing originals are immutable. For each missing one, hold its publication lock from
-    the final conflict check until all originals have been published. A conflict or a lock
-    timeout on any track therefore refuses the whole pair before publishing either track.
+    The caller holds the session lock, which is all that keeps another run from writing these
+    originals between the check and the move. Existing originals are immutable. Every original
+    is checked, and each missing one copied and verified, before any is moved into place, so a
+    conflict on any track refuses the whole pair before publishing either track.
     """
     digests = []
     missing = []
@@ -276,23 +231,20 @@ def store_originals(files: Sequence[tuple[Path, Path]]) -> list[str]:
         digest = sha256(source)
         digests.append(digest)
         if not check_original(source, destination, digest):
-            missing.append((destination, source, digest))
+            missing.append((source, destination, digest))
 
     with ExitStack() as stack:
-        ready = []
-        for destination, source, digest in sorted(missing):  # consistent track lock order
-            copy = stack.enter_context(_staged_copy(source, destination, digest))
-            stack.enter_context(exclusive(destination.parent / f".{destination.stem}.lock"))
-            if not check_original(source, destination, digest):
-                ready.append((copy, destination, source, digest))
-
-        for copy, destination, source, digest in ready:
-            _put_in_place(copy, destination)
+        ready = [
+            (
+                stack.enter_context(_staged_copy(source, destination, digest)),
+                source,
+                destination,
+                digest,
+            )
+            for source, destination, digest in missing
+        ]
+        for copy, source, destination, digest in ready:
+            os.replace(copy, destination)
             if sha256(destination) != digest:
                 raise AudioError(f"{destination}: already holds a different original than {source}")
     return digests
-
-
-def store_original(source: Path, destination: Path) -> str:
-    """Store or reuse one byte-identical original and return its verified SHA-256."""
-    return store_originals([(source, destination)])[0]
