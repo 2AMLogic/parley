@@ -10,6 +10,24 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #185**: Reuse the shared Worker fixture for contributor and Prolific tests
+- **PR #184**: refactor: share the dataset record JSON writer
+- **PR #183**: Share streaming file SHA-256 between audio ingest and translation training
+- **PR #182**: Share diagnostic path formatting across validators
+- **PR #174**: Contributor tasks, time records and payout export
+- **Issue #176** (closed): Reuse the shared Worker fixture for contributor and Prolific tests
+- **Issue #178** (closed): Share the release and screening JSON writer for dataset records
+- **Issue #181** (closed): Share streaming file SHA-256 between audio ingest and translation training
+- **Issue #177** (closed): Share diagnostic path formatting across card, manifest and source checks
+- **Issue #13** (closed): Contributor tasks, time records and payout export
+
+### 2026-12-30
+
+- **PR #180**: Let the session lock alone guard ingest originals
+- **Issue #105** (closed): Let the session lock alone guard ingest originals
+
 ### 2026-12-29
 
 - **PR #175**: chore(loom): resync installed Loom to v0.20.203
