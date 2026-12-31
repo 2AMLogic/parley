@@ -443,6 +443,35 @@ test("the CSV is never written into a dataset release", async () => {
   assert.deepEqual(await readdir(elsewhere), ["payout.csv"]);
 });
 
+test("a marker lookup error aborts the export before staging", async (t) => {
+  const parent = await realpath(store);
+  const nested = join(parent, "exports");
+  await mkdir(nested);
+  const marker = join(parent, "manifest.json");
+  const originalLstat = fs.lstat;
+  const lookup = t.mock.method(fs, "lstat", async (path, ...args) => {
+    if (path === marker) {
+      assert.deepEqual(await readdir(nested), []);
+      throw Object.assign(new Error("Simulated marker lookup failure"), { code: "EIO" });
+    }
+    return originalLstat(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(writeExport(env, "2026-11", join(nested, "payout.csv")), { code: "EIO" });
+  } finally {
+    lookup.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(nested), []);
+});
+
+test("a dangling marker symlink also blocks the export", async () => {
+  await fs.symlink("missing", join(store, ".git"));
+  await assert.rejects(writeExport(env, "2026-11", join(store, "payout.csv")), /outside any git checkout/);
+  assert.deepEqual(await readdir(store), [".git"]);
+});
+
 test("no Worker route serves payouts, the dataset export holds none, and the file stays out of git", async () => {
   const person = await enroll(env, mailbox, "payee@example.invalid");
   await speakers("S0002");

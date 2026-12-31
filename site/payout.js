@@ -1,7 +1,7 @@
 // Local operator entry point for payouts: rates, acceptance and the monthly CSV. It is not a
 // route of any Worker, so only someone with the database bindings can run it.
 // site/README.md, "Payouts", documents the commands and the units.
-import { access, link, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -241,11 +241,14 @@ export async function writeExport(env, month, path) {
   const target = join(await realpath(dirname(resolve(path))), basename(path));
   for (let dir = dirname(target); ; dir = dirname(dir)) {
     for (const [marker, place] of PUBLISHED) {
-      const found = await access(join(dir, marker)).then(
-        () => true,
-        () => false,
-      );
-      requireInput(!found, `The export names contributors: write it outside ${place} (${join(dir, marker)})`);
+      const markerPath = join(dir, marker);
+      try {
+        await lstat(markerPath);
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      throw new Error(`The export names contributors: write it outside ${place} (${markerPath})`);
     }
     if (dir === dirname(dir)) break;
   }
