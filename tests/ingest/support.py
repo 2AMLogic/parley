@@ -98,19 +98,6 @@ def upload(directory, tracks=None, *, offsets=None, change=None):
     return path
 
 
-def no_hard_links(monkeypatch):
-    """Make every hard link fail the way a file system that has none refuses one.
-
-    Returns the refusal, for a test that wraps it.
-    """
-
-    def refuse(source, destination, **_):
-        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP), source, None, destination)
-
-    monkeypatch.setattr(os, "link", refuse)
-    return refuse
-
-
 def open_files_stay(monkeypatch):
     """Refuse to remove a file while this process has it open, the way Windows refuses.
 
