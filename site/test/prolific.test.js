@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
 import { verifyEntry } from "../prolific.js";
-import { migrate } from "./migrations.js";
+import { openEnv, origin } from "./support.js";
 
-const origin = "https://parley.example";
 const submissionPath = "https://api.prolific.com/api/v1/submissions/";
 const study = "60d9aadeb86739de712faee0";
 const otherStudy = "60d9aadeb86739de712faee1";
@@ -28,7 +26,7 @@ const real = {
     ["log", "info", "warn", "error", "debug"].map((level) => [level, console[level]]),
   ),
 };
-let platform, env, submissions, calls, logs, output, sent, allow;
+let platform, env, mailbox, submissions, calls, logs, output, allow;
 
 function prolific(reply) {
   globalThis.fetch = async (url, init) => {
@@ -52,37 +50,21 @@ beforeEach(async () => {
   calls = [];
   logs = [];
   output = [];
-  sent = [];
   allow = true;
-  platform = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
-  env = {
-    ...platform.env,
-    EMAIL: {
-      async send(message) {
-        sent.push(message);
-      },
-    },
-    LINK_LIMITER: {
-      async limit() {
-        return { success: true };
-      },
-    },
+  ({ platform, env, mailbox } = await openEnv());
+  Object.assign(env, {
+    // Reporting is not stubbed here: keep the configured limiter and no report address.
+    REPORT_LIMITER: platform.env.REPORT_LIMITER,
     ENTRY_LIMITER: {
       async limit() {
         return { success: allow };
       },
     },
-    EMAIL_FROM: "signin@example.invalid",
-    SITE_ORIGIN: origin,
-    CONTRIBUTOR_SIGNUP: "true",
-    TEST_SHARE: "0",
-    DEV_SHARE: "0",
     TERMS_VERSION: "test-p1",
-    TERMS_TEXT: "Synthetic test fixture",
     PROLIFIC_API_TOKEN: prolificToken,
     OPERATOR_TOKEN: operatorToken,
-  };
-  await migrate(env);
+  });
+  delete env.REPORT_TO;
   for (const level of Object.keys(real.console)) {
     console[level] = (...args) => logs.push(args.map(String).join(" "));
   }
@@ -251,7 +233,7 @@ test("a verified entry reaches consent without any request for an email, name or
   ]);
   assert.match(await env.IDENTITY.prepare("SELECT id FROM accounts").first("id"), /^[a-f0-9-]{36}$/);
   assert.equal(await count(env.IDENTITY, "SELECT count(*) n FROM acceptances"), 1);
-  assert.equal(sent.length, 0, "nothing is emailed");
+  assert.equal(mailbox.length, 0, "nothing is emailed");
   for (const document of output) {
     assert.ok(!/email|password|e-mail/i.test(document), "no identifier is requested");
   }
@@ -435,7 +417,7 @@ test("a returning participant with a fresh verified entry can withdraw without a
     after.speakers.map((s) => s.code),
     [otherCode],
   );
-  assert.equal(sent.length, 0);
+  assert.equal(mailbox.length, 0);
 
   const fresh = await entry(active(s4));
   assert.equal(fresh.status, 303, await fresh.text());
@@ -518,7 +500,7 @@ test("an authorized operator can start a withdrawal for a Prolific participant",
   await contributor.scheduled({}, env);
   for (const key of keep) assert.equal(await audio.head(key), null);
   assert.equal(await count(env.DATASET, "SELECT count(*) n FROM withdrawals WHERE completed_at IS NULL"), 0);
-  assert.equal(sent.length, 0);
+  assert.equal(mailbox.length, 0);
 });
 
 test("the Prolific id reaches no log, page, cookie or dataset path", async () => {
@@ -584,5 +566,5 @@ test("the Prolific id reaches no log, page, cookie or dataset path", async () =>
   assert.deepEqual(holders(other), []);
   assert.equal(tables.accounts.filter((a) => a.prolific_pid === pid).length, 1);
   assert.equal(await count(env.IDENTITY, "SELECT count(*) n FROM accounts WHERE speaker_number<3 AND prolific_pid IS NOT NULL"), 0);
-  assert.equal(sent.length, 0);
+  assert.equal(mailbox.length, 0);
 });

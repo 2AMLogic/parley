@@ -10,17 +10,15 @@ import { getPlatformProxy } from "wrangler";
 import contributor, { authorizeRecording } from "../contributor.js";
 import exporter from "../export.js";
 import { signedIn } from "../auth.js";
-import { apply, migrate, migrations } from "./migrations.js";
+import { apply, migrations } from "./migrations.js";
+import { openEnv, origin, profile } from "./support.js";
 
-const origin = "https://parley.example";
 const email = "speaker@example.invalid";
-const profile = { first_language: "pt-BR", region: "Example region", age_band: "25-34" };
-let platform, env, sent;
+let platform, env, mailbox;
 
 beforeEach(async () => {
-  sent = undefined;
-  platform = await getPlatformProxy({ configPath: "wrangler.contributors.jsonc", persist: false });
-  // Each stub below has to replace a binding the configuration declares.
+  ({ platform, env, mailbox } = await openEnv());
+  // Each stub in the fixture has to replace a binding the configuration declares.
   for (const name of [
     "EMAIL",
     "LINK_LIMITER",
@@ -32,30 +30,10 @@ beforeEach(async () => {
     "DEV_SHARE",
   ])
     assert.ok(Object.hasOwn(platform.env, name), name);
-  env = {
-    ...platform.env,
-    EMAIL: {
-      async send(message) {
-        sent = message;
-      },
-    },
-    LINK_LIMITER: {
-      async limit() {
-        return { success: true };
-      },
-    },
-    REPORT_LIMITER: {
-      async limit() {
-        return { success: true };
-      },
-    },
-    EMAIL_FROM: "signin@example.invalid",
-    SITE_ORIGIN: origin,
-    CONTRIBUTOR_SIGNUP: "true",
-    TEST_SHARE: "0",
-    DEV_SHARE: "0",
-  };
-  await migrate(env);
+  // These tests start as the configuration does: no operator terms or report address.
+  delete env.TERMS_VERSION;
+  delete env.TERMS_TEXT;
+  delete env.REPORT_TO;
 });
 
 afterEach(async () => {
@@ -73,11 +51,12 @@ function submit(path, fields, cookie = "") {
 }
 
 async function signIn(address) {
-  sent = undefined;
+  mailbox.length = 0;
   const start = await submit("/link", { email: address });
   assert.equal(start.status, 200);
-  assert.equal(sent.to, address);
-  const link = new URL(sent.text.match(/https:\/\/\S+/)[0]);
+  const message = mailbox.at(-1);
+  assert.equal(message.to, address);
+  const link = new URL(message.text.match(/https:\/\/\S+/)[0]);
   assert.equal(link.origin, origin);
   const intent = start.headers.get("set-cookie").split(";")[0];
   const token = link.hash.slice(1);
@@ -215,16 +194,16 @@ test("a contributor can request a sign-in link from the browser form", async () 
   await page.getByLabel("Contact email").fill(email);
   await page.getByRole("button", { name: "Send sign-in link" }).click();
   assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Check your email");
-  assert.equal(sent.to, email);
+  assert.equal(mailbox.at(-1).to, email);
 });
 
 test("enrollment is gated and recording requires an adult with current operator terms", async () => {
   env.CONTRIBUTOR_SIGNUP = "false";
   assert.equal((await submit("/signup", profile)).status, 404);
   assert.equal((await submit("/consent", { version: "v1" })).status, 404);
-  sent = undefined;
+  mailbox.length = 0;
   await submit("/link", { email });
-  assert.equal(sent, undefined);
+  assert.equal(mailbox.length, 0);
 
   env.CONTRIBUTOR_SIGNUP = "true";
   const cookie = await signIn(email);
