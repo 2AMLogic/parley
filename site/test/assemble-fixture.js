@@ -1,12 +1,14 @@
 // Drive the site the way one session is paired, recorded, imported and reviewed, then serve the
 // export Worker over HTTP on this machine. tests/release/test_assemble.py calls it with a plan and
 // assembles a release from what it serves; it ends when its standard input closes.
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import contributor from "../contributor.js";
 import exporter from "../export.js";
 import { importSession } from "../import.js";
+import { decide, payout, setRate } from "../payout.js";
 import { pair } from "../pair.js";
 import { reviewSave } from "../review.js";
 import { enroll, openEnv, recorder, request, storeTrack } from "./support.js";
@@ -112,6 +114,17 @@ try {
     if (!states[state]) throw Error(`Unknown segment state ${state}`);
     await states[state](session, segment);
   }
+  // Private payout records for this session, which nothing of a release may carry.
+  const month = new Date().toISOString().slice(0, 7);
+  const { rate, amount } = plan.payout;
+  await setRate(env, { type: "recording", amount: rate, from: "2026-01-01" });
+  await decide(env, { status: "accepted", month, contributor: "S0001", type: "recording" });
+  const { csv } = await payout(env, month);
+  const total = csv
+    .split("\r\n")
+    .find((line) => line.startsWith(`${month},S0001,direct,s0001@example.invalid,,total,`));
+  assert.ok(csv.includes(rate), "Expected the recording rate in the private CSV");
+  assert.ok(total?.endsWith(`,${amount},${amount}`), "Expected the earned amount in the private CSV total");
 
   // A second session whose import is complete and whose speaker then withdraws. Its audio stays in
   // storage until the deletion job runs, as it does while a withdrawal is pending.

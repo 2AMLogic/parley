@@ -106,7 +106,7 @@ Each type counts once per segment. Reopening a segment and finishing it again ad
 transcription or translation is the language of that text. The other two types carry the language of the segment.
 
 One reviewer may transcribe a segment and another translate it. Each is then credited with their own part. Payment
-rates, the month boundary and the payout export belong to the payout step, which reads this view.
+rates, the month boundary and the payout export are described under [payouts](../site/README.md#payouts), which reads this view.
 
 ## Active time
 

@@ -16,8 +16,10 @@ import datetime as dt
 import io
 import json
 import re
+import shutil
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -446,6 +448,13 @@ def collect(source: Source) -> Report:
     return report
 
 
+def _require_empty(directory: Path, staging: Path | None = None) -> None:
+    if directory.exists() and (
+        not directory.is_dir() or any(entry != staging for entry in directory.iterdir())
+    ):
+        raise Refused(f"{directory} already holds something; name a new or empty directory")
+
+
 def check_directories(out: Path, fills: Path) -> None:
     """Refuse to write into a directory that holds something, or the fills inside the originals.
 
@@ -454,8 +463,7 @@ def check_directories(out: Path, fills: Path) -> None:
     """
     out, fills = Path(out), Path(fills)
     for directory in (out, fills):
-        if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
-            raise Refused(f"{directory} already holds something; name a new or empty directory")
+        _require_empty(directory)
     for inner, outer in ((fills, out), (out, fills)):
         if inner.resolve().is_relative_to(outer.resolve()):
             raise Refused(f"{inner} is inside {outer}; the fills go outside the originals")
@@ -466,14 +474,50 @@ def _write_json(path: Path, document: Any) -> None:
     path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+@contextmanager
+def _reserve(directory: Path) -> Iterator[Path]:
+    """Reserve a destination and stage inside it so new entries inherit its access policy."""
+    directory.mkdir(parents=True, exist_ok=True)
+    # An exclusive mkdir claims this destination. payout.js checks this marker too.
+    staging = directory / ".parley-assembling"
+    try:
+        staging.mkdir(mode=0o700)
+    except FileExistsError as error:
+        raise Refused(f"{directory} is reserved; name a new or empty directory") from error
+    try:
+        _require_empty(directory, staging)
+        yield staging
+    finally:
+        shutil.rmtree(staging)
+
+
 def write(report: Report, out: Path, fills: Path, release: Release) -> Path:
     """Write ``report`` into the originals at ``out`` and the fills of its sessions into ``fills``.
 
     Both directories must be new or empty, and neither inside the other (``check_directories``).
-    Returns the path of the manifest.
+    Both are reserved while writing. The manifest appears only after the matching originals
+    and fills are in place. Returns its path.
     """
     out, fills = Path(out), Path(fills)
     check_directories(out, fills)
+    with _reserve(out.resolve()) as originals, _reserve(fills.resolve()) as saved_fills:
+        _write_originals(report, originals, saved_fills, release)
+        for stage in (originals, saved_fills):
+            _require_empty(stage.parent, stage)
+
+        # Keep both reservations until publication or rollback is complete.
+        with ExitStack() as rollback:
+            for stage in (saved_fills, originals):
+                entries = sorted(stage.iterdir(), key=lambda path: path.name == "manifest.json")
+                for source in entries:
+                    target = stage.parent / source.name
+                    source.rename(target)
+                    rollback.callback(target.rename, source)
+            rollback.pop_all()
+    return out / "manifest.json"
+
+
+def _write_originals(report: Report, out: Path, fills: Path, release: Release) -> None:
     items = []
     speakers: dict[str, dict] = {}
     for session in report.written:
@@ -497,9 +541,8 @@ def write(report: Report, out: Path, fills: Path, release: Release) -> Path:
         speakers.update({speaker["code"]: speaker for speaker in session.speakers})
     for code in sorted(speakers):
         _write_json(out / "speakers" / f"{code}.json", speakers[code])
-    manifest = out / "manifest.json"
     _write_json(
-        manifest,
+        out / "manifest.json",
         {
             "schema_version": 1,
             "name": release.name,
@@ -509,4 +552,3 @@ def write(report: Report, out: Path, fills: Path, release: Release) -> Path:
             "items": items,
         },
     )
-    return manifest

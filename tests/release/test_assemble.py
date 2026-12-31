@@ -11,11 +11,13 @@ import http.server
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import threading
 import urllib.parse
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -543,6 +545,157 @@ def test_write_refuses_a_directory_that_holds_something(tmp_path):
     assert not (out / "manifest.json").exists()
 
 
+def test_write_keeps_prepared_directories_and_stages_the_payload(tmp_path, monkeypatch):
+    report = assemble.collect(FakeExport(two_sessions()))
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    out.mkdir(mode=0o700)
+    fills.mkdir(mode=0o700)
+    before = [path.stat() for path in (out, fills)]
+    write_json, seen = assemble._write_json, []
+
+    def writing(path, document):
+        seen.append(path)
+        for target in (out, fills):
+            # The payout exporter recognizes this name while either destination is reserved.
+            reservation = target / ".parley-assembling"
+            assert list(target.iterdir()) == [reservation]
+            assert reservation.stat().st_mode & 0o777 == 0o700
+        write_json(path, document)
+
+    monkeypatch.setattr(assemble, "_write_json", writing)
+    assemble.write(report, out, fills, assemble.Release("parley", "0.1.0", DAY))
+
+    assert seen
+    assert files(out) == FILES
+    for target, original in zip((out, fills), before, strict=True):
+        assert os.path.samestat(target.stat(), original)
+        assert target.stat().st_mode & 0o777 == 0o700
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fills", "originals"]
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("setfacl", "getfacl")), reason="needs POSIX ACL tools"
+)
+def test_existing_access_and_default_acls_apply_to_the_originals(tmp_path):
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    out.mkdir(mode=0o700)
+    # Only the named group may read. Copying the mode alone grants access to the owning group.
+    acl = "g::---,g:42424:r-x,d:u::rwx,d:g::---,d:g:42424:r-x,d:o::---"
+    subprocess.run(["setfacl", "-m", acl, out], check=True)
+
+    def get_acl(path):
+        return subprocess.check_output(["getfacl", "-cpn", path])
+
+    before = get_acl(out)
+    reference = out / "reference"
+    reference.touch()
+    inherited = get_acl(reference)
+    reference.unlink()
+    report = assemble.collect(FakeExport(two_sessions()))
+    assemble.write(report, out, fills, assemble.Release("parley", "0.1.0", DAY))
+    assert get_acl(out) == before
+    assert get_acl(out / "manifest.json") == inherited
+    assert get_acl(out / "sessions" / "SE0001.json") == inherited
+
+
+def test_prepared_directories_under_a_read_only_parent_are_writable(tmp_path):
+    parent = tmp_path / "prepared"
+    out, fills = parent / "originals", parent / "fills"
+    out.mkdir(parents=True)
+    fills.mkdir()
+    parent.chmod(0o555)
+    try:
+        if os.access(parent, os.W_OK):
+            pytest.skip("the current user can write to a read-only directory")
+        report = assemble.collect(FakeExport(two_sessions()))
+        assemble.write(report, out, fills, assemble.Release("parley", "0.1.0", DAY))
+        assert files(out) == FILES
+        assert screen_release(out, tmp_path / "state", fills) == []
+    finally:
+        parent.chmod(0o755)
+
+
+@pytest.mark.parametrize("destination", ["originals", "fills"])
+def test_a_publish_conflict_preserves_the_other_file_and_can_be_retried(
+    tmp_path, monkeypatch, destination
+):
+    report = assemble.collect(FakeExport(two_sessions()))
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    out.mkdir()
+    fills.mkdir()
+    conflict = tmp_path / destination / "payout.csv"
+    release = assemble.Release("parley", "0.1.0", DAY)
+    write_json = assemble._write_json
+
+    def writing(path, document):
+        conflict.write_text("private", encoding="utf-8")
+        write_json(path, document)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(assemble, "_write_json", writing)
+        with pytest.raises(assemble.Refused, match="new or empty"):
+            assemble.write(report, out, fills, release)
+
+    assert conflict.read_text() == "private"
+    conflict.unlink()
+    assert not list(out.iterdir()) and not list(fills.iterdir())
+    assemble.write(report, out, fills, release)
+    assert screen_release(out, tmp_path / "state", fills) == []
+
+
+@pytest.mark.parametrize("shared", ["originals", "fills", "both"])
+def test_interleaved_assemblies_preserve_the_winning_session_and_fill(
+    tmp_path, monkeypatch, shared
+):
+    winner = assemble.collect(FakeExport(two_sessions()))
+    card = "front-desk-checkin"
+    loser = assemble.collect(
+        FakeExport({"SE0001": detail(("card", card), ("card_fill", kept(card)))})
+    )
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    other_out = tmp_path / "other-originals" if shared == "fills" else out
+    other_fills = tmp_path / "other-fills" if shared == "originals" else fills
+    release = assemble.Release("parley", "0.1.0", DAY)
+    check = assemble.check_directories
+
+    def interleave(target, saved):
+        check(target, saved)
+        # Both runs observed empty destinations. The winner publishes before the loser writes.
+        monkeypatch.setattr(assemble, "check_directories", check)
+        assemble.write(winner, out, fills, release)
+
+    monkeypatch.setattr(assemble, "check_directories", interleave)
+    with pytest.raises(assemble.Refused):
+        assemble.write(loser, other_out, other_fills, release)
+    assert json.loads((fills / "SE0001.json").read_text()) == kept("pharmacy-pickup")
+    assert screen_release(out, tmp_path / "state", fills) == []
+    if other_out != out:
+        assert files(other_out) == []
+    if other_fills != fills:
+        assert files(other_fills) == []
+
+
+def test_failure_publishing_the_manifest_rolls_back_the_originals_and_fills(tmp_path, monkeypatch):
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    report = assemble.collect(FakeExport(two_sessions()))
+    release = assemble.Release("parley", "0.1.0", DAY)
+    rename = Path.rename
+
+    def fail_manifest(source, target):
+        if target == out / "manifest.json":
+            assert (fills / "SE0001.json").is_file()
+            raise OSError("manifest write failed")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_manifest)
+        with pytest.raises(OSError, match="manifest write failed"):
+            assemble.write(report, out, fills, release)
+    assert not list(out.iterdir()) and not list(fills.iterdir())
+    assemble.write(report, out, fills, release)
+    assert screen_release(out, tmp_path / "state", fills) == []
+
+
 def test_the_fills_never_go_inside_the_originals_nor_the_originals_inside_the_fills(tmp_path):
     report = assemble.collect(FakeExport(two_sessions()))
     release = assemble.Release("parley", "0.1.0", DAY)
@@ -867,6 +1020,8 @@ SEGMENTS = [
 KEPT = ("SG0001", "SG0002", "SG0006")
 UPLOAD_RATE = 48000
 SECONDS = 12.0
+PAYOUT_RATE = "987.654321"
+PAYOUT_AMOUNT = "197.53"  # 12 seconds at the fixture's per-minute rate, rounded to cents
 
 
 def store(root):
@@ -910,6 +1065,7 @@ def store(root):
                         "sample_rate": RATE,
                         "channels": 1,
                         "duration": SECONDS,
+                        "original": {"duration": SECONDS},
                     }
                     for track_id, code, language in (
                         ("T0001", "S0001", "en"),
@@ -963,6 +1119,7 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
         ],
         "uploads": str(tmp_path / "upload"),
         "result": str(result),
+        "payout": {"rate": PAYOUT_RATE, "amount": PAYOUT_AMOUNT},
         "segments": {sid: state for sid, _, _, _, state in SEGMENTS},
         # A session with a speaker who withdrew after the import: its audio is still in storage.
         "withdrawn": {
@@ -1030,6 +1187,17 @@ def test_from_local_site_data_the_command_writes_originals_that_pass_the_checks(
         f"1 session and 2 speaker records written to {originals}; fills in {fills}",
     ]
     assert files(originals) == FILES
+    # The session has payout records and contributor identity. The release carries neither.
+    private_values = (
+        PAYOUT_RATE.encode(),
+        PAYOUT_AMOUNT.encode(),
+        b"example.invalid",
+        b"pay_directly",
+    )
+    for name in FILES:
+        written_bytes = (originals / name).read_bytes()
+        for private in private_values:
+            assert private not in written_bytes, name
     assert check_manifests([originals / "manifest.json"]).problems == []
     assert screen_release(originals, tmp_path / "state", fills) == []
     record = json.loads((originals / "sessions" / "SE0001.json").read_text(encoding="utf-8"))

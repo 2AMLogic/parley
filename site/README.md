@@ -180,6 +180,60 @@ node report.js /path/to/private/wrangler.jsonc
 
 Without an argument it reads the local databases. The command takes the same private config as the importer and reads only the dataset database, so it names reviewers by code and prints no address.
 
+## Payouts
+
+Contributors are paid outside the site. The site keeps the records, and `payout.js` turns one month of them into a CSV. It is a local operator command, not a Worker route: only someone who holds the database bindings can set rates, decide on work or export. From `site/`:
+
+```sh
+node payout.js rate <task-type> <amount> <YYYY-MM-DD> [--replace]
+node payout.js tasks <YYYY-MM>
+node payout.js accept <YYYY-MM> <code> [task-type [session [item]]] [--change]
+node payout.js reject <YYYY-MM> <code> [task-type [session [item]]] [--change]
+node payout.js export <YYYY-MM> <file.csv>
+```
+
+The default config reads the local databases. For deployed data, add `--config <private config>` with both the `IDENTITY` and `DATASET` bindings marked `"remote": true`, after applying the dataset migrations there.
+
+**Tasks** are derived from what the recorder and the review workspace already saved (the query `payout_work` in `payout.js`), so a retried upload, save or import adds nothing, and exporting again changes nothing.
+
+| Task type | One task is | Quantity and rate unit | Contributor |
+| --- | --- | --- | --- |
+| `recording` | A completed track | Measured seconds, at a rate **per minute** | Speaker (`S` code) |
+| `transcription` | A segment's first finished transcript | One segment, at a rate per segment | Reviewer (`R` code) |
+| `translation` | A segment's first finished translation | One segment, at a rate per segment | Reviewer |
+| `no_speech` | A segment first marked done as no usable speech | One segment, at its own rate per segment | Reviewer |
+| `second_pass` | A segment's first finished second pass, covering both texts | One segment, at its own rate per segment | Reviewer |
+
+[Review quality](../docs/review-quality.md#task-counts) says exactly who is credited for review work.
+
+**Measured duration.** A recording is paid for the length ingest measured in the original (`tracks[].original.duration` in `ingest/<session>.json`), never for the duration the recorder claimed. [`import.js`](#reviewer-access-and-session-import) stores it. For a session imported before this was kept, run the import again with the same result. A track without a measurement is not payable: `tasks` shows it as `unmeasured`, and the export counts it in `unmeasured_tracks` and lists it when it finishes. The import also stores the measurement when it refuses a session because a speaker has withdrawn. A session withdrawn before ingest ran has no result, so its tracks stay unmeasured, including the partner's. The operator has to settle those outside this export.
+
+**Acceptance.** Nothing accepts work by itself, and neither a second pass nor an ingest flag counts as acceptance. Work is `undecided`, and not paid, until the operator accepts or rejects it. A command applies to the matching work of that month that exists when it runs. It leaves earlier decisions alone unless `--change` is given.
+
+**Months and rates.** A task belongs to the month, in UTC, in which the track was completed or the pass was marked done. Deciding or exporting later does not move it. A rate is in the operator's currency, with up to six decimals, and applies to work dated on or after its first day until a later rate of the same type starts. A new date therefore leaves earlier totals alone. `--replace` rewrites a stored rate and changes what an export of that period gives. An export stops if accepted work has no rate. No rates are committed: the operator sets them in the private database.
+
+**The CSV** has one line per contributor, task type and rate, then a `total` line per contributor. Recording quantities are in seconds. Each line's `amount` is rounded half up to two decimals, and the total is the sum of the lines. The export reads work, decisions and rates in one database snapshot, and checks current withdrawals before serializing the CSV. An export to a file checks them again after the file is written, and rewrites it before publishing if a contributor in it has withdrawn meanwhile.
+
+| `paid_through` | Meaning | `pay_directly` |
+| --- | --- | --- |
+| `direct` | An email account, paid by the operator | The amount |
+| `prolific` | A Prolific participant, paid through Prolific | `0.00` |
+| `unknown` | Identity was removed, as after a withdrawal. Accepted work stays under the code, with `amount` shown | `0.00` |
+
+The file names contributors. The command refuses to write it inside a git checkout, inside a dataset release (any directory that holds a `manifest.json`, and everything below it) or over an existing file, and only its owner can read it. During `release assemble`, the export also refuses either reserved destination and its descendants. `screening apply` and `release build` move their completed candidates into place. The CSV is written in a private staging directory beside the destination, then published atomically once complete. Choose a destination on a filesystem that supports hard links. Failed writes are cleaned up so the export can be retried. Delete it after paying. Never add it to git, the dataset or a release. Task records and rates are in the dataset database, by code only, and no export route, ingest upload or release reads them.
+
+### Undo the payout migration
+
+`migrations/dataset/0009_payout.sql` only adds three tables, so reverting the code leaves them unused and harmless. To remove them too, [`rollback/0009_payout.down.sql`](rollback/0009_payout.down.sql) drops them and clears Wrangler's record of the migration, so that it can be applied again. **This deletes the stored rates, decisions and measured durations.** Back up the database first. Running ingest's import again restores the durations, but rates and decisions have to be entered again.
+
+Deploy the reverted code first, because the payout code and the session import use these tables. A revert also removes the script from the checkout, so copy it out before reverting. Then run the copy from `site/`:
+
+```sh
+npx wrangler d1 execute DATASET --remote --env <staging|production> --config wrangler.contributors.jsonc --file <copy of 0009_payout.down.sql>
+```
+
+The script is kept outside `migrations/`, where Wrangler would apply it as a forward migration.
+
 ## Assemble the originals of a release
 
 Screening starts from a private **originals** directory ([`docs/screening.md`](../docs/screening.md)), and `python -m release assemble` writes it from what the export Worker serves. From the repository root, with the package and its screening group installed:
@@ -191,6 +245,8 @@ EXPORT_TOKEN=<the export Worker's credential> python -m release assemble https:/
 ```
 
 The credential is read from `EXPORT_TOKEN`, or from the file named with `--token-file`. It is sent to that one address, over HTTPS (over plain HTTP only to this machine), and a redirect is not followed. `--out` and `--fills` must be new or empty, and neither inside the other: originals are never changed once screened, and a fill is input to screening, not a release file.
+
+Assembly keeps both directories in place, including their access controls. It reserves each with a private `.parley-assembling` subdirectory and installs `manifest.json` after the matching originals and saved fills are ready. If the process is killed before it can clean up, use a fresh pair of directories for the retry.
 
 The command reads three routes of the export Worker. Each is served only to a `GET` that carries `Authorization: Bearer <token>` and answers 403 otherwise, and each request sees one database snapshot, so run it afresh for each release.
 
@@ -331,7 +387,7 @@ The room page sends a track through these three routes with `send()` in `recorde
 }
 ```
 
-Each track is one row of the dataset `tracks` table, with its parts in `track_parts`, keyed by speaker code. The duration there is what payouts are calculated from (#13). The two recording conditions are columns of the same row, beside the speaker code, and nothing that identifies the contributor is stored with them.
+Each track is one row of the dataset `tracks` table, with its parts in `track_parts`, keyed by speaker code. The duration there is only the recorder's claim: [payouts](#payouts) use the length that ingest measures. The two recording conditions are columns of the same row, beside the speaker code, and nothing that identifies the contributor is stored with them.
 
 A withdrawal commits the permanent code exclusion and request time before touching R2. The request handler deletes a page of objects, and the five-minute scheduled handler drains pending requests and retries failures. A concurrent uploader or normalizer must check the exclusion when finalizing a write and delete a late object if the code has withdrawn. This also applies when completing an already-issued upload. The track uploads do both: withdrawal lists and deletes the objects under the speaker's prefix before it ends the speaker's open uploads, and a completion checks the exclusion again after storage has written the original and deletes it if the speaker withdrew meanwhile. The deletion comes first so that an open upload storage refuses to end cannot hold it up. An upload that storage reports as gone (`10024`) counts as ended: a new attempt can replace it and a withdrawal completes. Any other refusal leaves the withdrawal pending, with the `tracks` row that names the upload, until a pass ends it.
 
