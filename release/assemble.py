@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import datetime as dt
 import io
-import json
 import re
 import shutil
 from collections import Counter, deque
@@ -27,6 +26,7 @@ from typing import Any, Protocol
 import numpy as np
 import soundfile as sf
 
+from schema.records import write_json as _write_json
 from screening.audio import sample_span
 from screening.patterns import allowed_names
 
@@ -467,11 +467,6 @@ def check_directories(out: Path, fills: Path) -> None:
     for inner, outer in ((fills, out), (out, fills)):
         if inner.resolve().is_relative_to(outer.resolve()):
             raise Refused(f"{inner} is inside {outer}; the fills go outside the originals")
-
-
-def _write_json(path: Path, document: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 @contextmanager

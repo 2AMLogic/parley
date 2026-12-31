@@ -9,7 +9,6 @@ reviewer settles it so. The private originals are never changed.
 from __future__ import annotations
 
 import copy
-import json
 import os
 import shutil
 import tempfile
@@ -19,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from schema.records import write_json as _write_json
 from screening import audio
 from screening.audio import AudioError, Spans
 from screening.records import read_manifest, session_records
@@ -208,11 +208,6 @@ def render_track(originals: Path, track: dict[str, Any], spans: Spans) -> tuple[
     # encodes to the same silence, so the writer and release check share one render.
     silence = 8 if subtype == "ALAW" else 0
     return audio.render(data, rate, *spans, silence=silence), rate, subtype
-
-
-def _write_json(path: Path, document: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _write_session(
