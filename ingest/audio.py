@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import glob
-import hashlib
 import os
 import shutil
 import time
@@ -19,6 +18,8 @@ import numpy as np
 import soundfile as sf
 from filelock import lock_descriptor
 from scipy.signal import resample_poly
+
+from schema.hashing import sha256_file as sha256
 
 RATE = 16000  # samples per second of every normalised copy
 CODEC = "flac"
@@ -87,14 +88,6 @@ def write_flac(path: Path, samples: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     pcm = np.clip(np.rint(samples * 32768.0), -32768, 32767).astype(np.int16)
     sf.write(path, pcm, RATE, format="FLAC", subtype=SUBTYPE)
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def check_original(source: Path, destination: Path, digest: str | None = None) -> bool:

@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from schema.hashing import sha256_file as sha256_file
+
 REGISTER_FILE = "sources.yml"
 BUCKET_SCALE = 1_000_000
 SPECIALS = ("<pad>", "<unk>", "<s>", "</s>")
@@ -18,14 +20,6 @@ CHECKPOINT_FORMAT = "parley-mt"
 
 class MtError(Exception):
     """The pipeline refuses to continue. The message says why."""
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def stable_hash(text: str, scale: int = BUCKET_SCALE) -> int:
