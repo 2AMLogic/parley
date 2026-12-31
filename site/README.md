@@ -220,7 +220,7 @@ The default config reads the local databases. For deployed data, add `--config <
 | `prolific` | A Prolific participant, paid through Prolific | `0.00` |
 | `unknown` | Identity was removed, as after a withdrawal. Accepted work stays under the code, with `amount` shown | `0.00` |
 
-The file names contributors. The command refuses to write it inside a git checkout, inside a dataset release (any directory that holds a `manifest.json`, and everything below it) or over an existing file, and only its owner can read it. `screening apply` and the release assembly and build commands write a directory under a temporary name beside it, and rename it into place once it is complete, so the export cannot land in one that is half built. The CSV is written in a private staging directory beside the destination, then published atomically once complete. Choose a destination on a filesystem that supports hard links. Failed writes are cleaned up so the export can be retried. Delete it after paying. Never add it to git, the dataset or a release. Task records and rates are in the dataset database, by code only, and no export route, ingest upload or release reads them.
+The file names contributors. The command refuses to write it inside a git checkout, inside a dataset release (any directory that holds a `manifest.json`, and everything below it) or over an existing file, and only its owner can read it. During `release assemble`, the export also refuses either reserved destination and its descendants. `screening apply` and `release build` move their completed candidates into place. The CSV is written in a private staging directory beside the destination, then published atomically once complete. Choose a destination on a filesystem that supports hard links. Failed writes are cleaned up so the export can be retried. Delete it after paying. Never add it to git, the dataset or a release. Task records and rates are in the dataset database, by code only, and no export route, ingest upload or release reads them.
 
 ### Undo the payout migration
 
@@ -245,6 +245,8 @@ EXPORT_TOKEN=<the export Worker's credential> python -m release assemble https:/
 ```
 
 The credential is read from `EXPORT_TOKEN`, or from the file named with `--token-file`. It is sent to that one address, over HTTPS (over plain HTTP only to this machine), and a redirect is not followed. `--out` and `--fills` must be new or empty, and neither inside the other: originals are never changed once screened, and a fill is input to screening, not a release file.
+
+Assembly keeps both directories in place, including their access controls. It reserves each with a private `.parley-assembling` subdirectory and installs `manifest.json` after the matching originals and saved fills are ready. If the process is killed before it can clean up, use a fresh pair of directories for the retry.
 
 The command reads three routes of the export Worker. Each is served only to a `GET` that carries `Authorization: Bearer <token>` and answers 403 otherwise, and each request sees one database snapshot, so run it afresh for each release.
 

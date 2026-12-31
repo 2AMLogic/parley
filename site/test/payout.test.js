@@ -462,6 +462,29 @@ test("a release moved into an empty destination during the export gets no CSV", 
   assert.deepEqual(await readdir(destination), ["manifest.json"]);
 });
 
+test("an originals assembly that starts during export keeps the CSV out of its tree", async (t) => {
+  const originals = join(await realpath(store), "originals");
+  await mkdir(originals);
+  const marker = join(originals, ".parley-assembling");
+  const originalMkdtemp = fs.mkdtemp;
+  const assembling = t.mock.method(fs, "mkdtemp", async (prefix, ...args) => {
+    // The assembler reserves the prepared directory after the export's first check.
+    if (dirname(prefix) === originals) await mkdir(marker, { mode: 0o700 });
+    return originalMkdtemp(prefix, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    for (const dir of [originals, marker]) {
+      await assert.rejects(writeExport(env, "2026-11", join(dir, "payout.csv")), /outside any dataset release/);
+    }
+  } finally {
+    assembling.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(originals), [".parley-assembling"]);
+  assert.deepEqual(await readdir(marker), []);
+});
+
 test("a marker lookup error aborts the export before staging", async (t) => {
   const parent = await realpath(store);
   const nested = join(parent, "exports");

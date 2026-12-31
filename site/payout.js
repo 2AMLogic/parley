@@ -231,6 +231,8 @@ export async function payout(env, month) {
 // What marks a directory that is published, so that the CSV stays out of it and everything below.
 const PUBLISHED = [
   [".git", "any git checkout"],
+  // Check the reservation first. When assembly removes it, the manifest is already in place.
+  [".parley-assembling", "any dataset release"],
   ["manifest.json", "any dataset release"],
 ];
 
@@ -258,8 +260,8 @@ export async function writeExport(env, month, path) {
   await requireUnpublished(dirname(target));
   const stage = await mkdtemp(join(dirname(target), ".payout-"));
   try {
-    // A release builder can move a finished directory over an empty one, but not over one
-    // that holds the staging directory. So look again now that it is there.
+    // Assembly refuses a destination holding this stage, and a candidate cannot be renamed
+    // over it. Check again in case either claimed the destination before the stage was created.
     await requireUnpublished(dirname(target));
     const staged = join(stage, "payout.csv");
     let csv = await payoutCsv(env, rows, identities);
