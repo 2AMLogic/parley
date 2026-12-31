@@ -27,6 +27,24 @@ const COLUMNS = [
   "pay_directly",
 ];
 
+// One row per piece of work, derived from what the recorder and the review workspace saved, so
+// that a retry adds nothing. The item is a track id for a recording and a segment id otherwise.
+// The quantity is measured seconds for a recording (null until measured) and one segment otherwise.
+// It is a query here rather than a view, so that the payout migration only adds tables.
+const PAYOUT_WORK = `WITH payout_work AS (
+  SELECT w.task_type, w.session, w.item, w.contributor, w.quantity,
+         date(w.completed_at, 'unixepoch') AS day, COALESCE(d.status, 'undecided') AS status
+  FROM (
+    SELECT 'recording' AS task_type, t.session, t.id AS item, t.speaker AS contributor,
+           m.seconds AS quantity, t.completed_at
+    FROM tracks t LEFT JOIN track_measurements m ON m.session=t.session AND m.track=t.id
+    WHERE t.completed_at IS NOT NULL
+    UNION ALL
+    SELECT type, session, segment, reviewer, 1, completed_at FROM review_work
+  ) w
+  LEFT JOIN work_decisions d ON d.task_type=w.task_type AND d.session=w.session AND d.item=w.item
+)`;
+
 function requireInput(ok, message) {
   if (!ok) throw new Error(message);
 }
@@ -64,7 +82,8 @@ export async function decide(env, { status, month, contributor, type, session, i
   requireInput(CONTRIBUTOR.test(contributor ?? ""), "Name the contributor by code, such as S0001 or R0001");
   if (type !== undefined) checkType(type);
   const { meta } = await env.DATASET.prepare(
-    `INSERT INTO work_decisions(task_type, session, item, status)
+    `${PAYOUT_WORK}
+    INSERT INTO work_decisions(task_type, session, item, status)
     SELECT task_type, session, item, ?1 FROM payout_work
     WHERE substr(day, 1, 7)=?2 AND contributor=?3 AND (?4 IS NULL OR task_type=?4)
       AND (?5 IS NULL OR session=?5) AND (?6 IS NULL OR item=?6)
@@ -79,7 +98,8 @@ export async function decide(env, { status, month, contributor, type, session, i
 function monthWorkQuery(env, month) {
   checkMonth(month);
   return env.DATASET.prepare(
-    `SELECT * FROM payout_work WHERE substr(day, 1, 7)=?
+    `${PAYOUT_WORK}
+    SELECT * FROM payout_work WHERE substr(day, 1, 7)=?
     ORDER BY contributor, task_type, session, item`,
   ).bind(month);
 }

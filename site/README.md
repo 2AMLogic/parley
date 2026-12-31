@@ -194,7 +194,7 @@ node payout.js export <YYYY-MM> <file.csv>
 
 The default config reads the local databases. For deployed data, add `--config <private config>` with both the `IDENTITY` and `DATASET` bindings marked `"remote": true`, after applying the dataset migrations there.
 
-**Tasks** are derived from what the recorder and the review workspace already saved (the dataset view `payout_work`), so a retried upload, save or import adds nothing, and exporting again changes nothing.
+**Tasks** are derived from what the recorder and the review workspace already saved (the query `payout_work` in `payout.js`), so a retried upload, save or import adds nothing, and exporting again changes nothing.
 
 | Task type | One task is | Quantity and rate unit | Contributor |
 | --- | --- | --- | --- |
@@ -221,6 +221,18 @@ The default config reads the local databases. For deployed data, add `--config <
 | `unknown` | Identity was removed, as after a withdrawal. Accepted work stays under the code, with `amount` shown | `0.00` |
 
 The file names contributors. The command refuses to write it inside a git checkout, inside a dataset release (any directory that holds a `manifest.json`, and everything below it) or over an existing file, and only its owner can read it. The CSV is written in a private staging directory beside the destination, then published atomically once complete. Choose a destination on a filesystem that supports hard links. Failed writes are cleaned up so the export can be retried. Delete it after paying. Never add it to git, the dataset or a release. Task records and rates are in the dataset database, by code only, and no export route, ingest upload or release reads them.
+
+### Undo the payout migration
+
+`migrations/dataset/0009_payout.sql` only adds three tables, so reverting the code leaves them unused and harmless. To remove them too, [`rollback/0009_payout.down.sql`](rollback/0009_payout.down.sql) drops them and clears Wrangler's record of the migration, so that it can be applied again. **This deletes the stored rates, decisions and measured durations.** Back up the database first. Running ingest's import again restores the durations, but rates and decisions have to be entered again.
+
+Deploy the reverted code first, because the payout code and the session import use these tables. A revert also removes the script from the checkout, so copy it out before reverting. Then run the copy from `site/`:
+
+```sh
+npx wrangler d1 execute DATASET --remote --env <staging|production> --config wrangler.contributors.jsonc --file <copy of 0009_payout.down.sql>
+```
+
+The script is kept outside `migrations/`, where Wrangler would apply it as a forward migration.
 
 ## Assemble the originals of a release
 
