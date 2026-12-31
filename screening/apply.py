@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -232,6 +235,22 @@ def _write_session(
     return []
 
 
+@contextmanager
+def staging_for(out: Path) -> Iterator[Path]:
+    """A path in a private directory beside ``out``, to build at and then rename to ``out``.
+
+    Nothing is at ``out`` while its files are written, so another program, such as the payout
+    export, cannot put a file among them before the manifest says what the directory is.
+    Whatever was not renamed is removed.
+    """
+    out.parent.mkdir(parents=True, exist_ok=True)
+    holding = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+    try:
+        yield holding / out.name
+    finally:
+        shutil.rmtree(holding, ignore_errors=True)
+
+
 def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     """Write the release copy of ``originals`` under ``out`` with every recorded decision applied.
 
@@ -239,6 +258,8 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     written. So is one whose record was edited under its screen, or holds a decision nobody
     settled. One without a record yet is copied as it is: the release check, not this step,
     decides whether it may pass. A copy left without a session is reported: it is not a release.
+
+    The copy is built beside ``out`` and moved there once its manifest is written.
     """
     manifest, problem = read_manifest(originals)
     if problem:
@@ -247,10 +268,27 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     for private in (originals, Path(state_dir).resolve()):
         if out.is_relative_to(private) or private.is_relative_to(out):
             return [f"{out}: output must be disjoint from the originals and review records"]
-    try:
-        out.mkdir(parents=True)
-    except FileExistsError:
-        return [f"{out}: output already exists; choose a fresh directory"]
+    exists = f"{out}: output already exists; choose a fresh directory"
+    if os.path.lexists(out):
+        return [exists]
+    with staging_for(out) as staging:
+        staging.mkdir()
+        items, problems = _write_release(originals, state_dir, staging, manifest)
+        if os.path.lexists(out):
+            return [exists]
+        os.rename(staging, out)
+    if not items:
+        problems.append(f"{out}: no session is left to publish; a release needs at least one")
+    return problems
+
+
+def _write_release(
+    originals: Path, state_dir: Path, out: Path, manifest: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Write the sessions, speakers and, last, the manifest of the copy into ``out``.
+
+    Returns the manifest items written and the problems met.
+    """
     problems, items = [], []
     for item, (sid, record, problem) in zip(
         manifest["items"], session_records(originals, manifest), strict=True
@@ -283,6 +321,4 @@ def apply_release(originals: Path, state_dir: Path, out: Path) -> list[str]:
     for speaker in sorted((originals / "speakers").glob("*.json")):
         shutil.copyfile(speaker, out / "speakers" / speaker.name)
     _write_json(out / "manifest.json", {**manifest, "items": items})
-    if not items:
-        problems.append(f"{out}: no session is left to publish; a release needs at least one")
-    return problems
+    return items, problems

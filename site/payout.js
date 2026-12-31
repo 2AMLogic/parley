@@ -234,12 +234,8 @@ const PUBLISHED = [
   ["manifest.json", "any dataset release"],
 ];
 
-// The CSV names contributors, so it is never written inside a git checkout or a dataset release,
-// over another file, or readable by other users of the machine.
-export async function writeExport(env, month, path) {
-  const { rows, identities, unmeasured, undecided } = await collectPayout(env, month);
-  const target = join(await realpath(dirname(resolve(path))), basename(path));
-  for (let dir = dirname(target); ; dir = dirname(dir)) {
+async function requireUnpublished(directory) {
+  for (let dir = directory; ; dir = dirname(dir)) {
     for (const [marker, place] of PUBLISHED) {
       const markerPath = join(dir, marker);
       try {
@@ -252,8 +248,19 @@ export async function writeExport(env, month, path) {
     }
     if (dir === dirname(dir)) break;
   }
+}
+
+// The CSV names contributors, so it is never written inside a git checkout or a dataset release,
+// over another file, or readable by other users of the machine.
+export async function writeExport(env, month, path) {
+  const { rows, identities, unmeasured, undecided } = await collectPayout(env, month);
+  const target = join(await realpath(dirname(resolve(path))), basename(path));
+  await requireUnpublished(dirname(target));
   const stage = await mkdtemp(join(dirname(target), ".payout-"));
   try {
+    // A release builder can move a finished directory over an empty one, but not over one
+    // that holds the staging directory. So look again now that it is there.
+    await requireUnpublished(dirname(target));
     const staged = join(stage, "payout.csv");
     let csv = await payoutCsv(env, rows, identities);
     for (;;) {

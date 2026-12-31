@@ -15,7 +15,9 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import os
 import re
+import shutil
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,6 +27,7 @@ from typing import Any, Protocol
 import numpy as np
 import soundfile as sf
 
+from screening.apply import staging_for
 from screening.audio import sample_span
 from screening.patterns import allowed_names
 
@@ -470,10 +473,25 @@ def write(report: Report, out: Path, fills: Path, release: Release) -> Path:
     """Write ``report`` into the originals at ``out`` and the fills of its sessions into ``fills``.
 
     Both directories must be new or empty, and neither inside the other (``check_directories``).
+    The originals are built beside ``out`` and moved there once the manifest is written.
     Returns the path of the manifest.
     """
     out, fills = Path(out), Path(fills)
     check_directories(out, fills)
+    target = out.resolve()
+    with staging_for(target) as staging:
+        staging.mkdir()
+        if target.is_dir():
+            shutil.copymode(target, staging)  # the operator may have made it private
+        _write_originals(report, staging, fills, release)
+        try:
+            os.rename(staging, target)  # replaces an empty directory, and no other
+        except OSError as error:
+            raise Refused(f"{out}: {error.strerror}; name a new or empty directory") from error
+    return out / "manifest.json"
+
+
+def _write_originals(report: Report, out: Path, fills: Path, release: Release) -> None:
     items = []
     speakers: dict[str, dict] = {}
     for session in report.written:
@@ -497,9 +515,8 @@ def write(report: Report, out: Path, fills: Path, release: Release) -> Path:
         speakers.update({speaker["code"]: speaker for speaker in session.speakers})
     for code in sorted(speakers):
         _write_json(out / "speakers" / f"{code}.json", speakers[code])
-    manifest = out / "manifest.json"
     _write_json(
-        manifest,
+        out / "manifest.json",
         {
             "schema_version": 1,
             "name": release.name,
@@ -509,4 +526,3 @@ def write(report: Report, out: Path, fills: Path, release: Release) -> Path:
             "items": items,
         },
     )
-    return manifest

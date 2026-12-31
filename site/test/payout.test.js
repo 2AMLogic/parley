@@ -443,6 +443,25 @@ test("the CSV is never written into a dataset release", async () => {
   assert.deepEqual(await readdir(elsewhere), ["payout.csv"]);
 });
 
+test("a release moved into an empty destination during the export gets no CSV", async (t) => {
+  const destination = join(await realpath(store), "release");
+  await mkdir(destination);
+  const originalMkdtemp = fs.mkdtemp;
+  const publishing = t.mock.method(fs, "mkdtemp", async (prefix, ...args) => {
+    // What a builder's rename does between the first marker check and the staging directory.
+    if (prefix.startsWith(destination)) await writeFile(join(destination, "manifest.json"), "{}");
+    return originalMkdtemp(prefix, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(writeExport(env, "2026-11", join(destination, "payout.csv")), /outside any dataset release/);
+  } finally {
+    publishing.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(destination), ["manifest.json"]);
+});
+
 test("a marker lookup error aborts the export before staging", async (t) => {
   const parent = await realpath(store);
   const nested = join(parent, "exports");

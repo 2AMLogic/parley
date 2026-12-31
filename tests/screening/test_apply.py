@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+import screening.apply
 from schema.check import check_manifests
 from screening import audio
 from screening.apply import MASK, apply_release, plan_problems, plan_session, render_session
@@ -576,6 +577,25 @@ class TestApply:
 
         assert len(problems) == 2 and "T0001.flac" in problems[0]
         assert problems[1] == f"{tmp_path / 'candidate'}: {NO_SESSION}"
+
+
+def test_nothing_is_at_the_output_until_its_manifest_is_written(tmp_path, monkeypatch):
+    originals = write_release(tmp_path / "originals", [session()])
+    candidate = tmp_path / "candidate"
+    render, seen = screening.apply.render_track, []
+
+    def rendering(*args):
+        # Another program, such as the payout export, has no directory to write into.
+        seen.append(candidate.exists())
+        return render(*args)
+
+    monkeypatch.setattr(screening.apply, "render_track", rendering)
+
+    assert apply_release(originals, tmp_path / "state", candidate) == []
+
+    assert seen and not any(seen)
+    assert (candidate / "manifest.json").is_file()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["candidate", "originals"]
 
 
 @pytest.mark.parametrize(

@@ -543,6 +543,43 @@ def test_write_refuses_a_directory_that_holds_something(tmp_path):
     assert not (out / "manifest.json").exists()
 
 
+def test_write_shows_no_file_at_the_output_until_the_originals_are_complete(tmp_path, monkeypatch):
+    report = assemble.collect(FakeExport(two_sessions()))
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    out.mkdir(mode=0o700)
+    write_json, seen = assemble._write_json, []
+
+    def writing(path, document):
+        seen.append(files(out))
+        write_json(path, document)
+
+    monkeypatch.setattr(assemble, "_write_json", writing)
+    assemble.write(report, out, fills, assemble.Release("parley", "0.1.0", DAY))
+
+    assert seen and not any(seen)
+    assert files(out) == FILES
+    assert out.stat().st_mode & 0o777 == 0o700
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fills", "originals"]
+
+
+def test_write_refuses_an_output_that_gained_a_file_while_it_was_built(tmp_path, monkeypatch):
+    report = assemble.collect(FakeExport(two_sessions()))
+    out, fills = tmp_path / "originals", tmp_path / "fills"
+    out.mkdir()
+    write_json = assemble._write_json
+
+    def writing(path, document):
+        (out / "payout.csv").write_text("private", encoding="utf-8")
+        write_json(path, document)
+
+    monkeypatch.setattr(assemble, "_write_json", writing)
+    with pytest.raises(assemble.Refused, match="new or empty"):
+        assemble.write(report, out, fills, assemble.Release("parley", "0.1.0", DAY))
+
+    assert files(out) == ["payout.csv"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fills", "originals"]
+
+
 def test_the_fills_never_go_inside_the_originals_nor_the_originals_inside_the_fills(tmp_path):
     report = assemble.collect(FakeExport(two_sessions()))
     release = assemble.Release("parley", "0.1.0", DAY)
