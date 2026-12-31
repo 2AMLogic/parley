@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sources.datafiles import DATA_SUFFIXES, DataFileError, read_documents
+from sources.datafiles import DATA_SUFFIXES, DataFileError, display_path, read_documents
 from sources.register import (
     ACCEPTED,
     REGISTER_FILE,
@@ -133,13 +133,6 @@ def check_file(path: Path, register: Register, *, label: str | None = None) -> l
     return check_documents(documents, register, label=label)
 
 
-def _label(path: Path, root: Path) -> str:
-    try:
-        return str(path.relative_to(root))
-    except ValueError:
-        return str(path)
-
-
 def check(root: Path, extra_paths: Sequence[Path] = ()) -> GateResult:
     """Run the gate on ``root``, which holds ``sources.yml``, and on any extra paths."""
     try:
@@ -169,7 +162,7 @@ def check(root: Path, extra_paths: Sequence[Path] = ()) -> GateResult:
                 continue
             seen.add(path.resolve())
             files.append(path)
-            problems.extend(check_file(path, register, label=_label(path, root)))
+            problems.extend(check_file(path, register, label=display_path(path, root)))
 
     return GateResult(files, problems)
 

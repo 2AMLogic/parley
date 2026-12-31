@@ -16,7 +16,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
-from sources.datafiles import DataFileError, read_documents
+from sources.datafiles import DataFileError, display_path, read_documents
 
 SCHEMA_DIR = Path(__file__).resolve().parent
 KINDS = ("session", "speaker", "manifest")
@@ -85,21 +85,14 @@ def _non_finite(value: Any, where: str = "$") -> Iterator[str]:
         yield f"{where}: {value} is not a finite number"
 
 
-def _label(path: Path) -> str:
-    path = Path(path)
-    if path.is_relative_to(Path.cwd()):
-        return str(path.relative_to(Path.cwd()))
-    return str(path)
-
-
 def _read(path: Path) -> tuple[Any, str | None]:
     """The JSON value ``path`` holds, or a problem that says why it could not be read."""
     try:
         documents = read_documents(path)
     except DataFileError as error:
-        return None, f"{_label(path)}: {error}"
+        return None, f"{display_path(path, Path.cwd())}: {error}"
     if not documents:
-        return None, f"{_label(path)}: holds no record"
+        return None, f"{display_path(path, Path.cwd())}: holds no record"
     return documents[0][1], None
 
 
@@ -298,7 +291,7 @@ def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
         if problem is not None:
             result.problems.append(problem)
             continue
-        label = _label(manifest)
+        label = display_path(manifest, Path.cwd())
         result.manifests += 1
         errors = validate(document, "manifest")
         result.problems.extend(f"{label}: {error}" for error in errors)
@@ -315,22 +308,23 @@ def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
             if isinstance(record, dict) and isinstance(record.get("code"), str):
                 recorded.add(record["code"])
             errors = validate(record, "speaker")
-            result.problems.extend(f"{_label(path)}: {error}" for error in errors)
+            speaker_label = display_path(path, Path.cwd())
+            result.problems.extend(f"{speaker_label}: {error}" for error in errors)
             if errors:
                 continue
             result.speakers += 1
             code = record["code"]
             if path.name != f"{code}.json":
                 result.problems.append(
-                    f"{_label(path)}: $.code: the record of speaker {code} must be named "
+                    f"{speaker_label}: $.code: the record of speaker {code} must be named "
                     f"{code}.json"
                 )
             if record["provenance"] != [f"human:{code}"]:
                 result.problems.append(
-                    f"{_label(path)}: $.provenance: the record of {code} must be produced by "
+                    f"{speaker_label}: $.provenance: the record of {code} must be produced by "
                     f"'human:{code}'"
                 )
-            assign(record["code"], record["split"], f"{_label(path)}: $.split")
+            assign(record["code"], record["split"], f"{speaker_label}: $.split")
 
         listed: set[str] = set()
         for index, item in enumerate(document["items"]):
@@ -347,11 +341,12 @@ def check_manifests(manifests: Sequence[Path]) -> DatasetResult:
                 result.problems.append(problem)
                 continue
             errors = validate(session, "session")
-            result.problems.extend(f"{_label(path)}: {error}" for error in errors)
+            session_label = display_path(path, Path.cwd())
+            result.problems.extend(f"{session_label}: {error}" for error in errors)
             if errors:
                 continue
             result.sessions += 1
-            result.problems.extend(_check_session(session, _label(path), recorded, assign))
+            result.problems.extend(_check_session(session, session_label, recorded, assign))
             for name in ("id", "split", "licence"):
                 if item[name] != session[name]:
                     what = "the session record" if name == "id" else f"session {session['id']}"
@@ -416,7 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 problems.append(problem)
                 continue
             errors = validate(document, args.kind)
-            problems.extend(f"{_label(path)}: {error}" for error in errors)
+            problems.extend(f"{display_path(path, Path.cwd())}: {error}" for error in errors)
             if not errors:
                 valid.append(f"OK: {path} is a valid {args.kind}")
         return _report(problems, "\n".join(valid))

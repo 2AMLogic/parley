@@ -12,7 +12,7 @@ from typing import Any
 from jsonschema import Draft202012Validator, validators
 from jsonschema.protocols import Validator
 
-from sources.datafiles import YAML_SUFFIXES, DataFileError, read_documents
+from sources.datafiles import YAML_SUFFIXES, DataFileError, display_path, read_documents
 
 SCHEMA_FILE = Path(__file__).resolve().parent / "card.schema.json"
 CARDS_DIR = Path(__file__).resolve().parent / "cards"
@@ -64,13 +64,6 @@ _CardValidator = validators.extend(
 @cache
 def _validator() -> Validator:
     return _CardValidator(load_schema())
-
-
-def _label(path: Path) -> str:
-    path = Path(path)
-    if path.is_relative_to(Path.cwd()):
-        return str(path.relative_to(Path.cwd()))
-    return str(path)
 
 
 def schema_problems(document: Any, label: str = "card") -> list[str]:
@@ -230,18 +223,19 @@ def _read(path: Path) -> tuple[Any, str | None]:
     try:
         documents = read_documents(Path(path))
     except DataFileError as error:
-        return None, f"{_label(path)}: {error}"
+        return None, f"{display_path(path, Path.cwd())}: {error}"
     if not documents:
-        return None, f"{_label(path)}: holds no card"
+        return None, f"{display_path(path, Path.cwd())}: holds no card"
     if len(documents) > 1:
-        return None, f"{_label(path)}: holds {len(documents)} YAML documents; a card file holds one"
+        label = display_path(path, Path.cwd())
+        return None, f"{label}: holds {len(documents)} YAML documents; a card file holds one"
     return documents[0][1], None
 
 
 def load_card(path: Path) -> dict[str, Any]:
     """The validated card in the file ``path``. ``CardError`` lists every problem it has."""
     document, problem = _read(path)
-    problems = [problem] if problem else validate(document, _label(path))
+    problems = [problem] if problem else validate(document, display_path(path, Path.cwd()))
     if problems:
         raise CardError(problems)
     return document
@@ -268,7 +262,7 @@ def read_cards(paths: Sequence[Path]) -> list[dict[str, Any]]:
         if problem:
             problems.append(problem)
             continue
-        found = validate(document, _label(file))
+        found = validate(document, display_path(file, Path.cwd()))
         problems.extend(found)
         if not found:
             cards.setdefault(document["id"], []).append(document)

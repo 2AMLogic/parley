@@ -14,6 +14,15 @@ JSON_LINES_SUFFIXES = (".jsonl", ".ndjson")
 DATA_SUFFIXES = YAML_SUFFIXES + JSON_SUFFIXES + JSON_LINES_SUFFIXES
 
 
+def display_path(path: str | Path, root: Path) -> str:
+    """Show a path relative to root when it is lexically under root."""
+    path = Path(path)
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
 class DataFileError(ValueError):
     """A data file could not be read. The message says why; the caller names the file."""
 
