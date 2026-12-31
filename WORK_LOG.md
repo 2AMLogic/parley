@@ -10,6 +10,16 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #174**: Contributor tasks, time records and payout export
+- **Issue #13** (closed): Contributor tasks, time records and payout export
+
+### 2026-12-30
+
+- **PR #180**: Let the session lock alone guard ingest originals
+- **Issue #105** (closed): Let the session lock alone guard ingest originals
+
 ### 2026-12-29
 
 - **PR #175**: chore(loom): resync installed Loom to v0.20.203
