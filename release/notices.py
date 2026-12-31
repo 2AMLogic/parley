@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from release.record import committed_input
 from schema.check import validate
 from screening.records import read_manifest, read_record, session_records
 from sources.register import Source
@@ -28,13 +29,15 @@ UN_ACKNOWLEDGEMENT = (
 )
 
 
-def write_notices(release: Path, root: Path, sources: Sequence[Source]) -> list[str]:
+def write_notices(
+    release: Path, root: Path, sources: Sequence[Source], *, commit: str | None = None
+) -> list[str]:
     """Write the card, the licence and the attribution file into ``release``.
 
     Every number in the card is counted from the records the release holds, and the attribution
     file carries the notice of each source in ``sources``. The licence file is the text the
-    repository at ``root`` keeps for the release's licence. What stops a file from being written
-    is returned, and the build fails on it.
+    repository at ``root`` keeps for the release's licence, read from ``commit`` when given.
+    What stops a file from being written is returned, and the build fails on it.
     """
     manifest, problem = read_manifest(release)
     if problem:
@@ -42,12 +45,18 @@ def write_notices(release: Path, root: Path, sources: Sequence[Source]) -> list[
     release, root = Path(release), Path(root)
     licence = manifest.get("licence")
     kept = LICENCE_TEXTS.get(licence) if isinstance(licence, str) else None
-    if kept is None or not (root / kept).is_file():
+    if kept is None or (commit is None and not (root / kept).is_file()):
         return [
             f"{licence}: the text of this licence is not kept in the repository at {root}, so "
             f"{LICENCE} cannot be written"
         ]
-    shutil.copyfile(root / kept, release / LICENCE)
+    if commit is None:
+        shutil.copyfile(root / kept, release / LICENCE)
+    else:
+        try:
+            (release / LICENCE).write_bytes(committed_input(root, commit, kept))
+        except (OSError, ValueError) as error:
+            return [str(error)]
     _write(release / CARD, dataset_card(release, manifest))
     _write(release / ATTRIBUTION, attribution(manifest, sources))
     return []

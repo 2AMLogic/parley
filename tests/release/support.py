@@ -1,8 +1,12 @@
 """The committed example with generated audio, screened, and the arguments the build takes."""
 
+import contextlib
+import io
 import shutil
+import subprocess
 from pathlib import Path
 
+from release.__main__ import main
 from screening.screen import screen_release
 from tests.screening.support import (
     kept,
@@ -135,3 +139,47 @@ def register_root(root):
     shutil.copytree(REPO / "LICENSES", Path(root) / "LICENSES")
     write_register(root)
     return Path(root)
+
+
+def git(*args, root=None):
+    """Run ``git`` with a test identity, in ``root`` or in a new repository; what it printed."""
+    command = ["git", "-c", "user.name=Parley tests", "-c", "user.email=tests@example.invalid"]
+    command += ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    command += ["-C", str(root)] if root is not None else []
+    return subprocess.run(
+        command + list(args), check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def repository(root, message="the test repository"):
+    """A git repository at ``root`` with the tests' register and the licence texts, in one commit.
+
+    ``message`` makes the commit another one: two of these built in one second hold the same
+    commit otherwise, since their trees and times are the same.
+    """
+    register_root(root)
+    git("init", "-q", "-b", "main", root=root)
+    git("add", "-A", root=root)
+    git("commit", "-q", "-m", message, root=root)
+    return Path(root)
+
+
+def remote(root, name="origin"):
+    """A bare repository beside ``root`` that it pushes to and fetches from as ``name``."""
+    path = Path(root).parent / f"{Path(root).name}-{name}.git"
+    git("init", "-q", "--bare", "-b", "main", str(path))
+    git("remote", "add", name, str(path), root=root)
+    return path
+
+
+def built(root, *, repo=None):
+    """A release built from the example into ``root/out``: ``(repository, release, list)``.
+
+    The build reads ``repo``, a git repository made by ``repository``, so that its pass record
+    names a commit that a publish can tag.
+    """
+    repo = repo or repository(Path(root) / "repository")
+    args, excluded = arguments(Path(root) / "data", register=repo)
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert main([str(arg) for arg in args]) == 0
+    return repo, Path(root) / "data" / OUT, excluded

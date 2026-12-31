@@ -1,1 +1,1 @@
-"""Assemble the private originals of a release, then build and gate it. Nothing here publishes."""
+"""Assemble the private originals of a release, build and gate it; publish only one that passed."""

@@ -55,6 +55,7 @@ CONFIG = {
     "direction": "en-es",
     "seed": 3,
     "sources": ["europarl"],
+    "dataset": "none",
     "data": {
         "max_train_pairs": 1000,
         "min_chars": 1,
@@ -77,15 +78,19 @@ CONFIG = {
 
 
 def merged(config: dict, **overrides) -> dict:
-    """``config`` with each section updated by the matching override."""
+    """``config`` with each section updated by the matching override.
+
+    An override that is a mapping updates the section it names; any other replaces what the key
+    held, as a key that is not a section is replaced by a mapping.
+    """
     result = {
         key: dict(value) if isinstance(value, dict) else value for key, value in config.items()
     }
     for section, values in overrides.items():
         if values is None:
             result.pop(section, None)
-        elif isinstance(values, dict):
-            result.setdefault(section, {}).update(values)
+        elif isinstance(values, dict) and isinstance(result.get(section), dict):
+            result[section].update(values)
         else:
             result[section] = values
     return result

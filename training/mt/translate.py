@@ -62,7 +62,7 @@ class Translator:
         return cls(
             model,
             vocabulary.load(tokenizer_path),
-            Config.from_dict(state["config"]),
+            Config.from_record(state["config"]),
             device,
             state["sources"],
             state,

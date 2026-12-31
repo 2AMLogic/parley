@@ -28,12 +28,15 @@ from training.mt.common import (
     read_json,
     register_root,
     sha256_file,
+    work_dir_lock,
     write_json,
 )
-from training.mt.config import Config
+from training.mt.config import Config, gate
 from training.mt.model import TinyTransformer
 
 CHECKPOINT_VERSION = 1
+# A run record with this key lists the sources of every checkpoint it was fine-tuned from.
+ANCESTRY = "sources_include_ancestors"
 LINES_AT_A_TIME = 50_000
 SIDES = ("src", "tgt")
 
@@ -86,16 +89,64 @@ def encode_pairs(
     }
 
 
+def _pair_provenance(config: Config) -> dict[str, Any]:
+    """The declared Parley release and source IDs that follow the pairs into a model card."""
+    return {"dataset": config.raw["dataset"], "sources": sorted(config.sources)}
+
+
+def _prepared_provenance(config: Config, data_dir: Path) -> dict[str, Any]:
+    """Bind the split declarations to the preparation record when one accompanies the TSVs."""
+    declared = _pair_provenance(config)
+    path = data_dir / "prepare.json"
+    try:
+        prepared = read_json(path)
+    except FileNotFoundError:
+        return declared  # Operator-supplied TSVs are declared in the configuration.
+    except (OSError, ValueError) as error:
+        raise MtError(f"{path}: cannot read preparation provenance: {error}") from None
+
+    if not isinstance(prepared, dict) or not isinstance(prepared.get("sha256"), dict):
+        raise MtError(f"{path}: missing split digests; run prepare again")
+    for split in data.SPLITS:
+        pairs = data_dir / f"{split}.tsv"
+        if prepared["sha256"].get(pairs.name) != sha256_file(pairs):
+            raise MtError(
+                f"{pairs}: does not match the digest in {path}; run prepare again, "
+                "or put operator-supplied TSVs in a work directory without a preparation record"
+            )
+
+    sources = prepared.get("sources")
+    if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
+        raise MtError(f"{path}: missing prepared sources; run prepare again")
+    provenance = {
+        "sources": sorted(sources),
+        # Older preparation records recorded only sources. They cannot certify a dataset.
+        "dataset": prepared.get("dataset", declared["dataset"]),
+    }
+    for field, value in provenance.items():
+        if value != declared[field]:
+            raise MtError(
+                f"{path}: prepared {field} {value!r} differs from the config's {declared[field]!r}"
+            )
+    return provenance
+
+
 def encode(config: Config, work_dir: Path) -> dict[str, Any]:
     """Tokenize the three splits; training pairs that would be truncated are dropped, not cut.
 
     The config's synthetic pairs, if any, are added to the training split and to no other.
     """
     extra = synthetic.load(config)
+    with work_dir_lock(work_dir):
+        return _encode(config, work_dir, extra)
+
+
+def _encode(config: Config, work_dir: Path, extra: dict[str, Any] | None) -> dict[str, Any]:
     tokenizer = vocabulary.load(work_dir / vocabulary.VOCABULARY_FILE)
     data_dir = work_dir / "data"
+    provenance = _prepared_provenance(config, data_dir)
     summary = {}
-    for split in ("train", "dev", "test"):
+    for split in data.SPLITS:
         encoded = encode_pairs(
             data_dir / f"{split}.tsv",
             tokenizer,
@@ -107,6 +158,7 @@ def encode(config: Config, work_dir: Path) -> dict[str, Any]:
             encoded, summary["synthetic"] = _add_synthetic(
                 config, encoded, extra, tokenizer, data_dir
             )
+        encoded.update(provenance)
         torch.save(encoded, data_dir / f"{split}.pt")
         summary[split]["pairs"] = encoded["pairs"]
     write_json(data_dir / "encode.json", summary)
@@ -197,6 +249,17 @@ def _check_synthetic(config: Config, encoded: dict[str, Any], path: Path) -> dic
 
 def load_encoded(path: Path) -> dict[str, Any]:
     return torch.load(path, weights_only=True)
+
+
+def _training_split(path: Path, config: Config) -> dict[str, Any]:
+    encoded = load_encoded(path)
+    for field, expected in _pair_provenance(config).items():
+        if encoded.get(field) != expected:
+            raise MtError(
+                f"{path}: encoded {field} {encoded.get(field)!r} differs from "
+                f"the config's {expected!r}; check the pairs and run encode again"
+            )
+    return encoded
 
 
 def example_lengths(encoded: dict[str, Any]) -> torch.Tensor:
@@ -324,11 +387,7 @@ def save_checkpoint(
     return {"file": path.name, "sha256": sha256_file(path), "step": step}
 
 
-def load_checkpoint(
-    path: Path, device: torch.device | None = None
-) -> tuple[TinyTransformer, dict[str, Any]]:
-    """The model and provenance in ``path``, float32 or quantized. A file this pipeline did not
-    train is refused."""
+def _read_checkpoint(path: Path) -> dict[str, Any]:
     try:
         state = torch.load(path, map_location="cpu", weights_only=True)
     except OSError as error:
@@ -338,11 +397,43 @@ def load_checkpoint(
             f"{path} was not trained by this pipeline, so its output may not enter the data "
             "(CLAUDE.md rule 3: only Parley's own models translate or label)"
         )
+    return state
+
+
+def load_checkpoint(
+    path: Path, device: torch.device | None = None
+) -> tuple[TinyTransformer, dict[str, Any]]:
+    """The model and provenance in ``path``, float32 or quantized. A file this pipeline did not
+    train is refused."""
+    state = _read_checkpoint(path)
     model = TinyTransformer(**state["model_args"])
     model.load_state_dict(quantize.rebuild(state["model"]))
     model.to(device if device is not None else torch.device("cpu"))
     model.eval()
     return model, state
+
+
+def checkpoint_sources(path: Path, state: dict[str, Any]) -> list[str]:
+    """All sources to credit when reusing the weights in ``path``, including those behind its
+    back-translated pairs and the checkpoints it was fine-tuned from.
+
+    A fine-tune made before runs recorded their ancestors' sources lists only its own. Its parent
+    is then read from the run directory beside it and must be the file the run started from;
+    otherwise the weights are refused.
+    """
+    run = state["run"]
+    generator = (run.get("synthetic") or {}).get("trained_on", [])
+    sources = [*state["sources"], *generator]
+    init = run.get("init_from")
+    if init is not None and not run.get(ANCESTRY):
+        parent = path.resolve().parent.parent / init["run"] / "best.pt"
+        if not parent.is_file() or sha256_file(parent) != init["checkpoint_sha256"]:
+            raise MtError(
+                f"{path} does not record the sources of the checkpoint it was fine-tuned from, "
+                f"and {parent} is not that checkpoint: restore it or train again"
+            )
+        sources += checkpoint_sources(parent, _read_checkpoint(parent))
+    return list(dict.fromkeys(sources))
 
 
 def uses_bf16(device: torch.device) -> bool:
@@ -360,7 +451,9 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
     data_dir = work_dir / "data"
     tokenizer_path = work_dir / vocabulary.VOCABULARY_FILE
     tokenizer = vocabulary.load(tokenizer_path)
-    encoded = {split: load_encoded(data_dir / f"{split}.pt") for split in ("train", "dev")}
+    encoded = {
+        split: _training_split(data_dir / f"{split}.pt", config) for split in ("train", "dev")
+    }
     if not example_lengths(encoded["train"]).numel():
         raise MtError(
             f"the encoded training split in {data_dir / 'train.pt'} has no pairs to train on: "
@@ -387,6 +480,7 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
         "vocabulary_size": vocabulary_size,
         "parameters": model.parameter_count(),
         "init_from": None,
+        ANCESTRY: True,
     }
     if used is not None:
         run_record["synthetic"] = used
@@ -399,9 +493,19 @@ def run(config: Config, work_dir: Path, device_name: str | None = None) -> dict[
     if settings_train["init_from"] is not None:
         name = settings_train["init_from"]
         init_path = work_dir.parent / name / "best.pt"
-        _, previous = load_checkpoint(init_path)
+        previous = _read_checkpoint(init_path)
         if previous["vocabulary_sha256"] != run_record["vocabulary_sha256"]:
             raise MtError(f"the {name} checkpoint was trained with a different vocabulary")
+        dataset = Config.from_record(previous["config"]).dataset
+        if dataset is not None and dataset != config.dataset:
+            raise MtError(
+                f"the {name} checkpoint used Parley release {dataset['name']} "
+                f"{dataset['version']}, which conflicts with this fine-tune's 'dataset' declaration"
+            )
+        inherited = checkpoint_sources(init_path, previous)
+        root = register_root(config.path.parent if config.path is not None else Path.cwd())
+        gate(init_path, [("checkpoint provenance", {"sources": inherited})], root)
+        run_record["sources"] = list(dict.fromkeys([*sources, *inherited]))
         model.load_state_dict(previous["model"])
         run_record["init_from"] = {"run": name, "checkpoint_sha256": sha256_file(init_path)}
     if model_args["ternary"]:

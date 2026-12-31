@@ -1,10 +1,15 @@
-"""Model cards and the baseline table, written from run records so the numbers cannot drift."""
+"""Model cards and the baseline table, written from run records so the numbers cannot drift.
+
+A card starts with its YAML front matter, which names the Parley release the model was trained
+on, or says that none was used and lists its sources: the rule ``release.versioning`` checks.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
+from release import versioning
 from training.mt import quantize, ternary
 from training.mt.common import MtError, read_json, register_root
 from training.mt.config import Config, load_register_at
@@ -81,25 +86,26 @@ def _evaluation_lines(metrics: dict[str, Any] | None) -> list[str]:
     return lines
 
 
-def _limit_lines(run: dict[str, Any], config: Config) -> list[str]:
+def _limit_lines(config: Config) -> list[str]:
     limits = [*config.known_limits, "Decoding is greedy, with no beam search."]
-    if config.evaluation["test_set"] in ("heldout", "un-test"):
-        limits.append(
-            "The test set is formal text like the training corpora; conversation is not measured."
-        )
-    if run.get("init_from") is None:
-        limits.append(
-            "No Parley conversation pairs were used: the model has not been fine-tuned on them."
-        )
+    if config.evaluation["test_set"] == "un-test":
+        limits.append("The UN test set measures translation of formal documents.")
+    elif config.evaluation["test_set"] == "heldout":
+        limits.append("The held-out split measures translation on the run's own data sources.")
     return [f"- {limit}" for limit in limits]
 
 
 def _reproduce_lines(run: dict[str, Any], config: Config, checkpoint: str) -> list[str]:
-    steps = (
-        [f"python -m training.mt all --config {run['config_file']}"]
-        if run.get("config_file")
-        else ["See training/mt/README.md."]
-    )
+    if not run.get("config_file"):
+        steps = ["See training/mt/README.md."]
+    elif config.sources:
+        steps = [f"python -m training.mt all --config {run['config_file']}"]
+    else:
+        # Nothing is fetched: the release's pairs are put in the work directory by hand.
+        steps = [
+            f"python -m training.mt {stage} --config {run['config_file']}"
+            for stage in ("vocab", "encode", "train")
+        ]
     run_path = f"training/mt/.work/{config.name}/{checkpoint}.pt"
     steps.append(f"python -m training.mt evaluate --checkpoint {run_path}")
     return [f"    {step}" for step in steps]
@@ -108,7 +114,7 @@ def _reproduce_lines(run: dict[str, Any], config: Config, checkpoint: str) -> li
 def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None = None) -> str:
     """The model card of the run in ``run_dir``, as Markdown."""
     run = read_json(run_dir / "run.json")
-    config = Config.from_dict(run["config"])
+    config = Config.from_record(run["config"])
     register = load_register_at(root if root is not None else register_root(run_dir))
     settings = config.model
     sources = run.get("sources") or config.sources
@@ -122,14 +128,21 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         f"`{name}` {value[:12]}" for name, value in (prepare.get("sha256") or {}).items()
     )
     versions = run.get("environment") or {}
+    dataset = config.dataset
+    provenance = (
+        "This run used no Parley dataset release."
+        if dataset is None
+        else f"This run used Parley release `{dataset['name']}` version `{dataset['version']}`."
+    )
     lines = [
+        *versioning.front_matter(dataset, sources).splitlines(),
+        "",
         f"# Model card: {config.name}",
         "",
         "## Summary",
         "",
         f"A small text translation model for {config.src} → {config.tgt}, trained only on sources "
-        "the Parley licence rule accepts. It is a bootstrap model: no Parley conversation pairs "
-        "went into it.",
+        f"the Parley licence rule accepts. {provenance}",
         "",
         "## Model details",
         "",
@@ -146,6 +159,7 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         "## Training data",
         "",
         *_source_lines(sources, register),
+        *([] if sources else ["- **External sources:** none; the pairs are the release's."]),
         f"- **Pairs after cleaning:** {counts}.",
         f"- **Dropped while cleaning:** {rejects}.",
         f"- **Digests of the split files:** {digests}"
@@ -189,7 +203,7 @@ def model_card(run_dir: Path, *, checkpoint: str = CHECKPOINT, root: Path | None
         "",
         "## Known limits",
         "",
-        *_limit_lines(run, config),
+        *_limit_lines(config),
         "",
         "## How to reproduce",
         "",
@@ -222,7 +236,7 @@ def baseline(run_dirs: list[Path], *, checkpoint: str = CHECKPOINT) -> str:
     rows = []
     for run_dir in run_dirs:
         run = read_json(run_dir / "run.json")
-        config = Config.from_dict(run["config"])
+        config = Config.from_record(run["config"])
         metrics = _metrics(run_dir, checkpoint) or {}
         latency = metrics.get("cpu_latency") or {}
         scores = metrics.get("scores") or {}
